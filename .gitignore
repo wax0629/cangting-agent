@@ -1,0 +1,21 @@
+# Local interview notes (kept out of public repo)
+docs/assignment.md
+
+# Local runtime, sandboxes & worktrees
+.runtime/
+.worktrees/
+.env
+.env.*
+!.env.example
+
+# Build outputs & dependencies
+bin/
+dist/
+internal/webui/dist/
+web/dist/
+web/node_modules/
+node_modules/
+coverage.out
+
+# OS metadata
+.DS_Store
