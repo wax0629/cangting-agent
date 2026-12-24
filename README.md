@@ -1,5 +1,7 @@
 # 沧汀水下科技 · AI 销售工作台 (`cangting-agent`)
 
+> [架构与模块基线 · #1](https://github.com/wax0629/cangting-agent/issues/1) · [工作台体验基线 · #2](https://github.com/wax0629/cangting-agent/issues/2) · [黑盒验收与评测基线 · #3](https://github.com/wax0629/cangting-agent/issues/3) · [协作规范 · AGENTS.md](AGENTS.md)
+
 面向复杂 B2B 设备与工程服务销售场景（直销科研、渠道代理中转、多方直连）的 **AI 销售跟进工作台**。基于零 CGO 单二进制 Go Agent 微内核 [Eri](https://github.com/wax0629/Eri) 构建。
 
 ## 核心目标
