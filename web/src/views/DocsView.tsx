@@ -88,6 +88,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
   );
   const [staleNotice, setStaleNotice] = React.useState(false);
 
+  const mountedRef = React.useRef(true);
   const loadedKeyRef = React.useRef<string | null>(null);
   const activeDocKeyRef = React.useRef(`${projectId}::${path}`);
   activeDocKeyRef.current = `${projectId}::${path}`;
@@ -95,6 +96,13 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     let active = true;
@@ -153,7 +161,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
     setActionError(null);
     try {
       const res = await saveProjectDoc(path, submittedDraft, { projectId });
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       serverContentRef.current = res.content;
       setServerContent(res.content);
       setDraft(res.content);
@@ -165,7 +173,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         description: pathBasename(path),
       });
     } catch (err) {
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       const formatted = describeApiConflict(err, '保存资料失败');
       setActionError(formatted);
       pushToast({
@@ -174,7 +182,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         description: formatted.detail,
       });
     } finally {
-      if (activeDocKeyRef.current === targetKey) {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
         setSaving(false);
       }
     }
@@ -185,9 +193,10 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
     setDeleting(true);
     setActionError(null);
     try {
-      await deleteProjectDoc(path);
-      if (activeDocKeyRef.current !== targetKey) return;
-      setConfirmDelete(false);
+      await deleteProjectDoc(path, { projectId });
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+        setConfirmDelete(false);
+      }
       pushToast({
         tone: 'success',
         title: '已删除原始资料',
@@ -195,7 +204,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
       });
       onDeleted(path);
     } catch (err) {
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setConfirmDelete(false);
       const formatted = describeApiConflict(err, '删除原始资料失败');
       setActionError(formatted);
@@ -205,7 +214,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         description: formatted.detail,
       });
     } finally {
-      if (activeDocKeyRef.current === targetKey) {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
         setDeleting(false);
       }
     }
@@ -405,8 +414,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
 export function DocsView() {
   const {
     projectDetail,
-    sidePeek,
-    closeSidePeek,
+    closeSidePeekIf,
     setAddSourceModalOpen,
     saveProjectDoc,
     pushToast,
@@ -422,6 +430,8 @@ export function DocsView() {
   const [createDelivError, setCreateDelivError] = React.useState<string | null>(null);
 
   const projectId = projectDetail?.project.id ?? null;
+  const activeProjectIdRef = React.useRef<string | null>(projectId);
+  activeProjectIdRef.current = projectId;
 
   // Keep selected document valid across project switches and deletions.
   React.useEffect(() => {
@@ -465,14 +475,16 @@ export function DocsView() {
     return a.localeCompare(b);
   });
 
-  const handleDocDeleted = (relPath: string) => {
-    setSelected(null);
-    if (
-      (sidePeek?.kind === 'evidence' && sidePeek.sourcePath === relPath) ||
-      (sidePeek?.kind === 'deliverable' && sidePeek.path === relPath)
-    ) {
-      closeSidePeek();
+  const handleDocDeleted = (deletedProjectId: string, relPath: string) => {
+    if (activeProjectIdRef.current === deletedProjectId) {
+      setSelected((prev) => (prev?.path === relPath ? null : prev));
     }
+    closeSidePeekIf(
+      deletedProjectId,
+      (current) =>
+        (current.kind === 'evidence' && current.sourcePath === relPath) ||
+        (current.kind === 'deliverable' && current.path === relPath)
+    );
   };
 
   const handleCreateDeliverable = async (e: React.FormEvent) => {
@@ -689,7 +701,7 @@ export function DocsView() {
             projectId={projectDetail.project.id}
             path={selected.path}
             entry={selectedSourceEntry}
-            onDeleted={handleDocDeleted}
+            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
           />
         ) : (
           <DeliverableAuditEditor
@@ -697,7 +709,7 @@ export function DocsView() {
             projectId={projectDetail.project.id}
             path={selected.path}
             allowDelete
-            onDeleted={handleDocDeleted}
+            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
             testId="docs-deliverable-editor"
           />
         )}

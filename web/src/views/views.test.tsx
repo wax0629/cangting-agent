@@ -17,6 +17,7 @@ class MockEventSource {
   static CONNECTING = 0;
   static OPEN = 1;
   static CLOSED = 2;
+  static instances: MockEventSource[] = [];
 
   readonly url: string;
   readyState = MockEventSource.OPEN;
@@ -26,9 +27,14 @@ class MockEventSource {
 
   constructor(url: string) {
     this.url = url;
+    MockEventSource.instances.push(this);
     queueMicrotask(() => {
       this.onopen?.(new Event('open'));
     });
+  }
+
+  emit(payload: unknown) {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(payload) }));
   }
 
   close() {
@@ -342,6 +348,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    MockEventSource.instances = [];
     vi.stubGlobal('EventSource', MockEventSource);
 
     state = createInitialDetail();
@@ -1187,5 +1194,764 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(runPrompts).toHaveLength(1);
     expect(runPrompts[0]).toContain('sources/2026-12-23_微信补充.md');
     expect(container.querySelector('[data-testid="right-copilot-shell"]')).not.toBeNull();
+  });
+
+  it('serializes concurrent board & SidePeek mutations and preserves user lock and transfer flags', async () => {
+    let releaseFirstPut: (() => void) | null = null;
+    let releaseTransfer: (() => void) | null = null;
+    let putCallIndex = 0;
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114/board' && method === 'PUT') {
+        putCallIndex += 1;
+        if (putCallIndex === 1) {
+          return new Promise<Response>((resolve) => {
+            releaseFirstPut = () => {
+              void Promise.resolve(baseImpl(input, init)).then(resolve);
+            };
+          });
+        }
+      }
+      if (url === '/api/projects/CT-26114/board/bi-cross/transfer' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          releaseTransfer = () => {
+            void Promise.resolve(baseImpl(input, init)).then(resolve);
+          };
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const openItemB = Array.from(
+      container.querySelectorAll('[data-testid="board-card-bi-todo-late"] button')
+    ).find((b) => b.textContent?.includes('回复贺旭分项粗估')) as HTMLButtonElement;
+    await act(async () => {
+      openItemB.click();
+    });
+    await flushUi(30);
+
+    const resolveAOnBoard = container.querySelector(
+      '[data-testid="resolve-item-bi-blocked"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      resolveAOnBoard.click();
+    });
+    await flushUi(15);
+    expect(releaseFirstPut).not.toBeNull();
+
+    const resolveBInPeek = Array.from(
+      container.querySelectorAll('[data-testid="board-item-peek-panel"] button')
+    ).find((b) => b.textContent?.includes('标记已解决')) as HTMLButtonElement;
+    await act(async () => {
+      resolveBInPeek.click();
+    });
+    await flushUi(15);
+    expect(putCallIndex).toBe(1);
+
+    await act(async () => {
+      releaseFirstPut!();
+    });
+    await flushUi(60);
+
+    const itemA = state.board.items.find((it) => it.id === 'bi-blocked')!;
+    const itemB = state.board.items.find((it) => it.id === 'bi-todo-late')!;
+    expect(itemA.column).toBe('resolved');
+    expect(itemA.resolved_by_user).toBe(true);
+    expect(itemB.column).toBe('resolved');
+    expect(itemB.resolved_by_user).toBe(true);
+
+    const transferBtn = container.querySelector(
+      '[data-testid="transfer-item-bi-cross"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      transferBtn.click();
+    });
+    await flushUi(15);
+    expect(releaseTransfer).not.toBeNull();
+
+    const resolveEarly = container.querySelector(
+      '[data-testid="resolve-item-bi-todo-early"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      resolveEarly.click();
+    });
+    await flushUi(15);
+
+    await act(async () => {
+      releaseTransfer!();
+    });
+    await flushUi(60);
+
+    expect(state.board.items.find((it) => it.id === 'bi-cross')?.cross_project?.transferred).toBe(
+      true
+    );
+    expect(state.board.items.find((it) => it.id === 'bi-todo-early')?.column).toBe('resolved');
+  });
+
+  it('preserves concurrent user lock when editing board item title and blocks conflicting column edits', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const openBlockedBtn = Array.from(
+      container.querySelectorAll('[data-testid="board-card-bi-blocked"] button')
+    ).find((b) => b.textContent?.includes('核实进水口真实水深')) as HTMLButtonElement;
+    await act(async () => {
+      openBlockedBtn.click();
+    });
+    await flushUi(30);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="edit-board-item-btn"]') as HTMLButtonElement).click();
+    });
+    const titleInput = document.getElementById('edit-board-title') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(titleInput, '核实进水口真实水深（标题微调）');
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="resolve-item-bi-blocked"]') as HTMLButtonElement).click();
+    });
+    await flushUi(40);
+    expect(state.board.items.find((it) => it.id === 'bi-blocked')?.resolved_by_user).toBe(true);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="save-board-item-btn"]') as HTMLButtonElement).click();
+    });
+    await flushUi(40);
+
+    const saved = state.board.items.find((it) => it.id === 'bi-blocked')!;
+    expect(saved.title).toBe('核实进水口真实水深（标题微调）');
+    expect(saved.column).toBe('resolved');
+    expect(saved.resolved_by_user).toBe(true);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="edit-board-item-btn"]') as HTMLButtonElement).click();
+    });
+    const colSelect = document.getElementById('edit-board-col') as HTMLSelectElement;
+    await act(async () => {
+      colSelect.value = 'blocked';
+      colSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="reopen-item-bi-blocked"]') as HTMLButtonElement).click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="save-board-item-btn"]') as HTMLButtonElement).click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')?.textContent).toContain(
+      '以下字段已在后台更新'
+    );
+    expect(state.board.items.find((it) => it.id === 'bi-blocked')?.column).toBe('todo');
+  });
+
+  it('merges background-added person redlines on edit and serializes quick-boundary with person deletion', async () => {
+    let releaseFirstPeoplePut: (() => void) | null = null;
+    let peoplePutCount = 0;
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114/people' && method === 'PUT') {
+        peoplePutCount += 1;
+        if (peoplePutCount === 2) {
+          return new Promise<Response>((resolve) => {
+            releaseFirstPeoplePut = () => {
+              void Promise.resolve(baseImpl(input, init)).then(resolve);
+            };
+          });
+        }
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+    await clickNavTab(container, '人物');
+
+    const editQiuBtn = container.querySelector(
+      '[data-testid="edit-person-person-qiu"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      editQiuBtn.click();
+    });
+    await flushUi(20);
+
+    state.people.people[0].boundaries.push({
+      id: 'rule-qiu-sse',
+      level: 'redline',
+      content: 'SSE 后台新增红线：严禁外传内部底价',
+    });
+    await act(async () => {
+      MockEventSource.instances[0].emit({
+        project_id: 'CT-26114',
+        seq: 10,
+        type: 'action.updated',
+        timestamp: '2026-12-23T11:00:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-sse',
+        step_no: 1,
+        data: {
+          action_id: 'act-1',
+          action_index: 0,
+          tool_use_id: 'tu-1',
+          tool_name: 'write_file',
+          resolved_target: 'people.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+        },
+      });
+    });
+    await flushUi(220);
+
+    const titleInput = document.getElementById('person-form-title') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(titleInput, '运行中心主任');
+    });
+    const submitBtn = document.querySelector(
+      '[data-testid="save-person-submit-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flushUi(40);
+
+    const updatedQiu = state.people.people.find((p) => p.id === 'person-qiu')!;
+    expect(updatedQiu.title).toBe('运行中心主任');
+    expect(updatedQiu.boundaries.some((b) => b.id === 'rule-qiu-sse')).toBe(true);
+
+    const quickAddTrigger = Array.from(
+      container.querySelectorAll('[data-testid="person-card-person-qiu"] button')
+    ).find((b) => b.textContent?.includes('添加边界')) as HTMLButtonElement;
+    await act(async () => {
+      quickAddTrigger.click();
+    });
+    const quickRuleInput = container.querySelector(
+      'textarea[aria-label="新个人沟通边界内容"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(quickRuleInput, '严禁周末电话打扰');
+    });
+    const saveQuickBtn = Array.from(
+      container.querySelectorAll('[data-testid="person-card-person-qiu"] button')
+    ).find((b) => b.textContent?.includes('保存边界')) as HTMLButtonElement;
+    await act(async () => {
+      saveQuickBtn.click();
+    });
+    await flushUi(15);
+    expect(releaseFirstPeoplePut).not.toBeNull();
+
+    const deleteHeBtn = container.querySelector(
+      '[data-testid="delete-person-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      deleteHeBtn.click();
+    });
+    const confirmDeleteHeBtn = container.querySelector(
+      '[data-testid="confirm-delete-person-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmDeleteHeBtn.click();
+    });
+    await flushUi(15);
+
+    await act(async () => {
+      releaseFirstPeoplePut!();
+    });
+    await flushUi(60);
+
+    expect(state.people.people.some((p) => p.id === 'person-he')).toBe(false);
+    expect(
+      state.people.people
+        .find((p) => p.id === 'person-qiu')
+        ?.boundaries.some((b) => b.content === '严禁周末电话打扰')
+    ).toBe(true);
+  });
+
+  it('guards AddSourceModal against stale async file imports across project switches and preserves draft on cursor_evicted resync', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const addSourceBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('添加资料')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
+    let resolveFileText: ((text: string) => void) | null = null;
+    const slowFile = new File(['unused'], '项目A绝密纪要.txt', { type: 'text/plain' });
+    Object.defineProperty(slowFile, 'text', {
+      value: () =>
+        new Promise<string>((resolve) => {
+          resolveFileText = resolve;
+        }),
+    });
+
+    const dropzone = document.querySelector('[data-testid="add-source-dropzone"]')!;
+    await act(async () => {
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        value: { files: [slowFile] },
+      });
+      dropzone.dispatchEvent(dropEvent);
+    });
+    await flushUi(10);
+    expect(resolveFileText).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flushUi(15);
+
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
+    await act(async () => {
+      resolveFileText!('来自 CT-26114 的迟到文件内容');
+    });
+    await flushUi(30);
+
+    const nameInput = document.getElementById('add-source-filename') as HTMLInputElement;
+    const contentInput = document.getElementById('add-source-content') as HTMLTextAreaElement;
+    expect(nameInput.value).toBe('');
+    expect(contentInput.value).toBe('');
+
+    await act(async () => {
+      setInputValue(nameInput, '北洄河现场补充.md');
+      setInputValue(contentInput, '尚未提交的北洄河正文');
+    });
+
+    await act(async () => {
+      MockEventSource.instances[0].emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-12-23T11:10:00Z',
+        resync: {
+          reason: 'cursor_evicted',
+          requested_after_seq: 1,
+          latest_seq: 100,
+          oldest_buffered_seq: 50,
+        },
+      });
+    });
+    await flushUi(40);
+    expect(nameInput.value).toBe('北洄河现场补充.md');
+    expect(contentInput.value).toBe('尚未提交的北洄河正文');
+
+    await act(async () => {
+      MockEventSource.instances[0].emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-12-23T11:11:00Z',
+        resync: {
+          reason: 'server_restarted',
+          requested_after_seq: 100,
+          latest_seq: 0,
+          oldest_buffered_seq: 0,
+        },
+      });
+    });
+    await flushUi(40);
+    expect(nameInput.value).toBe('');
+    expect(contentInput.value).toBe('');
+  });
+
+  it('discards stale deliverable review after save and marks dirty deliverable draft as pending review', async () => {
+    let releaseStaleReview: (() => void) | null = null;
+    const passedAudit: FirewallAuditRecord = {
+      checked_at: '2026-12-23T09:10:00Z',
+      recipient_id: 'person-qiu',
+      passed: true,
+      checks: [
+        {
+          rule_id: 'gr-no-16w',
+          rule_summary: '未提及 16 万口头估价',
+          passed: true,
+        },
+      ],
+    };
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114/deliverables/review' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          releaseStaleReview = () => {
+            resolve(jsonResponse({ audit: structuredClone(passedAudit) }));
+          };
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const openPill = container.querySelector(
+      '[data-testid="deliverable-pill-bi-todo-early"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openPill.click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="deliverable-peek-panel"] [data-testid="review-deliverable-btn"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(15);
+    expect(releaseStaleReview).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flushUi(20);
+    await act(async () => {
+      openPill.click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="deliverable-peek-panel"] [data-testid="edit-deliverable-btn"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    const editor = container.querySelector(
+      '[data-testid="deliverable-peek-panel"] textarea[aria-label="交付草稿 Markdown 正文"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(editor, '# 复查配合清单\n\n未保存的新草稿内容，包含 16 万。');
+    });
+
+    const headerText =
+      container.querySelector('[data-testid="deliverable-audit-header"]')?.textContent ?? '';
+    expect(headerText).toContain('待审校');
+    expect(headerText).not.toContain('已过审');
+    expect(
+      container.querySelector('[data-testid="deliverable-audit-summary"]')?.textContent
+    ).toContain('上一已保存版本审校记录');
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="deliverable-peek-panel"] [data-testid="save-deliverable-btn"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      releaseStaleReview!();
+    });
+    await flushUi(40);
+
+    expect(
+      container
+        .querySelector('[data-testid="deliverable-pill-bi-todo-early"] [data-firewall-state]')
+        ?.getAttribute('data-firewall-state')
+    ).toBe('unreviewed');
+    expect(
+      container.querySelector('[data-testid="deliverable-peek-panel"]')?.textContent
+    ).toContain('待审校');
+    expect(container.textContent).not.toContain('防火墙审校已通过');
+  });
+
+  it('serializes project PATCH with card-update decision, clears evidence on conflict person change, protects late deletes, and sorts ISO/Chinese DDL times', async () => {
+    state.board.items.push(
+      {
+        id: 'bi-ddl-1500',
+        title: 'DDL 15:00',
+        description: '下午三点',
+        column: 'todo',
+        deadline: '2026-12-25 15:00',
+      },
+      {
+        id: 'bi-ddl-1800',
+        title: 'DDL 18:00',
+        description: 'ISO 晚上六点',
+        column: 'todo',
+        deadline: '2026-12-25T18:00:00+08:00',
+      },
+      {
+        id: 'bi-ddl-0700',
+        title: 'DDL 07:00',
+        description: 'ISO 早上七点',
+        column: 'todo',
+        deadline: '2026-12-25T07:00:00+08:00',
+      },
+      {
+        id: 'bi-ddl-0800',
+        title: 'DDL 08:00',
+        description: '中文早上八点',
+        column: 'todo',
+        deadline: '2026年12月25日 08:00',
+      }
+    );
+    state.sources.push({
+      rel_path: 'sources/2026-12-23_临时草记.md',
+      size_bytes: 32,
+      lines: 1,
+      updated_at: '2026-12-23T08:00:00Z',
+    });
+    docs['sources/2026-12-23_临时草记.md'] = '临时备忘，无任何证据引用。';
+
+    let releaseMetaPatch: (() => void) | null = null;
+    let releaseSourceDelete: (() => void) | null = null;
+    let releaseBoardDelete: (() => void) | null = null;
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114' && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as PatchProjectRequest;
+        if (body.stage === '并发新阶段') {
+          return new Promise<Response>((resolve) => {
+            releaseMetaPatch = () => {
+              void Promise.resolve(baseImpl(input, init)).then(resolve);
+            };
+          });
+        }
+      }
+      if (
+        url.startsWith('/api/projects/CT-26114/docs') &&
+        url.includes(encodeURIComponent('sources/2026-12-23_临时草记.md')) &&
+        method === 'DELETE'
+      ) {
+        return new Promise<Response>((resolve) => {
+          releaseSourceDelete = () => {
+            void Promise.resolve(baseImpl(input, init)).then(resolve);
+          };
+        });
+      }
+      if (url === '/api/projects/CT-26114/board' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as BoardFile;
+        if (!body.items.some((it) => it.id === 'bi-ddl-1500')) {
+          return new Promise<Response>((resolve) => {
+            releaseBoardDelete = () => {
+              void Promise.resolve(baseImpl(input, init)).then(resolve);
+            };
+          });
+        }
+      }
+      if (url === '/api/company/manual' && method === 'GET') {
+        return jsonResponse({
+          path: 'company/product-manual.md',
+          content: '# 公司产品手册',
+          version: 'sha256:m',
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const todoCards = Array.from(
+      container.querySelectorAll('[data-testid="board-column-todo"] [data-testid^="board-card-"]')
+    ).map((el) => el.getAttribute('data-testid'));
+    const ddlSubset = todoCards.filter((id) => id?.startsWith('board-card-bi-ddl-'));
+    expect(ddlSubset).toEqual([
+      'board-card-bi-ddl-0700',
+      'board-card-bi-ddl-0800',
+      'board-card-bi-ddl-1500',
+      'board-card-bi-ddl-1800',
+    ]);
+
+    await clickNavTab(container, '项目卡');
+
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="edit-project-basics-btn"]') as HTMLButtonElement
+      ).click();
+    });
+    await act(async () => {
+      setInputValue(document.getElementById('proj-edit-stage') as HTMLInputElement, '并发新阶段');
+    });
+    const saveBasicsBtn = Array.from(
+      container.querySelectorAll('[data-testid="project-basics-section"] button')
+    ).find((b) => b.textContent?.includes('保存基础信息')) as HTMLButtonElement;
+    await act(async () => {
+      saveBasicsBtn.click();
+    });
+    await flushUi(15);
+    expect(releaseMetaPatch).not.toBeNull();
+
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="confirm-update-cu-budget"]') as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(15);
+
+    await act(async () => {
+      releaseMetaPatch!();
+    });
+    await flushUi(60);
+
+    expect(
+      container
+        .querySelector('[data-testid="card-update-cu-budget"]')
+        ?.getAttribute('data-update-status')
+    ).toBe('confirmed');
+    expect(container.querySelector('[data-testid="dismiss-update-cu-budget"]')).toBeNull();
+
+    const editConflictBtn = Array.from(
+      container.querySelectorAll('[data-testid="conflicts-section"] button')
+    ).find((b) => b.getAttribute('aria-label')?.startsWith('编辑分歧')) as HTMLButtonElement;
+    await act(async () => {
+      editConflictBtn.click();
+    });
+    const personSelect = container.querySelector(
+      'select[aria-label="立场 1 干系人"]'
+    ) as HTMLSelectElement;
+    await act(async () => {
+      personSelect.value = 'person-he';
+      personSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('自动清空原说话人引用');
+    const saveConflictBtn = Array.from(
+      container.querySelectorAll('[data-testid="conflicts-section"] button')
+    ).find((b) => b.textContent?.includes('保存分歧')) as HTMLButtonElement;
+    await act(async () => {
+      saveConflictBtn.click();
+    });
+    await flushUi(40);
+    expect(state.project.conflicts[0].sides[0].person_id).toBe('person-he');
+    expect(state.project.conflicts[0].sides[0].evidence).toEqual([]);
+
+    await clickNavTab(container, '资料');
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="doc-tree-item-sources/2026-12-23_临时草记.md"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(40);
+    await act(async () => {
+      (container.querySelector('[data-testid="delete-source-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="confirm-delete-source-btn"]') as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(15);
+    expect(releaseSourceDelete).not.toBeNull();
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="doc-tree-item-sources/2026-12-22_现场录音转写.md"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(40);
+    await act(async () => {
+      (container.querySelector('[data-testid="edit-source-btn"]') as HTMLButtonElement).click();
+    });
+    const sourceTextarea = container.querySelector(
+      'textarea[aria-label="原始资料 Markdown 正文"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(sourceTextarea, '正在编辑的录音转写未保存正文');
+    });
+
+    await act(async () => {
+      releaseSourceDelete!();
+    });
+    await flushUi(40);
+    expect(
+      (
+        container.querySelector(
+          'textarea[aria-label="原始资料 Markdown 正文"]'
+        ) as HTMLTextAreaElement
+      )?.value
+    ).toBe('正在编辑的录音转写未保存正文');
+
+    await clickNavTab(container, '推进看板');
+    const openDdlItem = Array.from(
+      container.querySelectorAll('[data-testid="board-card-bi-ddl-1500"] button')
+    ).find((b) => b.textContent?.includes('DDL 15:00')) as HTMLButtonElement;
+    await act(async () => {
+      openDdlItem.click();
+    });
+    await flushUi(30);
+    const delItemBtn = Array.from(
+      container.querySelectorAll('[data-testid="board-item-peek-panel"] button')
+    ).find((b) => b.getAttribute('aria-label') === '删除事项') as HTMLButtonElement;
+    await act(async () => {
+      delItemBtn.click();
+    });
+    const confirmDelItemBtn = Array.from(
+      container.querySelectorAll('[data-testid="board-item-peek-panel"] button')
+    ).find((b) => b.textContent?.includes('确认删除')) as HTMLButtonElement;
+    await act(async () => {
+      confirmDelItemBtn.click();
+    });
+    await flushUi(15);
+    expect(releaseBoardDelete).not.toBeNull();
+
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(40);
+    const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('公司产品手册')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      manualBtn.click();
+    });
+    await flushUi(40);
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+
+    await act(async () => {
+      releaseBoardDelete!();
+    });
+    await flushUi(40);
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
   });
 });

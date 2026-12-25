@@ -68,25 +68,33 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
   const {
     projects,
     projectDetail,
-    sidePeek,
     openSidePeek,
-    closeSidePeek,
-    saveBoard,
+    closeSidePeekIf,
+    mutateBoard,
     transferBoardItem,
     pushToast,
   } = useWorkbench();
-
-  const sidePeekRef = React.useRef(sidePeek);
-  sidePeekRef.current = sidePeek;
 
   const item = projectDetail?.board.items.find((entry) => entry.id === itemId);
 
   const [editing, setEditing] = React.useState(false);
   const [form, setForm] = React.useState<EditState | null>(null);
+  const [editBaseline, setEditBaseline] = React.useState<{
+    state: EditState;
+    item: BoardItem;
+  } | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [transferring, setTransferring] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const currentProjectId = projectDetail?.project.id ?? null;
   React.useEffect(() => {
@@ -94,6 +102,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     setConfirmDelete(false);
     setError(null);
     setForm(null);
+    setEditBaseline(null);
   }, [itemId, currentProjectId]);
 
   if (!projectDetail || !item) {
@@ -111,7 +120,9 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
   const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
 
   const startEdit = () => {
-    setForm(toEditState(item));
+    const initial = toEditState(item);
+    setForm(initial);
+    setEditBaseline({ state: initial, item });
     setEditing(true);
     setConfirmDelete(false);
     setError(null);
@@ -141,63 +152,163 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
       }
     }
 
-    const updatedItem: BoardItem = {
-      ...item,
+    const targetProjectId = projectDetail.project.id;
+    const editedItemId = item.id;
+    const normalizedForm: EditState = {
+      ...form,
       title,
       description,
-      column: form.column,
-      target_person_id: form.targetPersonId || undefined,
-      deadline: form.deadline.trim() || undefined,
-      deliverable_path: form.deliverablePath || undefined,
-      resolution_note: form.resolutionNote.trim() || undefined,
-      cross_project: form.isCrossProject
-        ? {
-            target_project_id: form.crossTargetProjectId,
-            reason: form.crossReason.trim(),
-            transferred:
-              item.cross_project?.target_project_id === form.crossTargetProjectId
-                ? item.cross_project.transferred
-                : false,
-          }
-        : undefined,
-      resolved_by_user:
-        form.column === 'resolved'
-          ? item.column === 'resolved'
-            ? item.resolved_by_user
-            : true
-          : false,
+      deadline: form.deadline.trim(),
+      resolutionNote: form.resolutionNote.trim(),
+      crossReason: form.crossReason.trim(),
     };
+    const baseline = editBaseline ?? { state: toEditState(item), item };
 
     setSaving(true);
     setError(null);
     try {
-      const nextItems = projectDetail.board.items.map((entry) =>
-        entry.id === item.id ? updatedItem : entry
+      await mutateBoard(
+        (latestItems) => {
+          const latest = latestItems.find((entry) => entry.id === editedItemId);
+          if (!latest) {
+            throw new Error('该看板事项已在后台被删除，无法保存修改。');
+          }
+          const latestState = toEditState(latest);
+          const base = baseline.state;
+          const conflicts: string[] = [];
+
+          const mergeScalar = <K extends keyof EditState>(
+            key: K,
+            label: string
+          ): EditState[K] => {
+            const userVal = normalizedForm[key];
+            const baseVal = base[key];
+            const latestVal = latestState[key];
+            if (userVal === baseVal) {
+              return latestVal;
+            }
+            if (latestVal !== baseVal && userVal !== latestVal) {
+              conflicts.push(label);
+            }
+            return userVal;
+          };
+
+          const mergedTitle = mergeScalar('title', '事项标题');
+          const mergedDesc = mergeScalar('description', '事项说明');
+          const mergedTargetPerson = mergeScalar('targetPersonId', '跟进对象');
+          const mergedDeadline = mergeScalar('deadline', '截止时间');
+          const mergedDeliverable = mergeScalar('deliverablePath', '关联草稿');
+          const mergedResolutionNote = mergeScalar('resolutionNote', '消解说明');
+
+          let mergedColumn: BoardColumn = latest.column;
+          let mergedResolvedByUser = latest.resolved_by_user;
+          if (normalizedForm.column !== base.column) {
+            const statusChangedInBg =
+              latest.column !== base.column ||
+              Boolean(latest.resolved_by_user) !== Boolean(baseline.item.resolved_by_user);
+            if (statusChangedInBg && normalizedForm.column !== latest.column) {
+              conflicts.push('事项状态与人工锁定');
+            } else {
+              mergedColumn = normalizedForm.column;
+              mergedResolvedByUser =
+                mergedColumn === 'resolved'
+                  ? latest.column === 'resolved'
+                    ? latest.resolved_by_user
+                    : true
+                  : false;
+            }
+          }
+
+          const crossUserChanged =
+            normalizedForm.isCrossProject !== base.isCrossProject ||
+            normalizedForm.crossTargetProjectId !== base.crossTargetProjectId ||
+            normalizedForm.crossReason !== base.crossReason;
+          const crossBgChanged =
+            latestState.isCrossProject !== base.isCrossProject ||
+            latestState.crossTargetProjectId !== base.crossTargetProjectId ||
+            latestState.crossReason !== base.crossReason ||
+            Boolean(latest.cross_project?.transferred) !==
+              Boolean(baseline.item.cross_project?.transferred);
+
+          let mergedCrossProject = latest.cross_project;
+          if (crossUserChanged) {
+            if (crossBgChanged) {
+              conflicts.push('跨项目归属');
+            } else {
+              mergedCrossProject = normalizedForm.isCrossProject
+                ? {
+                    target_project_id: normalizedForm.crossTargetProjectId,
+                    reason: normalizedForm.crossReason,
+                    transferred:
+                      latest.cross_project?.target_project_id ===
+                      normalizedForm.crossTargetProjectId
+                        ? latest.cross_project.transferred
+                        : false,
+                  }
+                : undefined;
+            }
+          }
+
+          if (conflicts.length > 0) {
+            throw new Error(
+              `以下字段已在后台更新，请先核对最新状态后再保存：${conflicts.join('、')}`
+            );
+          }
+
+          const updatedItem: BoardItem = {
+            ...latest,
+            title: mergedTitle,
+            description: mergedDesc,
+            column: mergedColumn,
+            target_person_id: mergedTargetPerson || undefined,
+            deadline: mergedDeadline || undefined,
+            deliverable_path: mergedDeliverable || undefined,
+            resolution_note: mergedResolutionNote || undefined,
+            cross_project: mergedCrossProject,
+            resolved_by_user: mergedResolvedByUser,
+          };
+
+          return latestItems.map((entry) =>
+            entry.id === editedItemId ? updatedItem : entry
+          );
+        },
+        { projectId: targetProjectId }
       );
-      await saveBoard(nextItems);
-      setEditing(false);
+      if (mountedRef.current) {
+        setEditing(false);
+        setEditBaseline(null);
+      }
       pushToast({ tone: 'success', title: '已保存看板事项修改', description: title });
     } catch (err) {
-      setError(formatErrorMessage(err));
+      if (mountedRef.current) {
+        setError(formatErrorMessage(err));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleQuickToggleStatus = async (nextColumn: BoardColumn) => {
+    const targetProjectId = projectDetail.project.id;
+    const targetItemId = item.id;
     setSaving(true);
     setError(null);
     try {
-      const nextItems = projectDetail.board.items.map((entry) =>
-        entry.id === item.id
-          ? {
-              ...entry,
-              column: nextColumn,
-              resolved_by_user: nextColumn === 'resolved' ? true : false,
-            }
-          : entry
+      await mutateBoard(
+        (latestItems) =>
+          latestItems.map((entry) =>
+            entry.id === targetItemId
+              ? {
+                  ...entry,
+                  column: nextColumn,
+                  resolved_by_user: nextColumn === 'resolved' ? true : false,
+                }
+              : entry
+          ),
+        { projectId: targetProjectId }
       );
-      await saveBoard(nextItems);
       pushToast({
         tone: 'success',
         title:
@@ -207,18 +318,25 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
         description: item.title,
       });
     } catch (err) {
-      setError(formatErrorMessage(err));
+      if (mountedRef.current) {
+        setError(formatErrorMessage(err));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleTransfer = async () => {
     if (!item.cross_project) return;
+    const targetProjectId = projectDetail.project.id;
     setTransferring(true);
     setError(null);
     try {
-      const res = await transferBoardItem(item.id, item.cross_project.target_project_id);
+      const res = await transferBoardItem(item.id, item.cross_project.target_project_id, {
+        projectId: targetProjectId,
+      });
       pushToast({
         tone: 'success',
         title: res.already_applied
@@ -227,30 +345,39 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
         description: item.title,
       });
     } catch (err) {
-      setError(formatErrorMessage(err));
+      if (mountedRef.current) {
+        setError(formatErrorMessage(err));
+      }
     } finally {
-      setTransferring(false);
+      if (mountedRef.current) {
+        setTransferring(false);
+      }
     }
   };
 
   const handleDelete = async () => {
+    const targetProjectId = projectDetail.project.id;
     const deletedId = item.id;
     setSaving(true);
     setError(null);
     try {
-      const nextItems = projectDetail.board.items.filter((entry) => entry.id !== deletedId);
-      await saveBoard(nextItems);
+      await mutateBoard(
+        (latestItems) => latestItems.filter((entry) => entry.id !== deletedId),
+        { projectId: targetProjectId }
+      );
       pushToast({ tone: 'success', title: '已删除看板事项', description: item.title });
-      if (
-        sidePeekRef.current?.kind === 'board_item' &&
-        sidePeekRef.current.itemId === deletedId
-      ) {
-        closeSidePeek();
-      }
+      closeSidePeekIf(
+        targetProjectId,
+        (current) => current.kind === 'board_item' && current.itemId === deletedId
+      );
     } catch (err) {
-      setError(formatErrorMessage(err));
+      if (mountedRef.current) {
+        setError(formatErrorMessage(err));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 

@@ -38,30 +38,54 @@ import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
 
 const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
 
+function extractOptionalTime(remainder: string): string {
+  const timeMatch = remainder.match(
+    /^(?:\s*(?:T|\s|上午|下午|中午|晚上)?\s*)(\d{1,2}):(\d{2})(?::(\d{2}))?/
+  );
+  if (timeMatch) {
+    const hh = Number(timeMatch[1]);
+    const mm = Number(timeMatch[2]);
+    const ss = Number(timeMatch[3] ?? '0');
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
+      return `0-${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+    }
+  }
+  return '1-99:99:99';
+}
+
 function extractDeadlineSortKey(deadline?: string): string | null {
   if (!deadline) return null;
   const trimmed = deadline.trim();
   if (!trimmed) return null;
-  const isoMatch = trimmed.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
-  if (isoMatch) {
-    const [, y, m, d, hh = '23', mm = '59'] = isoMatch;
-    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${hh.padStart(2, '0')}:${mm}`;
+
+  const isoMatch = trimmed.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch && isoMatch.index !== undefined) {
+    const [full, y, m, d] = isoMatch;
+    const remainder = trimmed.slice(isoMatch.index + full.length);
+    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
   }
+
   const zhFullMatch = trimmed.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-  if (zhFullMatch) {
-    const [, y, m, d] = zhFullMatch;
-    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-23:59`;
+  if (zhFullMatch && zhFullMatch.index !== undefined) {
+    const [full, y, m, d] = zhFullMatch;
+    const remainder = trimmed.slice(zhFullMatch.index + full.length);
+    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
   }
+
   const mdMatch = trimmed.match(/(\d{1,2})[-/](\d{1,2})/);
-  if (mdMatch) {
-    const [, m, d] = mdMatch;
-    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  if (mdMatch && mdMatch.index !== undefined) {
+    const [full, m, d] = mdMatch;
+    const remainder = trimmed.slice(mdMatch.index + full.length);
+    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
   }
+
   const zhMdMatch = trimmed.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-  if (zhMdMatch) {
-    const [, m, d] = zhMdMatch;
-    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  if (zhMdMatch && zhMdMatch.index !== undefined) {
+    const [full, m, d] = zhMdMatch;
+    const remainder = trimmed.slice(zhMdMatch.index + full.length);
+    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
   }
+
   return `2-${trimmed}`;
 }
 
@@ -116,14 +140,16 @@ export function BoardView() {
     projectDetail,
     selectProject,
     openSidePeek,
-    saveBoard,
+    mutateBoard,
     transferBoardItem,
     pushToast,
   } = useWorkbench();
 
   const [personFilter, setPersonFilter] = React.useState<string>('all');
-  const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
-  const [transferringItemId, setTransferringItemId] = React.useState<string | null>(null);
+  const [busyItemIds, setBusyItemIds] = React.useState<Set<string>>(() => new Set());
+  const [transferringItemIds, setTransferringItemIds] = React.useState<Set<string>>(
+    () => new Set()
+  );
   const [boardError, setBoardError] = React.useState<string | null>(null);
 
   const [addModalOpen, setAddModalOpen] = React.useState(false);
@@ -182,19 +208,23 @@ export function BoardView() {
   };
 
   const handleQuickMove = async (item: BoardItem, nextColumn: BoardColumn) => {
-    setBusyItemId(item.id);
+    const targetProjectId = projectDetail.project.id;
+    setBusyItemIds((prev) => new Set(prev).add(item.id));
     setBoardError(null);
     try {
-      const nextItems = projectDetail.board.items.map((entry) =>
-        entry.id === item.id
-          ? {
-              ...entry,
-              column: nextColumn,
-              resolved_by_user: nextColumn === 'resolved' ? true : false,
-            }
-          : entry
+      await mutateBoard(
+        (latestItems) =>
+          latestItems.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  column: nextColumn,
+                  resolved_by_user: nextColumn === 'resolved' ? true : false,
+                }
+              : entry
+          ),
+        { projectId: targetProjectId }
       );
-      await saveBoard(nextItems);
       pushToast({
         tone: 'success',
         title:
@@ -206,17 +236,22 @@ export function BoardView() {
     } catch (err) {
       setBoardError(formatErrorMessage(err));
     } finally {
-      setBusyItemId(null);
+      setBusyItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
   const handleTransfer = async (item: BoardItem) => {
     if (!item.cross_project) return;
+    const targetProjectId = projectDetail.project.id;
     const targetId = item.cross_project.target_project_id;
-    setTransferringItemId(item.id);
+    setTransferringItemIds((prev) => new Set(prev).add(item.id));
     setBoardError(null);
     try {
-      const res = await transferBoardItem(item.id, targetId);
+      const res = await transferBoardItem(item.id, targetId, { projectId: targetProjectId });
       const targetName = projectsById.get(targetId)?.name;
       pushToast({
         tone: 'success',
@@ -230,7 +265,11 @@ export function BoardView() {
       setBoardError(message);
       pushToast({ tone: 'error', title: '跨项目转移失败', description: message });
     } finally {
-      setTransferringItemId(null);
+      setTransferringItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
@@ -257,32 +296,39 @@ export function BoardView() {
       }
     }
 
-    const id = createUniqueId(
-      'bi-manual',
-      projectDetail.board.items.map((it) => it.id)
-    );
-    const created: BoardItem = {
-      id,
-      title,
-      description,
-      column: newDraft.column,
-      target_person_id: newDraft.targetPersonId || undefined,
-      deadline: newDraft.deadline.trim() || undefined,
-      deliverable_path: newDraft.deliverablePath || undefined,
-      cross_project: newDraft.isCrossProject
-        ? {
-            target_project_id: newDraft.crossTargetProjectId,
-            reason: newDraft.crossReason.trim(),
-            transferred: false,
-          }
-        : undefined,
-      resolved_by_user: newDraft.column === 'resolved' ? true : undefined,
-    };
+    const targetProjectId = projectDetail.project.id;
+    const draftSnapshot = { ...newDraft };
 
     setCreating(true);
     setCreateError(null);
     try {
-      await saveBoard([...projectDetail.board.items, created]);
+      await mutateBoard(
+        (latestItems) => {
+          const id = createUniqueId(
+            'bi-manual',
+            latestItems.map((it) => it.id)
+          );
+          const created: BoardItem = {
+            id,
+            title,
+            description,
+            column: draftSnapshot.column,
+            target_person_id: draftSnapshot.targetPersonId || undefined,
+            deadline: draftSnapshot.deadline.trim() || undefined,
+            deliverable_path: draftSnapshot.deliverablePath || undefined,
+            cross_project: draftSnapshot.isCrossProject
+              ? {
+                  target_project_id: draftSnapshot.crossTargetProjectId,
+                  reason: draftSnapshot.crossReason.trim(),
+                  transferred: false,
+                }
+              : undefined,
+            resolved_by_user: draftSnapshot.column === 'resolved' ? true : undefined,
+          };
+          return [...latestItems, created];
+        },
+        { projectId: targetProjectId }
+      );
       setAddModalOpen(false);
       pushToast({
         tone: 'success',
@@ -404,9 +450,9 @@ export function BoardView() {
                     const firstEvidence =
                       item.raised_evidence?.[0] ?? item.resolved_evidence?.[0];
                     const totalEvidence = raisedCount + resolvedCount;
-                    const isBusy = busyItemId === item.id;
-                    const anyMoveBusy = busyItemId !== null;
-                    const isTransferring = transferringItemId === item.id;
+                    const isBusy = busyItemIds.has(item.id);
+                    const isTransferring = transferringItemIds.has(item.id);
+                    const itemActionBusy = isBusy || isTransferring;
                     const crossTargetProject = item.cross_project
                       ? projectsById.get(item.cross_project.target_project_id)
                       : undefined;
@@ -439,7 +485,7 @@ export function BoardView() {
                               {item.column === 'blocked' && (
                                 <button
                                   type="button"
-                                  disabled={anyMoveBusy}
+                                  disabled={itemActionBusy}
                                   title="移入待推进"
                                   onClick={() => void handleQuickMove(item, 'todo')}
                                   className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
@@ -452,7 +498,7 @@ export function BoardView() {
                                 <button
                                   type="button"
                                   data-testid={`resolve-item-${item.id}`}
-                                  disabled={anyMoveBusy}
+                                  disabled={itemActionBusy}
                                   title="标记为已解决（自动挂人工锁定）"
                                   onClick={() => void handleQuickMove(item, 'resolved')}
                                   className="inline-flex items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
@@ -468,7 +514,7 @@ export function BoardView() {
                                 <button
                                   type="button"
                                   data-testid={`reopen-item-${item.id}`}
-                                  disabled={anyMoveBusy}
+                                  disabled={itemActionBusy}
                                   title="移回待推进（解除人工锁定）"
                                   onClick={() => void handleQuickMove(item, 'todo')}
                                   className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"

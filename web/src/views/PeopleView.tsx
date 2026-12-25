@@ -89,12 +89,49 @@ function personToForm(person: Person): PersonFormState {
   };
 }
 
+function mergePersonBoundaries(
+  baselineRules: RuleItem[],
+  editedRules: RuleItem[],
+  latestRules: RuleItem[]
+): RuleItem[] {
+  const baselineById = new Map(baselineRules.map((r) => [r.id, r]));
+  const latestById = new Map(latestRules.map((r) => [r.id, r]));
+  const editedIds = new Set(editedRules.map((r) => r.id));
+
+  const merged: RuleItem[] = [];
+  for (const rule of editedRules) {
+    const base = baselineById.get(rule.id);
+    const latest = latestById.get(rule.id);
+    if (!base) {
+      merged.push(rule);
+      continue;
+    }
+    const unchangedByUser =
+      rule.level === base.level && rule.content === base.content;
+    if (unchangedByUser && latest) {
+      merged.push(latest);
+    } else {
+      merged.push({
+        ...rule,
+        evidence: rule.evidence ?? latest?.evidence,
+      });
+    }
+  }
+
+  for (const latest of latestRules) {
+    if (!baselineById.has(latest.id) && !editedIds.has(latest.id)) {
+      merged.push(latest);
+    }
+  }
+  return merged;
+}
+
 /**
  * PeopleView: stakeholder directory with role classification, built-in role communication tips,
  * personal boundaries (REDLINE / GUIDELINE), linked board items/deliverables, and 409-safe CRUD.
  */
 export function PeopleView() {
-  const { projectDetail, openSidePeek, savePeople, pushToast } = useWorkbench();
+  const { projectDetail, openSidePeek, mutatePeople, pushToast } = useWorkbench();
 
   const [roleFilter, setRoleFilter] = React.useState<'all' | PersonRole>('all');
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
@@ -103,15 +140,14 @@ export function PeopleView() {
     null
   );
 
-  // Quick inline boundary addition per person card
   const [quickRulePersonId, setQuickRulePersonId] = React.useState<string | null>(null);
   const [quickRuleLevel, setQuickRuleLevel] = React.useState<RuleLevel>('redline');
   const [quickRuleContent, setQuickRuleContent] = React.useState('');
   const [savingQuickRule, setSavingQuickRule] = React.useState(false);
 
-  // Person Create/Edit Dialog
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [form, setForm] = React.useState<PersonFormState>(emptyPersonForm);
+  const [editBaseline, setEditBaseline] = React.useState<Person | null>(null);
   const [savingForm, setSavingForm] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
 
@@ -141,12 +177,14 @@ export function PeopleView() {
 
   const openCreateDialog = () => {
     setForm(emptyPersonForm());
+    setEditBaseline(null);
     setFormError(null);
     setDialogOpen(true);
   };
 
   const openEditDialog = (person: Person) => {
     setForm(personToForm(person));
+    setEditBaseline(person);
     setFormError(null);
     setDialogOpen(true);
   };
@@ -164,80 +202,133 @@ export function PeopleView() {
       return;
     }
 
-    let personId = form.id;
-    if (form.mode === 'create') {
-      const rawId = form.id.trim();
+    const targetProjectId = projectDetail.project.id;
+    const formSnapshot = { ...form, boundaries: form.boundaries.map((b) => ({ ...b })) };
+    const baselineSnapshot = editBaseline;
+
+    let preValidatedId = formSnapshot.id;
+    if (formSnapshot.mode === 'create') {
+      const rawId = formSnapshot.id.trim();
       const normalized = normalizePersonId(rawId);
       if (rawId && !normalized) {
         setFormError('人物 ID 不能仅包含点号或符号，请使用字母、数字或短横线');
         return;
       }
-      personId =
-        normalized ||
-        createUniqueId(
-          'person',
-          people.map((p) => p.id)
-        );
       if (
-        personId === '_shared' ||
-        personId.startsWith('.') ||
-        personId === '.' ||
-        personId === '..'
+        normalized === '_shared' ||
+        normalized.startsWith('.') ||
+        normalized === '.' ||
+        normalized === '..'
       ) {
         setFormError('人物 ID 不能使用保留名 _shared 或以小数点开头');
         return;
       }
-      if (people.some((p) => p.id.toLowerCase() === personId.toLowerCase())) {
-        setFormError(`已存在同名人物 ID「${personId}」（不区分大小写），请更换`);
-        return;
-      }
+      preValidatedId = normalized;
     }
 
-    const concerns = form.concernsText
+    const concerns = formSnapshot.concernsText
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-
-    const cleanedBoundaries: RuleItem[] = [];
-    for (const b of form.boundaries) {
-      const content = b.content.trim();
-      if (!content) continue;
-      cleanedBoundaries.push({
-        id:
-          b.id ||
-          createUniqueId(
-            `rule-${personId}`,
-            cleanedBoundaries.map((r) => r.id)
-          ),
-        level: b.level,
-        content,
-        evidence: b.evidence,
-      });
-    }
-
-    const nextPerson: Person = {
-      id: personId,
-      name,
-      org,
-      role: form.role,
-      title: form.title.trim() || undefined,
-      concerns,
-      boundaries: cleanedBoundaries,
-    };
-
-    const nextList =
-      form.mode === 'create'
-        ? [...people, nextPerson]
-        : people.map((p) => (p.id === personId ? nextPerson : p));
+    const titleValue = formSnapshot.title.trim() || undefined;
 
     setSavingForm(true);
     setFormError(null);
     try {
-      await savePeople(nextList);
+      await mutatePeople(
+        (latestPeople) => {
+          if (formSnapshot.mode === 'create') {
+            const personId =
+              preValidatedId ||
+              createUniqueId(
+                'person',
+                latestPeople.map((p) => p.id)
+              );
+            if (latestPeople.some((p) => p.id.toLowerCase() === personId.toLowerCase())) {
+              throw new Error(`已存在同名人物 ID「${personId}」（不区分大小写），请更换`);
+            }
+            const cleanedBoundaries: RuleItem[] = [];
+            for (const b of formSnapshot.boundaries) {
+              const content = b.content.trim();
+              if (!content) continue;
+              cleanedBoundaries.push({
+                id:
+                  b.id ||
+                  createUniqueId(
+                    `rule-${personId}`,
+                    cleanedBoundaries.map((r) => r.id)
+                  ),
+                level: b.level,
+                content,
+                evidence: b.evidence,
+              });
+            }
+            const created: Person = {
+              id: personId,
+              name,
+              org,
+              role: formSnapshot.role,
+              title: titleValue,
+              concerns,
+              boundaries: cleanedBoundaries,
+            };
+            return [...latestPeople, created];
+          }
+
+          const personId = formSnapshot.id;
+          const latestPerson = latestPeople.find((p) => p.id === personId);
+          if (!latestPerson) {
+            throw new Error('该人物已在后台被删除，无法保存修改。');
+          }
+          const base = baselineSnapshot ?? latestPerson;
+          const takenRuleIds = new Set<string>([
+            ...latestPerson.boundaries.map((r) => r.id),
+            ...formSnapshot.boundaries.map((r) => r.id).filter(Boolean),
+          ]);
+          const cleanedBoundaries: RuleItem[] = [];
+          for (const b of formSnapshot.boundaries) {
+            const content = b.content.trim();
+            if (!content) continue;
+            let ruleId = b.id;
+            if (!ruleId) {
+              ruleId = createUniqueId(`rule-${personId}`, takenRuleIds);
+              takenRuleIds.add(ruleId);
+            }
+            cleanedBoundaries.push({
+              id: ruleId,
+              level: b.level,
+              content,
+              evidence: b.evidence,
+            });
+          }
+
+          const baseConcernsText = base.concerns.join('\n');
+          const editedConcernsText = concerns.join('\n');
+          const mergedPerson: Person = {
+            ...latestPerson,
+            name: name === base.name ? latestPerson.name : name,
+            org: org === base.org ? latestPerson.org : org,
+            role: formSnapshot.role === base.role ? latestPerson.role : formSnapshot.role,
+            title:
+              (titleValue ?? '') === (base.title ?? '') ? latestPerson.title : titleValue,
+            concerns:
+              editedConcernsText === baseConcernsText ? latestPerson.concerns : concerns,
+            boundaries: mergePersonBoundaries(
+              base.boundaries,
+              cleanedBoundaries,
+              latestPerson.boundaries
+            ),
+          };
+          return latestPeople.map((p) => (p.id === personId ? mergedPerson : p));
+        },
+        { projectId: targetProjectId }
+      );
       setDialogOpen(false);
+      setEditBaseline(null);
       pushToast({
         tone: 'success',
-        title: form.mode === 'create' ? `已新增人物「${name}」` : `已更新人物「${name}」`,
+        title:
+          formSnapshot.mode === 'create' ? `已新增人物「${name}」` : `已更新人物「${name}」`,
       });
     } catch (err) {
       const formatted = describeApiConflict(err, '保存人物档案失败');
@@ -248,11 +339,14 @@ export function PeopleView() {
   };
 
   const handleDeletePerson = async (person: Person) => {
+    const targetProjectId = projectDetail.project.id;
     setDeletingId(person.id);
     setPageError(null);
     try {
-      const nextList = people.filter((p) => p.id !== person.id);
-      await savePeople(nextList);
+      await mutatePeople(
+        (latestPeople) => latestPeople.filter((p) => p.id !== person.id),
+        { projectId: targetProjectId }
+      );
       setConfirmDeleteId(null);
       pushToast({ tone: 'success', title: `已删除人物「${person.name}」` });
     } catch (err) {
@@ -272,22 +366,28 @@ export function PeopleView() {
   const handleSaveQuickBoundary = async (person: Person) => {
     const content = quickRuleContent.trim();
     if (!content) return;
+    const targetProjectId = projectDetail.project.id;
+    const level = quickRuleLevel;
     setSavingQuickRule(true);
     setPageError(null);
     try {
-      const newRule: RuleItem = {
-        id: createUniqueId(
-          `rule-${person.id}`,
-          person.boundaries.map((b) => b.id)
-        ),
-        level: quickRuleLevel,
-        content,
-        evidence: [],
-      };
-      const nextList = people.map((p) =>
-        p.id === person.id ? { ...p, boundaries: [...p.boundaries, newRule] } : p
+      await mutatePeople(
+        (latestPeople) =>
+          latestPeople.map((p) => {
+            if (p.id !== person.id) return p;
+            const newRule: RuleItem = {
+              id: createUniqueId(
+                `rule-${p.id}`,
+                p.boundaries.map((b) => b.id)
+              ),
+              level,
+              content,
+              evidence: [],
+            };
+            return { ...p, boundaries: [...p.boundaries, newRule] };
+          }),
+        { projectId: targetProjectId }
       );
-      await savePeople(nextList);
       setQuickRulePersonId(null);
       setQuickRuleContent('');
       pushToast({

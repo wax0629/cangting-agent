@@ -53,7 +53,7 @@ export function AddSourceModal() {
     addSourceModalOpen,
     setAddSourceModalOpen,
     selectedProjectId,
-    workspaceResetVersion,
+    workspaceHardResetVersion,
     projectDetail,
     saveProjectDoc,
     submitPrompt,
@@ -73,6 +73,14 @@ export function AddSourceModal() {
   const submittingRef = React.useRef<'save' | 'sync' | null>(submitting);
   submittingRef.current = submitting;
 
+  const importSeqRef = React.useRef(0);
+  const selectedProjectIdRef = React.useRef(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
+  const modalOpenRef = React.useRef(addSourceModalOpen);
+  modalOpenRef.current = addSourceModalOpen;
+  const hardResetVersionRef = React.useRef(workspaceHardResetVersion);
+  hardResetVersionRef.current = workspaceHardResetVersion;
+
   const activeDetail =
     projectDetail && projectDetail.project.id === selectedProjectId ? projectDetail : null;
   const relPath = toSourceRelPath(filename);
@@ -86,6 +94,7 @@ export function AddSourceModal() {
   const overwriteConfirmed = Boolean(duplicateSource && overwriteConfirmedPath === relPath);
 
   const resetForm = React.useCallback(() => {
+    importSeqRef.current += 1;
     setFilename('');
     setContent('');
     setLoadedFileName(null);
@@ -95,10 +104,17 @@ export function AddSourceModal() {
   }, []);
 
   React.useEffect(() => {
+    importSeqRef.current += 1;
     if (submittingRef.current === null) {
       resetForm();
     }
-  }, [selectedProjectId, workspaceResetVersion, resetForm]);
+  }, [selectedProjectId, workspaceHardResetVersion, resetForm]);
+
+  React.useEffect(() => {
+    if (!addSourceModalOpen) {
+      importSeqRef.current += 1;
+    }
+  }, [addSourceModalOpen]);
 
   const handleImportFile = async (file: File | null | undefined) => {
     if (!file) return;
@@ -106,8 +122,18 @@ export function AddSourceModal() {
       setError({ detail: '仅支持导入 .md 或 .txt 纯文本文件' });
       return;
     }
+    const seq = ++importSeqRef.current;
+    const importProjectId = selectedProjectIdRef.current;
+    const importResetVersion = hardResetVersionRef.current;
+    const isStaleImport = () =>
+      importSeqRef.current !== seq ||
+      !modalOpenRef.current ||
+      selectedProjectIdRef.current !== importProjectId ||
+      hardResetVersionRef.current !== importResetVersion;
+
     try {
       const text = await readTextFile(file);
+      if (isStaleImport()) return;
       if (!text.trim()) {
         setError({ detail: `文件 ${file.name} 内容为空` });
         return;
@@ -121,6 +147,7 @@ export function AddSourceModal() {
       setOverwriteConfirmedPath(null);
       setError(null);
     } catch (err) {
+      if (isStaleImport()) return;
       setError({ detail: formatErrorMessage(err) });
     }
   };
@@ -199,6 +226,7 @@ export function AddSourceModal() {
       onOpenChange={(open) => {
         setAddSourceModalOpen(open);
         if (!open) {
+          importSeqRef.current += 1;
           setIsDragging(false);
           setOverwriteConfirmedPath(null);
           setError(null);

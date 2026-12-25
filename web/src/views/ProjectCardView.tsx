@@ -63,9 +63,19 @@ function sortCardUpdates(updates: CardUpdate[]): CardUpdate[] {
  * ProjectCardView: Circle Triage diff review for `card_updates`, editable project metadata,
  * workstreams, stakeholder conflicts comparison cards, and project guardrails (REDLINE / GUIDELINE).
  */
+interface ConflictSideDraft extends ConflictSide {
+  clearedEvidenceHint?: boolean;
+}
+
 export function ProjectCardView() {
-  const { projectDetail, openSidePeek, patchProject, decideCardUpdate, pushToast } =
-    useWorkbench();
+  const {
+    projectDetail,
+    openSidePeek,
+    patchProject,
+    mutateProject,
+    decideCardUpdate,
+    pushToast,
+  } = useWorkbench();
 
   const [updateFilter, setUpdateFilter] = React.useState<'all' | 'pending'>('all');
   const [decidingId, setDecidingId] = React.useState<string | null>(null);
@@ -95,7 +105,7 @@ export function ProjectCardView() {
   const [addingConflict, setAddingConflict] = React.useState(false);
   const [conflictDraft, setConflictDraft] = React.useState<{
     topic: string;
-    sides: ConflictSide[];
+    sides: ConflictSideDraft[];
   }>({ topic: '', sides: [] });
   const [savingConflict, setSavingConflict] = React.useState(false);
 
@@ -134,7 +144,7 @@ export function ProjectCardView() {
     setDecidingId(update.id);
     setPageError(null);
     try {
-      await decideCardUpdate(update.id, status);
+      await decideCardUpdate(update.id, status, { projectId: project.id });
       pushToast({
         tone: 'success',
         title: status === 'confirmed' ? '已采纳并锁定项目卡更新' : '已忽略并锁定该条更新',
@@ -147,7 +157,6 @@ export function ProjectCardView() {
     }
   };
 
-  // --- Project basics handlers ---
   const openMetaEditor = () => {
     setMetaDraft({
       name: project.name,
@@ -181,14 +190,17 @@ export function ProjectCardView() {
     setSavingMeta(true);
     setPageError(null);
     try {
-      await patchProject({
-        name: metaDraft.name.trim(),
-        client_org: metaDraft.client_org.trim(),
-        partner_org: metaDraft.partner_org.trim(),
-        status: metaDraft.status,
-        stage: metaDraft.stage.trim(),
-        summary: metaDraft.summary.trim(),
-      });
+      await patchProject(
+        {
+          name: metaDraft.name.trim(),
+          client_org: metaDraft.client_org.trim(),
+          partner_org: metaDraft.partner_org.trim(),
+          status: metaDraft.status,
+          stage: metaDraft.stage.trim(),
+          summary: metaDraft.summary.trim(),
+        },
+        { projectId: project.id }
+      );
       setEditingMeta(false);
       pushToast({ tone: 'success', title: '已保存项目基础信息' });
     } catch (err) {
@@ -198,43 +210,39 @@ export function ProjectCardView() {
     }
   };
 
-  // --- Workstream handlers ---
   const handleSaveWorkstream = async (existingId: string | null) => {
     if (!wsDraft.title.trim()) {
       setPageError('工作线标题不能为空');
       return;
     }
+    const wsPayload = {
+      title: wsDraft.title.trim(),
+      status: wsDraft.status,
+      summary: wsDraft.summary.trim(),
+    };
     setSavingWs(true);
     setPageError(null);
     try {
-      let nextWorkstreams: Workstream[];
-      if (existingId) {
-        nextWorkstreams = project.workstreams.map((ws) =>
-          ws.id === existingId
-            ? {
-                ...ws,
-                title: wsDraft.title.trim(),
-                status: wsDraft.status,
-                summary: wsDraft.summary.trim(),
-              }
-            : ws
-        );
-      } else {
-        const id = createUniqueId(
-          'ws',
-          project.workstreams.map((w) => w.id)
-        );
-        nextWorkstreams = [
-          ...project.workstreams,
-          {
-            id,
-            title: wsDraft.title.trim(),
-            status: wsDraft.status,
-            summary: wsDraft.summary.trim(),
-          },
-        ];
-      }
-      await patchProject({ workstreams: nextWorkstreams });
+      await mutateProject(
+        (latestProject) => {
+          const nextWorkstreams: Workstream[] = existingId
+            ? latestProject.workstreams.map((ws) =>
+                ws.id === existingId ? { ...ws, ...wsPayload } : ws
+              )
+            : [
+                ...latestProject.workstreams,
+                {
+                  id: createUniqueId(
+                    'ws',
+                    latestProject.workstreams.map((w) => w.id)
+                  ),
+                  ...wsPayload,
+                },
+              ];
+          return { workstreams: nextWorkstreams };
+        },
+        { projectId: project.id }
+      );
       setEditingWsId(null);
       setAddingWs(false);
       pushToast({ tone: 'success', title: existingId ? '已更新工作线' : '已新增工作线' });
@@ -249,9 +257,12 @@ export function ProjectCardView() {
     setSavingWs(true);
     setPageError(null);
     try {
-      await patchProject({
-        workstreams: project.workstreams.filter((ws) => ws.id !== id),
-      });
+      await mutateProject(
+        (latestProject) => ({
+          workstreams: latestProject.workstreams.filter((ws) => ws.id !== id),
+        }),
+        { projectId: project.id }
+      );
       pushToast({ tone: 'success', title: '已移除工作线' });
     } catch (err) {
       setPageError(formatErrorMessage(err));
@@ -260,7 +271,6 @@ export function ProjectCardView() {
     }
   };
 
-  // --- Conflict handlers ---
   const startAddConflict = () => {
     const firstPersonId = projectDetail.people.people[0]?.id ?? '';
     const secondPersonId =
@@ -292,12 +302,17 @@ export function ProjectCardView() {
   };
 
   const handleSaveConflict = async (existingId: string | null) => {
-    if (!conflictDraft.topic.trim()) {
+    const topic = conflictDraft.topic.trim();
+    if (!topic) {
       setPageError('分歧议题不能为空');
       return;
     }
-    const validSides = conflictDraft.sides
-      .map((s) => ({ ...s, stance: s.stance.trim() }))
+    const validSides: ConflictSide[] = conflictDraft.sides
+      .map((s) => ({
+        person_id: s.person_id,
+        stance: s.stance.trim(),
+        evidence: s.evidence,
+      }))
       .filter((s) => s.person_id && s.stance);
     if (validSides.length === 0) {
       setPageError('请至少填写一位干系人的立场观点');
@@ -307,22 +322,27 @@ export function ProjectCardView() {
     setSavingConflict(true);
     setPageError(null);
     try {
-      let nextConflicts: Conflict[];
-      if (existingId) {
-        nextConflicts = project.conflicts.map((c) =>
-          c.id === existingId ? { ...c, topic: conflictDraft.topic.trim(), sides: validSides } : c
-        );
-      } else {
-        const id = createUniqueId(
-          'cf',
-          project.conflicts.map((c) => c.id)
-        );
-        nextConflicts = [
-          ...project.conflicts,
-          { id, topic: conflictDraft.topic.trim(), sides: validSides },
-        ];
-      }
-      await patchProject({ conflicts: nextConflicts });
+      await mutateProject(
+        (latestProject) => {
+          const nextConflicts: Conflict[] = existingId
+            ? latestProject.conflicts.map((c) =>
+                c.id === existingId ? { ...c, topic, sides: validSides } : c
+              )
+            : [
+                ...latestProject.conflicts,
+                {
+                  id: createUniqueId(
+                    'cf',
+                    latestProject.conflicts.map((c) => c.id)
+                  ),
+                  topic,
+                  sides: validSides,
+                },
+              ];
+          return { conflicts: nextConflicts };
+        },
+        { projectId: project.id }
+      );
       setAddingConflict(false);
       setEditingConflictId(null);
       pushToast({ tone: 'success', title: existingId ? '已更新口径分歧' : '已新增口径分歧' });
@@ -337,7 +357,12 @@ export function ProjectCardView() {
     setSavingConflict(true);
     setPageError(null);
     try {
-      await patchProject({ conflicts: project.conflicts.filter((c) => c.id !== id) });
+      await mutateProject(
+        (latestProject) => ({
+          conflicts: latestProject.conflicts.filter((c) => c.id !== id),
+        }),
+        { projectId: project.id }
+      );
       pushToast({ tone: 'success', title: '已删除口径分歧' });
     } catch (err) {
       setPageError(formatErrorMessage(err));
@@ -346,38 +371,38 @@ export function ProjectCardView() {
     }
   };
 
-  // --- Guardrails handlers ---
   const handleSaveRule = async (existingId: string | null) => {
-    if (!ruleDraft.content.trim()) {
+    const content = ruleDraft.content.trim();
+    if (!content) {
       setPageError('规则内容不能为空');
       return;
     }
+    const level = ruleDraft.level;
     setSavingRule(true);
     setPageError(null);
     try {
-      let nextGuardrails: RuleItem[];
-      if (existingId) {
-        nextGuardrails = project.guardrails.map((rule) =>
-          rule.id === existingId
-            ? { ...rule, level: ruleDraft.level, content: ruleDraft.content.trim() }
-            : rule
-        );
-      } else {
-        const id = createUniqueId(
-          'gr',
-          project.guardrails.map((r) => r.id)
-        );
-        nextGuardrails = [
-          ...project.guardrails,
-          {
-            id,
-            level: ruleDraft.level,
-            content: ruleDraft.content.trim(),
-            evidence: [],
-          },
-        ];
-      }
-      await patchProject({ guardrails: nextGuardrails });
+      await mutateProject(
+        (latestProject) => {
+          const nextGuardrails: RuleItem[] = existingId
+            ? latestProject.guardrails.map((rule) =>
+                rule.id === existingId ? { ...rule, level, content } : rule
+              )
+            : [
+                ...latestProject.guardrails,
+                {
+                  id: createUniqueId(
+                    'gr',
+                    latestProject.guardrails.map((r) => r.id)
+                  ),
+                  level,
+                  content,
+                  evidence: [],
+                },
+              ];
+          return { guardrails: nextGuardrails };
+        },
+        { projectId: project.id }
+      );
       setEditingRuleId(null);
       setAddingRule(false);
       pushToast({
@@ -396,9 +421,12 @@ export function ProjectCardView() {
     setSavingRule(true);
     setPageError(null);
     try {
-      await patchProject({
-        guardrails: project.guardrails.filter((rule) => rule.id !== id),
-      });
+      await mutateProject(
+        (latestProject) => ({
+          guardrails: latestProject.guardrails.filter((rule) => rule.id !== id),
+        }),
+        { projectId: project.id }
+      );
       pushToast({ tone: 'success', title: '已删除项目守则' });
     } catch (err) {
       setPageError(formatErrorMessage(err));
@@ -966,54 +994,70 @@ export function ProjectCardView() {
               />
               <div className="space-y-2">
                 {conflictDraft.sides.map((side, idx) => (
-                  <div
-                    key={idx}
-                    className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto] items-start"
-                  >
-                    <select
-                      aria-label={`立场 ${idx + 1} 干系人`}
-                      value={side.person_id}
-                      onChange={(e) =>
-                        setConflictDraft((d) => ({
-                          ...d,
-                          sides: d.sides.map((s, i) =>
-                            i === idx ? { ...s, person_id: e.target.value } : s
-                          ),
-                        }))
-                      }
-                      className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2 text-xs outline-none"
-                    >
-                      {projectDetail.people.people.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <Input
-                      value={side.stance}
-                      onChange={(e) =>
-                        setConflictDraft((d) => ({
-                          ...d,
-                          sides: d.sides.map((s, i) =>
-                            i === idx ? { ...s, stance: e.target.value } : s
-                          ),
-                        }))
-                      }
-                      placeholder="该方立场描述…"
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="移除该方立场"
-                      onClick={() =>
-                        setConflictDraft((d) => ({
-                          ...d,
-                          sides: d.sides.filter((_, i) => i !== idx),
-                        }))
-                      }
-                    >
-                      <Trash2 className="size-3.5 text-muted-foreground" />
-                    </Button>
+                  <div key={idx} className="space-y-1">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto] items-start">
+                      <select
+                        aria-label={`立场 ${idx + 1} 干系人`}
+                        value={side.person_id}
+                        onChange={(e) => {
+                          const nextPersonId = e.target.value;
+                          setConflictDraft((d) => ({
+                            ...d,
+                            sides: d.sides.map((s, i) => {
+                              if (i !== idx) return s;
+                              const changedPerson = s.person_id !== nextPersonId;
+                              const hadEvidence = s.evidence.length > 0;
+                              return {
+                                ...s,
+                                person_id: nextPersonId,
+                                evidence: changedPerson ? [] : s.evidence,
+                                clearedEvidenceHint:
+                                  changedPerson && hadEvidence
+                                    ? true
+                                    : s.clearedEvidenceHint,
+                              };
+                            }),
+                          }));
+                        }}
+                        className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2 text-xs outline-none"
+                      >
+                        {projectDetail.people.people.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <Input
+                        value={side.stance}
+                        onChange={(e) =>
+                          setConflictDraft((d) => ({
+                            ...d,
+                            sides: d.sides.map((s, i) =>
+                              i === idx ? { ...s, stance: e.target.value } : s
+                            ),
+                          }))
+                        }
+                        placeholder="该方立场描述…"
+                      />
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="移除该方立场"
+                        onClick={() =>
+                          setConflictDraft((d) => ({
+                            ...d,
+                            sides: d.sides.filter((_, i) => i !== idx),
+                          }))
+                        }
+                      >
+                        <Trash2 className="size-3.5 text-muted-foreground" />
+                      </Button>
+                    </div>
+                    {side.clearedEvidenceHint && (
+                      <p className="text-[11px] text-amber-800">
+                        已切换干系人并自动清空原说话人引用，避免证据张冠李戴。
+                      </p>
+                    )}
                   </div>
                 ))}
                 <Button

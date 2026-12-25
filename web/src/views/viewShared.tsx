@@ -269,6 +269,7 @@ export function DeliverableAuditEditor({
   );
   const [staleNotice, setStaleNotice] = React.useState(false);
 
+  const mountedRef = React.useRef(true);
   const loadedKeyRef = React.useRef<string | null>(null);
   const activeDocKeyRef = React.useRef(`${projectId}::${path}`);
   activeDocKeyRef.current = `${projectId}::${path}`;
@@ -279,7 +280,9 @@ export function DeliverableAuditEditor({
   isDirtyRef.current = isDirty;
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
       }
@@ -393,7 +396,7 @@ export function DeliverableAuditEditor({
     setActionError(null);
     try {
       const res = await saveProjectDoc(path, submittedDraft, { projectId });
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       serverContentRef.current = res.content;
       setServerContent(res.content);
       setDraft(res.content);
@@ -411,10 +414,10 @@ export function DeliverableAuditEditor({
           : '内容已更新，建议点击「重新过审」复核合规边界',
       });
     } catch (err) {
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setActionError(describeApiConflict(err, '保存草稿失败'));
     } finally {
-      if (activeDocKeyRef.current === targetKey) {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
         setSaving(false);
       }
     }
@@ -432,8 +435,8 @@ export function DeliverableAuditEditor({
     setReviewing(true);
     setActionError(null);
     try {
-      const res = await reviewDeliverable(path);
-      if (activeDocKeyRef.current !== targetKey) return;
+      const res = await reviewDeliverable(path, { projectId });
+      if (res.stale || !mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setAudit(res.audit);
       setEditedPendingReview(false);
       setChecksExpanded(!res.audit.passed || res.audit.checks.some((c) => Boolean(c.note)));
@@ -443,13 +446,13 @@ export function DeliverableAuditEditor({
         description: pathBasename(path),
       });
     } catch (err) {
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setActionError({
         title: '防火墙重新过审失败',
         detail: formatErrorMessage(err),
       });
     } finally {
-      if (activeDocKeyRef.current === targetKey) {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
         setReviewing(false);
       }
     }
@@ -460,9 +463,10 @@ export function DeliverableAuditEditor({
     setDeleting(true);
     setActionError(null);
     try {
-      await deleteProjectDoc(path);
-      if (activeDocKeyRef.current !== targetKey) return;
-      setConfirmDelete(false);
+      await deleteProjectDoc(path, { projectId });
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+        setConfirmDelete(false);
+      }
       pushToast({
         tone: 'success',
         title: '已删除交付草稿',
@@ -470,7 +474,7 @@ export function DeliverableAuditEditor({
       });
       onDeleted?.(path);
     } catch (err) {
-      if (activeDocKeyRef.current !== targetKey) return;
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setConfirmDelete(false);
       const formatted = describeApiConflict(err, '删除草稿失败');
       setActionError(formatted);
@@ -480,7 +484,7 @@ export function DeliverableAuditEditor({
         description: formatted.detail,
       });
     } finally {
-      if (activeDocKeyRef.current === targetKey) {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
         setDeleting(false);
       }
     }
@@ -517,7 +521,7 @@ export function DeliverableAuditEditor({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <FirewallShieldBadge audit={audit} />
+            <FirewallShieldBadge audit={isDirty ? null : audit} />
             {recipientPerson ? (
               <Badge variant="outline">
                 接收人：{recipientPerson.name}
@@ -525,11 +529,13 @@ export function DeliverableAuditEditor({
             ) : recipientBucket === '_shared' ? (
               <Badge variant="outline">公共共享 (_shared)</Badge>
             ) : null}
-            {audit?.checked_at && (
+            {isDirty ? (
+              <span className="text-[11px] text-amber-800">未保存修改 · 待审校</span>
+            ) : audit?.checked_at ? (
               <span className="text-[11px] text-muted-foreground tabular-nums">
                 审校于 {formatTimestamp(audit.checked_at)}
               </span>
-            )}
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -675,24 +681,33 @@ export function DeliverableAuditEditor({
 
         {audit && (
           <div
+            data-testid="deliverable-audit-summary"
             className={cn(
               'rounded-md border px-2.5 py-2 text-xs',
-              audit.passed
-                ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
-                : 'border-red-200 bg-red-50/75 text-red-950'
+              isDirty
+                ? 'border-slate-200 bg-slate-50/80 text-slate-700'
+                : audit.passed
+                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                  : 'border-red-200 bg-red-50/75 text-red-950'
             )}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5 font-medium">
-                {audit.passed ? (
+                {isDirty ? (
+                  <AlertTriangle className="size-3.5 shrink-0 text-amber-600" />
+                ) : audit.passed ? (
                   <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />
                 ) : (
                   <XCircle className="size-3.5 shrink-0 text-red-600" />
                 )}
                 <span className="truncate">
-                  {audit.passed
-                    ? `防火墙审校通过（${passedChecksCount}/${audit.checks.length} 项合规检查通过）`
-                    : `防火墙拦截：发现 ${failedChecks.length || 1} 项红线/合规违规`}
+                  {isDirty
+                    ? audit.passed
+                      ? `上一已保存版本审校记录（曾通过 ${passedChecksCount}/${audit.checks.length} 项）· 当前未保存正文尚未过审`
+                      : `上一已保存版本审校记录（曾拦截 ${failedChecks.length || 1} 项违规）· 当前未保存正文尚未过审`
+                    : audit.passed
+                      ? `防火墙审校通过（${passedChecksCount}/${audit.checks.length} 项合规检查通过）`
+                      : `防火墙拦截：发现 ${failedChecks.length || 1} 项红线/合规违规`}
                 </span>
               </div>
 
