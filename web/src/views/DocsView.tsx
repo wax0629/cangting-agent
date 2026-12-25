@@ -1,75 +1,796 @@
-import { FileCheck2, FileText } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, FirewallShieldBadge } from '../components/ui';
-import { formatFileSize, pathBasename } from '../lib/utils';
-import { useWorkbench } from '../store/WorkbenchContext';
+import * as React from 'react';
+import {
+  Eye,
+  FileCheck2,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Loader2,
+  PanelRight,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { apiClient } from '../api/client';
+import type { FileEntry, FirewallAuditRecord } from '../api/types';
+import {
+  Badge,
+  Banner,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  MarkdownContent,
+  Textarea,
+  getFirewallBadgeState,
+} from '../components/ui';
+import { cn, formatFileSize, formatTimestamp, pathBasename } from '../lib/utils';
+import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { DeliverableAuditEditor, describeApiConflict } from './viewShared';
 
-/** DocsView slot (implemented in full by M5-2 inside `web/src/views/`). */
-export function DocsView() {
-  const { projectDetail, openSidePeek } = useWorkbench();
-  if (!projectDetail) return null;
+interface SelectedDoc {
+  kind: 'source' | 'deliverable';
+  path: string;
+}
+
+function deliverableBucket(relPath: string): string {
+  const parts = relPath.split('/');
+  return parts.length >= 3 ? parts[1] : '_shared';
+}
+
+function AuditStatusDot({ audit }: { audit?: FirewallAuditRecord | null }) {
+  const state = getFirewallBadgeState(audit);
+  const color =
+    state === 'pass'
+      ? 'bg-emerald-500'
+      : state === 'block'
+        ? 'bg-red-500'
+        : 'bg-slate-400';
+  const label =
+    state === 'pass' ? '防火墙已过审' : state === 'block' ? '防火墙拦截' : '待审校';
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className={cn('inline-block size-2 shrink-0 rounded-full', color)}
+    />
+  );
+}
+
+interface SourceDocEditorProps {
+  projectId: string;
+  path: string;
+  entry?: FileEntry;
+  onDeleted: (relPath: string) => void;
+}
+
+function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorProps) {
+  const { refreshVersion, openSidePeek, saveProjectDoc, deleteProjectDoc, pushToast } =
+    useWorkbench();
+
+  const [serverContent, setServerContent] = React.useState('');
+  const [draft, setDraft] = React.useState('');
+  const [editing, setEditing] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<{ title: string; detail: string } | null>(
+    null
+  );
+  const [staleNotice, setStaleNotice] = React.useState(false);
+
+  const mountedRef = React.useRef(true);
+  const loadedKeyRef = React.useRef<string | null>(null);
+  const activeDocKeyRef = React.useRef(`${projectId}::${path}`);
+  activeDocKeyRef.current = `${projectId}::${path}`;
+  const serverContentRef = React.useRef('');
+  const isDirty = editing && draft !== serverContent;
+  const isDirtyRef = React.useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const docKey = `${projectId}::${path}`;
+    const isTargetChange = loadedKeyRef.current !== docKey;
+
+    if (isTargetChange) {
+      setLoading(true);
+      setLoadError(null);
+      setActionError(null);
+      setEditing(false);
+      setSaving(false);
+      setDeleting(false);
+      setConfirmDelete(false);
+      setStaleNotice(false);
+    }
+
+    void apiClient
+      .getProjectDoc(projectId, path, { signal: controller.signal })
+      .then((res) => {
+        if (!active) return;
+        const changedOnServer = res.content !== serverContentRef.current;
+        loadedKeyRef.current = docKey;
+        serverContentRef.current = res.content;
+        setServerContent(res.content);
+        if (isTargetChange || !isDirtyRef.current) {
+          setDraft(res.content);
+          setStaleNotice(false);
+        } else if (changedOnServer) {
+          setStaleNotice(true);
+        }
+        setLoadError(null);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active || controller.signal.aborted) return;
+        setLoadError(formatErrorMessage(err));
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [projectId, path, refreshVersion]);
+
+  const handleSave = async () => {
+    if (!draft.trim()) {
+      setActionError({ title: '保存失败', detail: '原始资料内容不能为空。' });
+      return;
+    }
+    const targetKey = `${projectId}::${path}`;
+    const submittedDraft = draft;
+    setSaving(true);
+    setActionError(null);
+    try {
+      const res = await saveProjectDoc(path, submittedDraft, { projectId });
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
+      serverContentRef.current = res.content;
+      setServerContent(res.content);
+      setDraft(res.content);
+      setEditing(false);
+      setStaleNotice(false);
+      pushToast({
+        tone: 'success',
+        title: '已保存原始资料修改',
+        description: pathBasename(path),
+      });
+    } catch (err) {
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
+      const formatted = describeApiConflict(err, '保存资料失败');
+      setActionError(formatted);
+      pushToast({
+        tone: 'error',
+        title: formatted.title,
+        description: formatted.detail,
+      });
+    } finally {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+        setSaving(false);
+      }
+    }
+  };
+
+  const handleDelete = async () => {
+    const targetKey = `${projectId}::${path}`;
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await deleteProjectDoc(path, { projectId });
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+        setConfirmDelete(false);
+      }
+      pushToast({
+        tone: 'success',
+        title: '已删除原始资料',
+        description: pathBasename(path),
+      });
+      onDeleted(path);
+    } catch (err) {
+      if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
+      setConfirmDelete(false);
+      const formatted = describeApiConflict(err, '删除原始资料失败');
+      setActionError(formatted);
+      pushToast({
+        tone: 'error',
+        title: formatted.title,
+        description: formatted.detail,
+      });
+    } finally {
+      if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+        setDeleting(false);
+      }
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" />
+        <span>正在加载原始资料…</span>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-4">
+        <Banner tone="error" title="无法读取原始资料" description={loadError} />
+      </div>
+    );
+  }
 
   return (
-    <div data-testid="docs-view" className="grid gap-4 p-4 lg:grid-cols-2">
-      <Card>
-        <CardHeader>
-          <CardTitle>原始资料 ({projectDetail.sources.length})</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1.5">
-          {projectDetail.sources.length === 0 ? (
-            <p className="text-xs text-muted-foreground">暂无原始资料。</p>
-          ) : (
-            projectDetail.sources.map((entry) => (
-              <button
-                key={entry.rel_path}
-                type="button"
-                onClick={() =>
-                  openSidePeek({ kind: 'evidence', sourcePath: entry.rel_path })
-                }
-                className="flex w-full items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-left text-xs hover:bg-accent cursor-pointer"
-              >
-                <span className="inline-flex min-w-0 items-center gap-1.5">
-                  <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate font-mono">{pathBasename(entry.rel_path)}</span>
-                </span>
-                <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                  {entry.lines} 行 · {formatFileSize(entry.size_bytes)}
-                </span>
-              </button>
-            ))
-          )}
-        </CardContent>
-      </Card>
+    <div className="flex h-full min-h-0 flex-col" data-testid="source-doc-editor">
+      <div className="shrink-0 space-y-2.5 border-b border-border bg-muted/35 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Badge variant="outline" className="font-mono text-[11px]">
+              {path}
+            </Badge>
+            {entry && (
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {entry.lines} 行 · {formatFileSize(entry.size_bytes)}
+                {entry.updated_at ? ` · ${formatTimestamp(entry.updated_at)}` : ''}
+              </span>
+            )}
+          </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>交付草稿 ({projectDetail.deliverables.length})</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1.5">
-          {projectDetail.deliverables.length === 0 ? (
-            <p className="text-xs text-muted-foreground">暂无交付草稿。</p>
-          ) : (
-            projectDetail.deliverables.map((entry) => {
-              const audit = projectDetail.audits.records[entry.rel_path];
-              return (
-                <button
-                  key={entry.rel_path}
-                  type="button"
-                  onClick={() =>
-                    openSidePeek({ kind: 'deliverable', path: entry.rel_path })
-                  }
-                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-left text-xs hover:bg-accent cursor-pointer"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => openSidePeek({ kind: 'evidence', sourcePath: path })}
+            >
+              <PanelRight className="size-3.5" />
+              侧栏打开
+            </Button>
+
+            {editing ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setDraft(serverContent);
+                    setEditing(false);
+                    setStaleNotice(false);
+                    setActionError(null);
+                  }}
+                  disabled={saving}
                 >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-mono">{entry.rel_path}</span>
-                  </span>
-                  <FirewallShieldBadge audit={audit} />
-                </button>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
+                  <Eye className="size-3.5" />
+                  取消
+                </Button>
+                <Button
+                  variant="brand"
+                  size="xs"
+                  data-testid="save-source-btn"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                >
+                  {saving ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Save className="size-3.5" />
+                  )}
+                  {saving ? '保存中…' : '保存修改'}
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="edit-source-btn"
+                onClick={() => {
+                  setDraft(serverContent);
+                  setEditing(true);
+                  setActionError(null);
+                }}
+                disabled={deleting}
+              >
+                <Pencil className="size-3.5" />
+                编辑源码
+              </Button>
+            )}
+
+            {!confirmDelete && (
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="delete-source-btn"
+                className="text-muted-foreground hover:bg-red-50 hover:text-red-700"
+                onClick={() => {
+                  setConfirmDelete(true);
+                  setActionError(null);
+                }}
+                disabled={saving || deleting}
+              >
+                <Trash2 className="size-3.5" />
+                删除
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {confirmDelete && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-900">
+            <span>
+              确认删除原始资料「{pathBasename(path)}」？若仍有项目卡/人物/看板引用原话，将被后端防断链拦截。
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="xxs"
+                onClick={() => setConfirmDelete(false)}
+                disabled={deleting}
+              >
+                取消
+              </Button>
+              <Button
+                variant="destructive"
+                size="xxs"
+                data-testid="confirm-delete-source-btn"
+                onClick={() => void handleDelete()}
+                disabled={deleting}
+              >
+                {deleting && <Loader2 className="size-3 animate-spin" />}
+                确认删除
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {actionError && (
+          <Banner
+            tone="error"
+            title={actionError.title}
+            description={actionError.detail}
+            data-testid="doc-conflict-banner"
+          />
+        )}
+
+        {staleNotice && (
+          <Banner
+            tone="warning"
+            title="资料已在后台更新"
+            description="为避免覆盖你未保存的编辑，暂未自动刷新。"
+          >
+            <Button
+              variant="outline"
+              size="xxs"
+              className="mt-1.5"
+              onClick={() => {
+                setDraft(serverContent);
+                setStaleNotice(false);
+              }}
+            >
+              <RefreshCw className="size-3" />
+              载入最新版本
+            </Button>
+          </Banner>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto p-5 workbench-scroll">
+        {editing ? (
+          <Textarea
+            aria-label="原始资料 Markdown 正文"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            disabled={saving}
+            readOnly={saving}
+            className="min-h-[380px] h-full font-mono text-xs leading-relaxed resize-none"
+          />
+        ) : (
+          <MarkdownContent content={serverContent} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * DocsView: Plane Pages style two-pane workspace with Sources & recipient-grouped Deliverables tree,
+ * inline Markdown preview/source editor, shared firewall review header, and 409 anti-broken-link alerts.
+ */
+export function DocsView() {
+  const {
+    projectDetail,
+    closeSidePeekIf,
+    setAddSourceModalOpen,
+    saveProjectDoc,
+    pushToast,
+  } = useWorkbench();
+
+  const [selected, setSelected] = React.useState<SelectedDoc | null>(null);
+
+  const [newDelivOpen, setNewDelivOpen] = React.useState(false);
+  const [newDelivBucket, setNewDelivBucket] = React.useState('_shared');
+  const [newDelivName, setNewDelivName] = React.useState('');
+  const [newDelivContent, setNewDelivContent] = React.useState('');
+  const [creatingDeliv, setCreatingDeliv] = React.useState(false);
+  const [createDelivError, setCreateDelivError] = React.useState<string | null>(null);
+
+  const projectId = projectDetail?.project.id ?? null;
+  const activeProjectIdRef = React.useRef<string | null>(projectId);
+  activeProjectIdRef.current = projectId;
+
+  // Keep selected document valid across project switches and deletions.
+  React.useEffect(() => {
+    if (!projectDetail) {
+      setSelected(null);
+      return;
+    }
+    setSelected((prev) => {
+      if (prev) {
+        const exists =
+          prev.kind === 'source'
+            ? projectDetail.sources.some((s) => s.rel_path === prev.path)
+            : projectDetail.deliverables.some((d) => d.rel_path === prev.path);
+        if (exists) return prev;
+      }
+      if (projectDetail.deliverables.length > 0) {
+        return { kind: 'deliverable', path: projectDetail.deliverables[0].rel_path };
+      }
+      if (projectDetail.sources.length > 0) {
+        return { kind: 'source', path: projectDetail.sources[0].rel_path };
+      }
+      return null;
+    });
+  }, [projectId, projectDetail]);
+
+  if (!projectDetail) return null;
+
+  const peopleById = new Map(projectDetail.people.people.map((p) => [p.id, p]));
+
+  // Group deliverables by recipient bucket (`<person_id>` or `_shared`).
+  const deliverableGroups = new Map<string, FileEntry[]>();
+  for (const entry of projectDetail.deliverables) {
+    const bucket = deliverableBucket(entry.rel_path);
+    const list = deliverableGroups.get(bucket) ?? [];
+    list.push(entry);
+    deliverableGroups.set(bucket, list);
+  }
+  const sortedBuckets = Array.from(deliverableGroups.keys()).sort((a, b) => {
+    if (a === '_shared') return 1;
+    if (b === '_shared') return -1;
+    return a.localeCompare(b);
+  });
+
+  const handleDocDeleted = (deletedProjectId: string, relPath: string) => {
+    if (activeProjectIdRef.current === deletedProjectId) {
+      setSelected((prev) => (prev?.path === relPath ? null : prev));
+    }
+    closeSidePeekIf(
+      deletedProjectId,
+      (current) =>
+        (current.kind === 'evidence' && current.sourcePath === relPath) ||
+        (current.kind === 'deliverable' && current.path === relPath)
+    );
+  };
+
+  const handleCreateDeliverable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newDelivName
+      .trim()
+      .replace(/[\\/]/g, '-')
+      .replace(/\.md$/i, '')
+      .trim();
+    if (!cleaned) {
+      setCreateDelivError('请填写草稿文件名');
+      return;
+    }
+    if (cleaned.startsWith('.') || cleaned.includes('..')) {
+      setCreateDelivError('草稿文件名不能以小数点开头或包含连续点号');
+      return;
+    }
+    if (!newDelivContent.trim()) {
+      setCreateDelivError('请填写草稿正文内容');
+      return;
+    }
+    const relPath = `deliverables/${newDelivBucket}/${cleaned}.md`;
+    const existing = projectDetail.deliverables.find(
+      (entry) => entry.rel_path.toLowerCase() === relPath.toLowerCase()
+    );
+    if (existing) {
+      setCreateDelivError(
+        `该目录下已存在同名草稿 ${existing.rel_path}，请更换文件名，或直接在左侧文档树打开原草稿编辑。`
+      );
+      return;
+    }
+    setCreatingDeliv(true);
+    setCreateDelivError(null);
+    try {
+      await saveProjectDoc(relPath, newDelivContent, { projectId: projectDetail.project.id });
+      setSelected({ kind: 'deliverable', path: relPath });
+      setNewDelivOpen(false);
+      setNewDelivName('');
+      setNewDelivContent('');
+      pushToast({
+        tone: 'success',
+        title: '已新建交付草稿',
+        description: `${relPath}（建议点击「重新过审」校验合规边界）`,
+      });
+    } catch (err) {
+      setCreateDelivError(formatErrorMessage(err));
+    } finally {
+      setCreatingDeliv(false);
+    }
+  };
+
+  const selectedSourceEntry =
+    selected?.kind === 'source'
+      ? projectDetail.sources.find((s) => s.rel_path === selected.path)
+      : undefined;
+
+  return (
+    <div
+      data-testid="docs-view"
+      className="flex h-full min-h-0 flex-col md:flex-row overflow-hidden"
+    >
+      {/* Left Document Tree */}
+      <aside
+        data-testid="docs-tree"
+        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border bg-surface md:max-h-none md:w-68 md:border-b-0 md:border-r"
+      >
+        <div className="flex-1 space-y-4 overflow-y-auto p-3 workbench-scroll">
+          {/* Sources group */}
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between gap-1 px-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <FolderOpen className="size-3.5" />
+                原始资料 ({projectDetail.sources.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddSourceModalOpen(true)}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-soft cursor-pointer"
+              >
+                <Plus className="size-3" />
+                添加资料
+              </button>
+            </div>
+
+            {projectDetail.sources.length === 0 ? (
+              <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无原始资料</p>
+            ) : (
+              <div className="space-y-0.5">
+                {projectDetail.sources.map((entry) => {
+                  const active =
+                    selected?.kind === 'source' && selected.path === entry.rel_path;
+                  return (
+                    <button
+                      key={entry.rel_path}
+                      type="button"
+                      data-testid={`doc-tree-item-${entry.rel_path}`}
+                      onClick={() => setSelected({ kind: 'source', path: entry.rel_path })}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                        active
+                          ? 'bg-brand-soft font-medium text-brand'
+                          : 'text-foreground hover:bg-accent'
+                      )}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <FileText className="size-3.5 shrink-0 opacity-75" />
+                        <span className="truncate">{pathBasename(entry.rel_path)}</span>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                        {entry.lines}行
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Deliverables grouped by person */}
+          <section className="space-y-2 border-t border-border/80 pt-3">
+            <div className="flex items-center justify-between gap-1 px-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <FileCheck2 className="size-3.5" />
+                交付草稿 ({projectDetail.deliverables.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewDelivBucket(projectDetail.people.people[0]?.id ?? '_shared');
+                  setNewDelivName('');
+                  setNewDelivContent('');
+                  setCreateDelivError(null);
+                  setNewDelivOpen(true);
+                }}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+              >
+                <FilePlus2 className="size-3" />
+                新建
+              </button>
+            </div>
+
+            {sortedBuckets.length === 0 ? (
+              <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无交付草稿</p>
+            ) : (
+              <div className="space-y-2.5">
+                {sortedBuckets.map((bucket) => {
+                  const entries = deliverableGroups.get(bucket) ?? [];
+                  const person = bucket !== '_shared' ? peopleById.get(bucket) : undefined;
+                  const groupLabel =
+                    bucket === '_shared'
+                      ? '公共共享 (_shared)'
+                      : person
+                        ? `${person.name} (${bucket})`
+                        : bucket;
+
+                  return (
+                    <div key={bucket} className="space-y-1">
+                      <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium text-muted-foreground">
+                        <Users className="size-3 shrink-0" />
+                        <span className="truncate">{groupLabel}</span>
+                      </div>
+                      <div className="space-y-0.5 pl-1">
+                        {entries.map((entry) => {
+                          const active =
+                            selected?.kind === 'deliverable' &&
+                            selected.path === entry.rel_path;
+                          const audit = projectDetail.audits.records[entry.rel_path];
+                          return (
+                            <button
+                              key={entry.rel_path}
+                              type="button"
+                              data-testid={`doc-tree-item-${entry.rel_path}`}
+                              onClick={() =>
+                                setSelected({ kind: 'deliverable', path: entry.rel_path })
+                              }
+                              className={cn(
+                                'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                                active
+                                  ? 'bg-brand-soft font-medium text-brand'
+                                  : 'text-foreground hover:bg-accent'
+                              )}
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-1.5">
+                                <FileCheck2 className="size-3.5 shrink-0 opacity-75" />
+                                <span className="truncate">{pathBasename(entry.rel_path)}</span>
+                              </span>
+                              <AuditStatusDot audit={audit} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </aside>
+
+      {/* Right Document Pane */}
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+        {!selected ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-xs text-muted-foreground">
+            <p>当前项目暂无资料或交付草稿，点击下方按钮添加第一份原始材料。</p>
+            <Button variant="brand" size="xs" onClick={() => setAddSourceModalOpen(true)}>
+              <Plus className="size-3.5" />
+              添加新资料
+            </Button>
+          </div>
+        ) : selected.kind === 'source' ? (
+          <SourceDocEditor
+            key={`${projectDetail.project.id}::${selected.path}`}
+            projectId={projectDetail.project.id}
+            path={selected.path}
+            entry={selectedSourceEntry}
+            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+          />
+        ) : (
+          <DeliverableAuditEditor
+            key={`${projectDetail.project.id}::${selected.path}`}
+            projectId={projectDetail.project.id}
+            path={selected.path}
+            allowDelete
+            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+            testId="docs-deliverable-editor"
+          />
+        )}
+      </section>
+
+      <Dialog open={newDelivOpen} onOpenChange={setNewDelivOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>新建交付草稿</DialogTitle>
+            <DialogDescription>
+              创建纯 Markdown 交付件并归属至指定联系对象或公共目录，创建后可点击「重新过审」执行防火墙检查。
+            </DialogDescription>
+          </DialogHeader>
+
+          {createDelivError && <Banner tone="error" description={createDelivError} />}
+
+          <form onSubmit={(e) => void handleCreateDeliverable(e)} className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor="new-deliv-bucket" className="text-xs font-medium">
+                  接收对象目录
+                </label>
+                <select
+                  id="new-deliv-bucket"
+                  value={newDelivBucket}
+                  onChange={(e) => setNewDelivBucket(e.target.value)}
+                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
+                >
+                  {projectDetail.people.people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.id})
+                    </option>
+                  ))}
+                  <option value="_shared">公共共享 (_shared)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="new-deliv-name" className="text-xs font-medium">
+                  草稿文件名 *
+                </label>
+                <Input
+                  id="new-deliv-name"
+                  value={newDelivName}
+                  onChange={(e) => setNewDelivName(e.target.value)}
+                  placeholder="例如：微信跟进话术.md"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="new-deliv-content" className="text-xs font-medium">
+                纯净 Markdown 正文 *
+              </label>
+              <Textarea
+                id="new-deliv-content"
+                value={newDelivContent}
+                onChange={(e) => setNewDelivContent(e.target.value)}
+                rows={7}
+                placeholder="输入待发沟通话术、清单或样例说明…"
+                required
+              />
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setNewDelivOpen(false)}
+                disabled={creatingDeliv}
+              >
+                取消
+              </Button>
+              <Button type="submit" variant="brand" disabled={creatingDeliv}>
+                {creatingDeliv && <Loader2 className="size-3.5 animate-spin" />}
+                保存草稿
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

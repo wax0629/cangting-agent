@@ -65,6 +65,7 @@ export interface WorkbenchContextValue {
   projectError: ApiError | Error | null;
   refreshVersion: number;
   workspaceResetVersion: number;
+  workspaceHardResetVersion: number;
   explicitResetVersion: number;
   refreshProjects: (options?: { reconcileSelection?: boolean }) => Promise<ProjectSummary[]>;
   refreshCurrentProject: (options?: { silent?: boolean }) => Promise<ProjectDetailResponse | null>;
@@ -86,6 +87,10 @@ export interface WorkbenchContextValue {
   sidePeekSeq: number;
   openSidePeek: (target: SidePeekTarget) => void;
   closeSidePeek: () => void;
+  closeSidePeekIf: (
+    projectId: string,
+    matcher: (current: SidePeekTarget) => boolean
+  ) => void;
   createProjectModalOpen: boolean;
   setCreateProjectModalOpen: (open: boolean) => void;
   addSourceModalOpen: boolean;
@@ -113,24 +118,53 @@ export interface WorkbenchContextValue {
   ) => Promise<PromptSubmissionResponse>;
   abortRun: () => Promise<AbortRunResponse>;
 
-  patchProject: (patch: PatchProjectRequest) => Promise<Project>;
+  patchProject: (
+    patch: PatchProjectRequest,
+    options?: { projectId?: string }
+  ) => Promise<Project>;
+  mutateProject: (
+    builder: (latestProject: Project) => PatchProjectRequest,
+    options?: { projectId?: string }
+  ) => Promise<Project>;
   decideCardUpdate: (
     updateId: string,
-    status: 'confirmed' | 'dismissed'
+    status: 'confirmed' | 'dismissed',
+    options?: { projectId?: string }
   ) => Promise<Project>;
-  savePeople: (people: Person[]) => Promise<PeopleFile>;
-  saveBoard: (items: BoardItem[]) => Promise<BoardFile>;
+  savePeople: (
+    people: Person[],
+    options?: { projectId?: string }
+  ) => Promise<PeopleFile>;
+  mutatePeople: (
+    updater: (latestPeople: Person[]) => Person[],
+    options?: { projectId?: string }
+  ) => Promise<PeopleFile>;
+  saveBoard: (
+    items: BoardItem[],
+    options?: { projectId?: string }
+  ) => Promise<BoardFile>;
+  mutateBoard: (
+    updater: (latestItems: BoardItem[]) => BoardItem[],
+    options?: { projectId?: string }
+  ) => Promise<BoardFile>;
   transferBoardItem: (
     itemId: string,
-    targetProjectId?: string
+    targetProjectId?: string,
+    options?: { projectId?: string }
   ) => Promise<TransferBoardItemResponse>;
   saveProjectDoc: (
     path: string,
     content: string,
     options?: { projectId?: string }
   ) => Promise<ProjectDocResponse>;
-  deleteProjectDoc: (path: string) => Promise<DeleteProjectDocResponse>;
-  reviewDeliverable: (path: string) => Promise<ReviewDeliverableResponse>;
+  deleteProjectDoc: (
+    path: string,
+    options?: { projectId?: string }
+  ) => Promise<DeleteProjectDocResponse>;
+  reviewDeliverable: (
+    path: string,
+    options?: { projectId?: string }
+  ) => Promise<ReviewDeliverableResponse & { stale?: boolean }>;
 
   toasts: ToastMessage[];
   pushToast: (toast: Omit<ToastMessage, 'id'>) => string;
@@ -287,6 +321,29 @@ function eventMatchesActiveProject(
   return Boolean(activeSessionId && ev.session_id === activeSessionId);
 }
 
+function enqueueKeyed<T>(
+  tails: Map<string, Promise<unknown>>,
+  key: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const prev = tails.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(() => task());
+  const cleanup = run.then(
+    () => {
+      if (tails.get(key) === cleanup) {
+        tails.delete(key);
+      }
+    },
+    () => {
+      if (tails.get(key) === cleanup) {
+        tails.delete(key);
+      }
+    }
+  );
+  tails.set(key, cleanup);
+  return run;
+}
+
 export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [projects, setProjects] = React.useState<ProjectSummary[]>([]);
   const [projectsLoading, setProjectsLoading] = React.useState(true);
@@ -299,6 +356,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [projectError, setProjectError] = React.useState<ApiError | Error | null>(null);
   const [refreshVersion, setRefreshVersion] = React.useState(0);
   const [workspaceResetVersion, setWorkspaceResetVersion] = React.useState(0);
+  const [workspaceHardResetVersion, setWorkspaceHardResetVersion] = React.useState(0);
   const [explicitResetVersion, setExplicitResetVersion] = React.useState(0);
 
   const [activeView, setActiveView] = React.useState<WorkbenchView>('board');
@@ -332,6 +390,31 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const projectDetailRef = React.useRef<ProjectDetailResponse | null>(null);
   projectDetailRef.current = projectDetail;
+
+  const workspaceHardResetVersionRef = React.useRef(0);
+  workspaceHardResetVersionRef.current = workspaceHardResetVersion;
+
+  const boardQueueRef = React.useRef<Map<string, Promise<unknown>>>(new Map());
+  const peopleQueueRef = React.useRef<Map<string, Promise<unknown>>>(new Map());
+  const projectQueueRef = React.useRef<Map<string, Promise<unknown>>>(new Map());
+  const latestBoardByProjectRef = React.useRef<Map<string, BoardItem[]>>(new Map());
+  const latestPeopleByProjectRef = React.useRef<Map<string, Person[]>>(new Map());
+  const latestProjectByProjectRef = React.useRef<Map<string, Project>>(new Map());
+  const deliverableVersionRef = React.useRef<Map<string, number>>(new Map());
+
+  const bumpDeliverableVersion = React.useCallback((projectId: string, path: string): number => {
+    const key = `${projectId}::${path}`;
+    const next = (deliverableVersionRef.current.get(key) ?? 0) + 1;
+    deliverableVersionRef.current.set(key, next);
+    return next;
+  }, []);
+
+  const clearCachedMutationSnapshots = React.useCallback(() => {
+    latestBoardByProjectRef.current.clear();
+    latestPeopleByProjectRef.current.clear();
+    latestProjectByProjectRef.current.clear();
+    deliverableVersionRef.current.clear();
+  }, []);
 
   const mountedRef = React.useRef(true);
   const selectionGenRef = React.useRef(0);
@@ -494,6 +577,29 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         const normalized = normalizeProjectDetail(raw);
         let committed = normalized;
 
+        // If a deliverable changed or disappeared on server (e.g. background AI edit), invalidate in-flight reviews for it.
+        const prevSnapshot = projectDetailRef.current;
+        if (prevSnapshot && prevSnapshot.project.id === projectId) {
+          const prevDelivByPath = new Map(
+            prevSnapshot.deliverables.map((entry) => [entry.rel_path, entry])
+          );
+          for (const entry of normalized.deliverables) {
+            const old = prevDelivByPath.get(entry.rel_path);
+            if (
+              !old ||
+              old.updated_at !== entry.updated_at ||
+              old.size_bytes !== entry.size_bytes
+            ) {
+              bumpDeliverableVersion(projectId, entry.rel_path);
+            }
+          }
+          for (const oldPath of prevDelivByPath.keys()) {
+            if (!normalized.deliverables.some((d) => d.rel_path === oldPath)) {
+              bumpDeliverableVersion(projectId, oldPath);
+            }
+          }
+        }
+
         // Preserve any newer SSE session events or model switches that landed while this HTTP request was in flight.
         setProjectDetail((prev) => {
           const modelSeq = lastSessionModelSeqRef.current.get(projectId) ?? 0;
@@ -539,6 +645,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               ),
             };
             committed = { ...normalized, session: mergedSession };
+            projectDetailRef.current = committed;
             return committed;
           }
           if (normalized.session && newerModel) {
@@ -549,10 +656,22 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
                 active_model: newerModel,
               },
             };
+            projectDetailRef.current = committed;
             return committed;
           }
+          projectDetailRef.current = normalized;
           return normalized;
         });
+
+        if (!boardQueueRef.current.has(projectId)) {
+          latestBoardByProjectRef.current.set(projectId, committed.board.items);
+        }
+        if (!peopleQueueRef.current.has(projectId)) {
+          latestPeopleByProjectRef.current.set(projectId, committed.people.people);
+        }
+        if (!projectQueueRef.current.has(projectId)) {
+          latestProjectByProjectRef.current.set(projectId, committed.project);
+        }
 
         for (const [id, msgSeq] of sseMsgSeqByIdRef.current) {
           if (msgSeq <= fetchStartSseSeq) sseMsgSeqByIdRef.current.delete(id);
@@ -608,7 +727,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [cancelPendingDetailRefresh]
+    [bumpDeliverableVersion, cancelPendingDetailRefresh]
   );
 
   const refreshProjects = React.useCallback(
@@ -819,6 +938,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         setDraftsByStep({});
         setLiveActionsById({});
         setWorkspaceResetVersion((v) => v + 1);
+        if (ev.resync.reason === 'server_restarted') {
+          clearCachedMutationSnapshots();
+          workspaceHardResetVersionRef.current += 1;
+          setWorkspaceHardResetVersion((v) => v + 1);
+        }
         scheduleSilentRefresh(true, true);
         return;
       }
@@ -1045,7 +1169,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return () => {
       handle.close();
     };
-  }, [clearSessionWatermarks, invalidateInFlightDetailFetch, scheduleSilentRefresh]);
+  }, [
+    clearCachedMutationSnapshots,
+    clearSessionWatermarks,
+    invalidateInFlightDetailFetch,
+    scheduleSilentRefresh,
+  ]);
 
   // --- Workspace & Session Mutations ---
 
@@ -1080,6 +1209,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     const list = res.projects ?? [];
     invalidateInFlightProjectListFetch();
     clearSessionWatermarks();
+    clearCachedMutationSnapshots();
     setProjectsError(null);
     setProjects(list);
     setDraftsByStep({});
@@ -1087,6 +1217,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeek(null);
     setActiveView('board');
     setWorkspaceResetVersion((v) => v + 1);
+    workspaceHardResetVersionRef.current += 1;
+    setWorkspaceHardResetVersion((v) => v + 1);
     setExplicitResetVersion((v) => v + 1);
     const nextId =
       list.find((p) => p.id === selectedProjectIdRef.current)?.id ?? list[0]?.id ?? null;
@@ -1108,6 +1240,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     });
     return list;
   }, [
+    clearCachedMutationSnapshots,
     clearSessionWatermarks,
     invalidateInFlightDetailFetch,
     invalidateInFlightProjectListFetch,
@@ -1228,108 +1361,215 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return res;
   }, [scheduleSilentRefresh]);
 
-  const patchProject = React.useCallback(
-    async (patch: PatchProjectRequest): Promise<Project> => {
-      const projectId = selectedProjectIdRef.current;
-      if (!projectId) throw new Error('未选择当前项目');
-      const res = await apiClient.patchProject(projectId, patch);
-      setProjects((prev) => upsertProjectSummary(prev, summarizeProject(res.project)));
+  const applyProjectResult = React.useCallback(
+    (projectId: string, updated: Project) => {
+      latestProjectByProjectRef.current.set(projectId, updated);
+      setProjects((prev) => upsertProjectSummary(prev, summarizeProject(updated)));
       if (selectedProjectIdRef.current !== projectId) {
-        return res.project;
+        return;
       }
       const abortedSilent = invalidateInFlightDetailFetch(projectId);
-      setProjectDetail((prev) =>
-        prev && prev.project.id === projectId ? { ...prev, project: res.project } : prev
-      );
+      setProjectDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        const next = { ...prev, project: updated };
+        projectDetailRef.current = next;
+        return next;
+      });
       if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
-      return res.project;
     },
     [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+  );
+
+  const patchProject = React.useCallback(
+    async (
+      patch: PatchProjectRequest,
+      options?: { projectId?: string }
+    ): Promise<Project> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
+      if (!projectId) throw new Error('未选择当前项目');
+      return enqueueKeyed(projectQueueRef.current, projectId, async () => {
+        const res = await apiClient.patchProject(projectId, patch);
+        applyProjectResult(projectId, res.project);
+        return res.project;
+      });
+    },
+    [applyProjectResult]
+  );
+
+  const mutateProject = React.useCallback(
+    async (
+      builder: (latestProject: Project) => PatchProjectRequest,
+      options?: { projectId?: string }
+    ): Promise<Project> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
+      if (!projectId) throw new Error('未选择当前项目');
+      return enqueueKeyed(projectQueueRef.current, projectId, async () => {
+        const latest =
+          latestProjectByProjectRef.current.get(projectId) ??
+          (projectDetailRef.current?.project.id === projectId
+            ? projectDetailRef.current.project
+            : null);
+        if (!latest) throw new Error('当前项目详情尚未就绪');
+        const patch = builder(latest);
+        const res = await apiClient.patchProject(projectId, patch);
+        applyProjectResult(projectId, res.project);
+        return res.project;
+      });
+    },
+    [applyProjectResult]
   );
 
   const decideCardUpdate = React.useCallback(
     async (
       updateId: string,
-      status: 'confirmed' | 'dismissed'
+      status: 'confirmed' | 'dismissed',
+      options?: { projectId?: string }
     ): Promise<Project> => {
-      const projectId = selectedProjectIdRef.current;
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
-      const res = await apiClient.decideCardUpdate(projectId, updateId, { status });
-      if (selectedProjectIdRef.current !== projectId) {
+      return enqueueKeyed(projectQueueRef.current, projectId, async () => {
+        const res = await apiClient.decideCardUpdate(projectId, updateId, { status });
+        applyProjectResult(projectId, res.project);
         return res.project;
+      });
+    },
+    [applyProjectResult]
+  );
+
+  const applyPeopleResult = React.useCallback(
+    (projectId: string, saved: PeopleFile) => {
+      latestPeopleByProjectRef.current.set(projectId, saved.people);
+      if (selectedProjectIdRef.current !== projectId) {
+        return;
       }
       const abortedSilent = invalidateInFlightDetailFetch(projectId);
-      setProjectDetail((prev) =>
-        prev && prev.project.id === projectId ? { ...prev, project: res.project } : prev
-      );
+      setProjectDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        const next = { ...prev, people: saved };
+        projectDetailRef.current = next;
+        return next;
+      });
       if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
-      return res.project;
     },
     [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+  );
+
+  const mutatePeople = React.useCallback(
+    async (
+      updater: (latestPeople: Person[]) => Person[],
+      options?: { projectId?: string }
+    ): Promise<PeopleFile> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
+      if (!projectId) throw new Error('未选择当前项目');
+      return enqueueKeyed(peopleQueueRef.current, projectId, async () => {
+        const latest =
+          latestPeopleByProjectRef.current.get(projectId) ??
+          (projectDetailRef.current?.project.id === projectId
+            ? projectDetailRef.current.people.people
+            : []);
+        const nextPeople = updater(latest);
+        const saved = await apiClient.putPeople(projectId, { people: nextPeople });
+        applyPeopleResult(projectId, saved);
+        return saved;
+      });
+    },
+    [applyPeopleResult]
   );
 
   const savePeople = React.useCallback(
-    async (people: Person[]): Promise<PeopleFile> => {
-      const projectId = selectedProjectIdRef.current;
-      if (!projectId) throw new Error('未选择当前项目');
-      const saved = await apiClient.putPeople(projectId, { people });
+    async (people: Person[], options?: { projectId?: string }): Promise<PeopleFile> => {
+      return mutatePeople(() => people, options);
+    },
+    [mutatePeople]
+  );
+
+  const applyBoardResult = React.useCallback(
+    (projectId: string, saved: BoardFile) => {
+      latestBoardByProjectRef.current.set(projectId, saved.items);
       if (selectedProjectIdRef.current !== projectId) {
-        return saved;
+        return;
       }
       const abortedSilent = invalidateInFlightDetailFetch(projectId);
-      setProjectDetail((prev) =>
-        prev && prev.project.id === projectId ? { ...prev, people: saved } : prev
-      );
+      setProjectDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        const next = { ...prev, board: saved };
+        projectDetailRef.current = next;
+        return next;
+      });
       if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
-      return saved;
     },
     [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
-  const saveBoard = React.useCallback(
-    async (items: BoardItem[]): Promise<BoardFile> => {
-      const projectId = selectedProjectIdRef.current;
+  const mutateBoard = React.useCallback(
+    async (
+      updater: (latestItems: BoardItem[]) => BoardItem[],
+      options?: { projectId?: string }
+    ): Promise<BoardFile> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
-      const saved = await apiClient.putBoard(projectId, { items });
-      if (selectedProjectIdRef.current !== projectId) {
+      return enqueueKeyed(boardQueueRef.current, projectId, async () => {
+        const latest =
+          latestBoardByProjectRef.current.get(projectId) ??
+          (projectDetailRef.current?.project.id === projectId
+            ? projectDetailRef.current.board.items
+            : []);
+        const nextItems = updater(latest);
+        const saved = await apiClient.putBoard(projectId, { items: nextItems });
+        applyBoardResult(projectId, saved);
         return saved;
-      }
-      const abortedSilent = invalidateInFlightDetailFetch(projectId);
-      setProjectDetail((prev) =>
-        prev && prev.project.id === projectId ? { ...prev, board: saved } : prev
-      );
-      if (abortedSilent) {
-        scheduleSilentRefresh(false);
-      }
-      return saved;
+      });
     },
-    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+    [applyBoardResult]
+  );
+
+  const saveBoard = React.useCallback(
+    async (items: BoardItem[], options?: { projectId?: string }): Promise<BoardFile> => {
+      return mutateBoard(() => items, options);
+    },
+    [mutateBoard]
   );
 
   const transferBoardItem = React.useCallback(
     async (
       itemId: string,
-      targetProjectId?: string
+      targetProjectId?: string,
+      options?: { projectId?: string }
     ): Promise<TransferBoardItemResponse> => {
-      const projectId = selectedProjectIdRef.current;
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
-      const res = await apiClient.transferBoardItem(
-        projectId,
-        itemId,
-        targetProjectId ? { target_project_id: targetProjectId } : {}
-      );
-      if (selectedProjectIdRef.current === projectId) {
-        await loadProjectDetail(projectId, { silent: true });
-      }
-      return res;
+      return enqueueKeyed(boardQueueRef.current, projectId, async () => {
+        const res = await apiClient.transferBoardItem(
+          projectId,
+          itemId,
+          targetProjectId ? { target_project_id: targetProjectId } : {}
+        );
+        const targetId = targetProjectId ?? res.source_item.cross_project?.target_project_id;
+        if (targetId) {
+          latestBoardByProjectRef.current.delete(targetId);
+        }
+        const prevItems =
+          latestBoardByProjectRef.current.get(projectId) ??
+          (projectDetailRef.current?.project.id === projectId
+            ? projectDetailRef.current.board.items
+            : []);
+        const patchedItems = prevItems.map((entry) =>
+          entry.id === res.source_item.id ? res.source_item : entry
+        );
+        applyBoardResult(projectId, { items: patchedItems });
+        if (selectedProjectIdRef.current === projectId) {
+          await loadProjectDetail(projectId, { silent: true });
+        }
+        return res;
+      });
     },
-    [loadProjectDetail]
+    [applyBoardResult, loadProjectDetail]
   );
 
   const saveProjectDoc = React.useCallback(
@@ -1340,47 +1580,90 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     ): Promise<ProjectDocResponse> => {
       const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
+      const isDeliverable = path.startsWith('deliverables/');
+      if (isDeliverable) {
+        bumpDeliverableVersion(projectId, path);
+      }
       const saved = await apiClient.putProjectDoc(projectId, { path, content });
+      if (isDeliverable) {
+        bumpDeliverableVersion(projectId, path);
+      }
       if (selectedProjectIdRef.current === projectId) {
         if (path === 'AGENT.md') {
-          setProjectDetail((prev) =>
-            prev && prev.project.id === projectId
-              ? { ...prev, agent_md: saved.content }
-              : prev
-          );
+          setProjectDetail((prev) => {
+            if (!prev || prev.project.id !== projectId) return prev;
+            const next = { ...prev, agent_md: saved.content };
+            projectDetailRef.current = next;
+            return next;
+          });
+        } else if (isDeliverable) {
+          setProjectDetail((prev) => {
+            if (!prev || prev.project.id !== projectId) return prev;
+            const nextRecords = { ...prev.audits.records };
+            if (saved.latest_audit) {
+              nextRecords[path] = saved.latest_audit;
+            } else {
+              delete nextRecords[path];
+            }
+            const next = { ...prev, audits: { records: nextRecords } };
+            projectDetailRef.current = next;
+            return next;
+          });
         }
         await loadProjectDetail(projectId, { silent: true });
       }
       return saved;
     },
-    [loadProjectDetail]
+    [bumpDeliverableVersion, loadProjectDetail]
   );
 
   const deleteProjectDoc = React.useCallback(
-    async (path: string): Promise<DeleteProjectDocResponse> => {
-      const projectId = selectedProjectIdRef.current;
+    async (
+      path: string,
+      options?: { projectId?: string }
+    ): Promise<DeleteProjectDocResponse> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
+      const isDeliverable = path.startsWith('deliverables/');
+      if (isDeliverable) {
+        bumpDeliverableVersion(projectId, path);
+      }
       const res = await apiClient.deleteProjectDoc(projectId, path);
+      if (isDeliverable) {
+        bumpDeliverableVersion(projectId, path);
+      }
       if (selectedProjectIdRef.current === projectId) {
         await loadProjectDetail(projectId, { silent: true });
       }
       return res;
     },
-    [loadProjectDetail]
+    [bumpDeliverableVersion, loadProjectDetail]
   );
 
   const reviewDeliverable = React.useCallback(
-    async (path: string): Promise<ReviewDeliverableResponse> => {
-      const projectId = selectedProjectIdRef.current;
+    async (
+      path: string,
+      options?: { projectId?: string }
+    ): Promise<ReviewDeliverableResponse & { stale?: boolean }> => {
+      const projectId = options?.projectId ?? selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
+      const key = `${projectId}::${path}`;
+      const startHardReset = workspaceHardResetVersionRef.current;
+      const reviewSeq = bumpDeliverableVersion(projectId, path);
       const res = await apiClient.reviewDeliverable(projectId, { path });
+      if (
+        workspaceHardResetVersionRef.current !== startHardReset ||
+        deliverableVersionRef.current.get(key) !== reviewSeq
+      ) {
+        return { ...res, stale: true };
+      }
       if (selectedProjectIdRef.current !== projectId) {
         return res;
       }
       const abortedSilent = invalidateInFlightDetailFetch(projectId);
       setProjectDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
-        return {
+        const next = {
           ...prev,
           audits: {
             records: {
@@ -1389,6 +1672,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             },
           },
         };
+        projectDetailRef.current = next;
+        return next;
       });
       setRefreshVersion((v) => v + 1);
       if (abortedSilent) {
@@ -1396,7 +1681,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
       return res;
     },
-    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+    [bumpDeliverableVersion, invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const streamingDrafts = React.useMemo(() => {
@@ -1475,6 +1760,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeek(null);
   }, []);
 
+  const closeSidePeekIf = React.useCallback(
+    (projectId: string, matcher: (current: SidePeekTarget) => boolean) => {
+      if (selectedProjectIdRef.current !== projectId) return;
+      setSidePeek((prev) => (prev && matcher(prev) ? null : prev));
+    },
+    []
+  );
+
   const value = React.useMemo<WorkbenchContextValue>(
     () => ({
       projects,
@@ -1487,6 +1780,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       projectError,
       refreshVersion,
       workspaceResetVersion,
+      workspaceHardResetVersion,
       explicitResetVersion,
       refreshProjects,
       refreshCurrentProject,
@@ -1508,6 +1802,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidePeekSeq,
       openSidePeek,
       closeSidePeek,
+      closeSidePeekIf,
       createProjectModalOpen,
       setCreateProjectModalOpen,
       addSourceModalOpen,
@@ -1528,9 +1823,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       abortRun,
 
       patchProject,
+      mutateProject,
       decideCardUpdate,
       savePeople,
+      mutatePeople,
       saveBoard,
+      mutateBoard,
       transferBoardItem,
       saveProjectDoc,
       deleteProjectDoc,
@@ -1551,6 +1849,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       projectError,
       refreshVersion,
       workspaceResetVersion,
+      workspaceHardResetVersion,
       explicitResetVersion,
       refreshProjects,
       refreshCurrentProject,
@@ -1567,6 +1866,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidePeekSeq,
       openSidePeek,
       closeSidePeek,
+      closeSidePeekIf,
       createProjectModalOpen,
       addSourceModalOpen,
       resetDialogOpen,
@@ -1582,9 +1882,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       submitPrompt,
       abortRun,
       patchProject,
+      mutateProject,
       decideCardUpdate,
       savePeople,
+      mutatePeople,
       saveBoard,
+      mutateBoard,
       transferBoardItem,
       saveProjectDoc,
       deleteProjectDoc,

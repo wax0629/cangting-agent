@@ -1,144 +1,867 @@
-import { FileCheck2, Quote } from 'lucide-react';
+import * as React from 'react';
+import {
+  ArrowRight,
+  ArrowRightLeft,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  FileCheck2,
+  Loader2,
+  Lock,
+  Plus,
+  Quote,
+  RotateCcw,
+  User,
+} from 'lucide-react';
 import type { BoardColumn, BoardItem } from '../api/types';
-import { Badge, Card, CardContent, FirewallShieldBadge, StatusIcon } from '../components/ui';
-import { pathBasename } from '../lib/utils';
-import { useWorkbench } from '../store/WorkbenchContext';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  CardContent,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  FirewallShieldBadge,
+  Input,
+  StatusIcon,
+  Textarea,
+} from '../components/ui';
+import { cn, pathBasename } from '../lib/utils';
+import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
 
-const COLUMNS: { key: BoardColumn; label: string }[] = [
-  { key: 'blocked', label: '待核实卡点' },
-  { key: 'todo', label: '待推进' },
-  { key: 'resolved', label: '已消解' },
-];
+const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
+
+function extractOptionalTime(remainder: string): string {
+  const timeMatch = remainder.match(
+    /^(?:\s*(?:T|\s|上午|下午|中午|晚上)?\s*)(\d{1,2}):(\d{2})(?::(\d{2}))?/
+  );
+  if (timeMatch) {
+    const hh = Number(timeMatch[1]);
+    const mm = Number(timeMatch[2]);
+    const ss = Number(timeMatch[3] ?? '0');
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
+      return `0-${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+    }
+  }
+  return '1-99:99:99';
+}
+
+function extractDeadlineSortKey(deadline?: string): string | null {
+  if (!deadline) return null;
+  const trimmed = deadline.trim();
+  if (!trimmed) return null;
+
+  const isoMatch = trimmed.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch && isoMatch.index !== undefined) {
+    const [full, y, m, d] = isoMatch;
+    const remainder = trimmed.slice(isoMatch.index + full.length);
+    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
+  }
+
+  const zhFullMatch = trimmed.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (zhFullMatch && zhFullMatch.index !== undefined) {
+    const [full, y, m, d] = zhFullMatch;
+    const remainder = trimmed.slice(zhFullMatch.index + full.length);
+    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
+  }
+
+  const mdMatch = trimmed.match(/(\d{1,2})[-/](\d{1,2})/);
+  if (mdMatch && mdMatch.index !== undefined) {
+    const [full, m, d] = mdMatch;
+    const remainder = trimmed.slice(mdMatch.index + full.length);
+    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
+  }
+
+  const zhMdMatch = trimmed.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (zhMdMatch && zhMdMatch.index !== undefined) {
+    const [full, m, d] = zhMdMatch;
+    const remainder = trimmed.slice(zhMdMatch.index + full.length);
+    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${extractOptionalTime(remainder)}`;
+  }
+
+  return `2-${trimmed}`;
+}
+
+function sortTodoByDeadline(items: BoardItem[]): BoardItem[] {
+  return items
+    .map((item, idx) => ({ item, idx, key: extractDeadlineSortKey(item.deadline) }))
+    .sort((a, b) => {
+      if (a.key && b.key) {
+        const cmp = a.key.localeCompare(b.key);
+        return cmp !== 0 ? cmp : a.idx - b.idx;
+      }
+      if (a.key) return -1;
+      if (b.key) return 1;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
+interface NewBoardItemDraft {
+  title: string;
+  description: string;
+  column: BoardColumn;
+  targetPersonId: string;
+  deadline: string;
+  deliverablePath: string;
+  isCrossProject: boolean;
+  crossTargetProjectId: string;
+  crossReason: string;
+}
+
+function emptyItemDraft(column: BoardColumn = 'todo'): NewBoardItemDraft {
+  return {
+    title: '',
+    description: '',
+    column,
+    targetPersonId: '',
+    deadline: '',
+    deliverablePath: '',
+    isCrossProject: false,
+    crossTargetProjectId: '',
+    crossReason: '',
+  };
+}
 
 /**
- * BoardView slot (implemented in full by M5-2 inside `web/src/views/`).
- * Shell integration test contract: keep evidence triggers accessible with `data-testid="evidence-quote-trigger"` (or text containing `查看原话`).
+ * Three-column Kanban progression board (`blocked` / `todo` / `resolved`) with DDL sorting,
+ * cross-project transfer, user resolution locking, evidence triggers, and deliverable badges.
  */
 export function BoardView() {
-  const { projectDetail, openSidePeek } = useWorkbench();
+  const {
+    projects,
+    projectDetail,
+    selectProject,
+    openSidePeek,
+    mutateBoard,
+    transferBoardItem,
+    pushToast,
+  } = useWorkbench();
+
+  const [personFilter, setPersonFilter] = React.useState<string>('all');
+  const [busyItemIds, setBusyItemIds] = React.useState<Set<string>>(() => new Set());
+  const [transferringItemIds, setTransferringItemIds] = React.useState<Set<string>>(
+    () => new Set()
+  );
+  const [boardError, setBoardError] = React.useState<string | null>(null);
+
+  const [addModalOpen, setAddModalOpen] = React.useState(false);
+  const [newDraft, setNewDraft] = React.useState<NewBoardItemDraft>(() => emptyItemDraft('todo'));
+  const [creating, setCreating] = React.useState(false);
+  const [createError, setCreateError] = React.useState<string | null>(null);
+
+  const projectId = projectDetail?.project.id ?? null;
+  const boardItems = projectDetail?.board.items;
+  React.useEffect(() => {
+    setPersonFilter('all');
+    setBoardError(null);
+  }, [projectId]);
+
+  React.useEffect(() => {
+    if (
+      personFilter !== 'all' &&
+      boardItems &&
+      !boardItems.some((item) => item.target_person_id === personFilter)
+    ) {
+      setPersonFilter('all');
+    }
+  }, [boardItems, personFilter]);
+
   if (!projectDetail) return null;
 
   const peopleById = new Map(projectDetail.people.people.map((p) => [p.id, p]));
+  const projectsById = new Map(projects.map((p) => [p.id, p]));
+  const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
+
+  const effectivePersonFilter =
+    personFilter !== 'all' &&
+    projectDetail.board.items.some((item) => item.target_person_id === personFilter)
+      ? personFilter
+      : 'all';
+
+  const filteredItems =
+    effectivePersonFilter === 'all'
+      ? projectDetail.board.items
+      : projectDetail.board.items.filter((item) => item.target_person_id === effectivePersonFilter);
+
   const itemsByCol: Record<BoardColumn, BoardItem[]> = {
     blocked: [],
     todo: [],
     resolved: [],
   };
-  for (const item of projectDetail.board.items) {
+  for (const item of filteredItems) {
     itemsByCol[item.column]?.push(item);
   }
+  itemsByCol.todo = sortTodoByDeadline(itemsByCol.todo);
+
+  const openAddDialog = (column: BoardColumn = 'todo') => {
+    setNewDraft(emptyItemDraft(column));
+    setCreateError(null);
+    setAddModalOpen(true);
+  };
+
+  const handleQuickMove = async (item: BoardItem, nextColumn: BoardColumn) => {
+    const targetProjectId = projectDetail.project.id;
+    setBusyItemIds((prev) => new Set(prev).add(item.id));
+    setBoardError(null);
+    try {
+      await mutateBoard(
+        (latestItems) =>
+          latestItems.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  column: nextColumn,
+                  resolved_by_user: nextColumn === 'resolved' ? true : false,
+                }
+              : entry
+          ),
+        { projectId: targetProjectId }
+      );
+      pushToast({
+        tone: 'success',
+        title:
+          nextColumn === 'resolved'
+            ? '已标记解决并人工锁定'
+            : `已移至「${BOARD_COLUMN_META[nextColumn].label}」`,
+        description: item.title,
+      });
+    } catch (err) {
+      setBoardError(formatErrorMessage(err));
+    } finally {
+      setBusyItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const handleTransfer = async (item: BoardItem) => {
+    if (!item.cross_project) return;
+    const targetProjectId = projectDetail.project.id;
+    const targetId = item.cross_project.target_project_id;
+    setTransferringItemIds((prev) => new Set(prev).add(item.id));
+    setBoardError(null);
+    try {
+      const res = await transferBoardItem(item.id, targetId, { projectId: targetProjectId });
+      const targetName = projectsById.get(targetId)?.name;
+      pushToast({
+        tone: 'success',
+        title: res.already_applied
+          ? `事项此前已转入 ${targetId}`
+          : `已一键转入项目 ${targetId}`,
+        description: targetName ? `${targetName} · ${item.title}` : item.title,
+      });
+    } catch (err) {
+      const message = formatErrorMessage(err);
+      setBoardError(message);
+      pushToast({ tone: 'error', title: '跨项目转移失败', description: message });
+    } finally {
+      setTransferringItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newDraft.title.trim();
+    const description = newDraft.description.trim();
+    if (!title) {
+      setCreateError('请填写事项标题');
+      return;
+    }
+    if (!description) {
+      setCreateError('请填写事项说明');
+      return;
+    }
+    if (newDraft.isCrossProject) {
+      if (!newDraft.crossTargetProjectId) {
+        setCreateError('请选择跨项目归属的目标项目');
+        return;
+      }
+      if (!newDraft.crossReason.trim()) {
+        setCreateError('请填写跨项目归属原因');
+        return;
+      }
+    }
+
+    const targetProjectId = projectDetail.project.id;
+    const draftSnapshot = { ...newDraft };
+
+    setCreating(true);
+    setCreateError(null);
+    try {
+      await mutateBoard(
+        (latestItems) => {
+          const id = createUniqueId(
+            'bi-manual',
+            latestItems.map((it) => it.id)
+          );
+          const created: BoardItem = {
+            id,
+            title,
+            description,
+            column: draftSnapshot.column,
+            target_person_id: draftSnapshot.targetPersonId || undefined,
+            deadline: draftSnapshot.deadline.trim() || undefined,
+            deliverable_path: draftSnapshot.deliverablePath || undefined,
+            cross_project: draftSnapshot.isCrossProject
+              ? {
+                  target_project_id: draftSnapshot.crossTargetProjectId,
+                  reason: draftSnapshot.crossReason.trim(),
+                  transferred: false,
+                }
+              : undefined,
+            resolved_by_user: draftSnapshot.column === 'resolved' ? true : undefined,
+          };
+          return [...latestItems, created];
+        },
+        { projectId: targetProjectId }
+      );
+      setAddModalOpen(false);
+      pushToast({
+        tone: 'success',
+        title: '已新增看板事项',
+        description: title,
+      });
+    } catch (err) {
+      setCreateError(formatErrorMessage(err));
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
-    <div data-testid="board-view" className="grid h-full grid-cols-1 gap-3 p-4 lg:grid-cols-3">
-      {COLUMNS.map((col) => {
-        const items = itemsByCol[col.key];
-        return (
-          <section
-            key={col.key}
-            className="flex min-w-0 flex-col rounded-lg border border-border bg-muted/40"
+    <div data-testid="board-view" className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-surface/80 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-muted-foreground mr-0.5">
+            按人物筛选：
+          </span>
+          <button
+            type="button"
+            onClick={() => setPersonFilter('all')}
+            className={cn(
+              'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+              effectivePersonFilter === 'all'
+                ? 'bg-primary text-primary-foreground'
+                : 'bg-muted text-muted-foreground hover:text-foreground'
+            )}
           >
-            <header className="flex items-center justify-between border-b border-border/80 px-3 py-2">
-              <div className="flex items-center gap-2">
-                <StatusIcon column={col.key} />
-                <span className="text-xs font-semibold text-foreground">{col.label}</span>
-              </div>
-              <Badge variant="muted" className="tabular-nums">
-                {items.length}
-              </Badge>
-            </header>
+            全部 ({projectDetail.board.items.length})
+          </button>
+          {projectDetail.people.people.map((person) => {
+            const count = projectDetail.board.items.filter(
+              (item) => item.target_person_id === person.id
+            ).length;
+            if (count === 0) return null;
+            return (
+              <button
+                key={person.id}
+                type="button"
+                onClick={() => setPersonFilter(person.id)}
+                className={cn(
+                  'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                  effectivePersonFilter === person.id
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-muted text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {person.name} ({count})
+              </button>
+            );
+          })}
+        </div>
 
-            <div className="flex-1 space-y-2 overflow-auto p-2.5 workbench-scroll">
-              {items.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border/80 py-6 text-center text-[11px] text-muted-foreground">
-                  暂无事项
+        <Button
+          variant="outline"
+          size="xs"
+          data-testid="add-board-item-btn"
+          onClick={() => openAddDialog('todo')}
+        >
+          <Plus className="size-3.5" />
+          新增事项
+        </Button>
+      </div>
+
+      {boardError && (
+        <div className="px-4 pt-3">
+          <Banner tone="error" title="看板操作失败" description={boardError} />
+        </div>
+      )}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 lg:grid-cols-3">
+        {COLUMNS.map((colKey) => {
+          const meta = BOARD_COLUMN_META[colKey];
+          const items = itemsByCol[colKey];
+          return (
+            <section
+              key={colKey}
+              data-testid={`board-column-${colKey}`}
+              className="flex min-h-0 min-w-0 flex-col rounded-lg border border-border bg-muted/40"
+            >
+              <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <StatusIcon column={colKey} />
+                  <span className="truncate text-xs font-semibold text-foreground">
+                    {meta.label}
+                  </span>
+                  <Badge variant="muted" className="tabular-nums">
+                    {items.length}
+                  </Badge>
                 </div>
-              ) : (
-                items.map((item) => {
-                  const targetPerson = item.target_person_id
-                    ? peopleById.get(item.target_person_id)
-                    : undefined;
-                  const audit = item.deliverable_path
-                    ? projectDetail.audits.records[item.deliverable_path]
-                    : undefined;
-                  const firstEvidence =
-                    item.raised_evidence?.[0] ?? item.resolved_evidence?.[0];
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={`在「${meta.label}」下新增事项`}
+                  aria-label={`在${meta.label}下新增事项`}
+                  onClick={() => openAddDialog(colKey)}
+                >
+                  <Plus className="size-3.5 text-muted-foreground" />
+                </Button>
+              </header>
 
-                  return (
-                    <Card
-                      key={item.id}
-                      className="transition-colors hover:border-slate-300"
-                    >
-                      <CardContent className="space-y-2 p-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openSidePeek({ kind: 'board_item', itemId: item.id })
-                          }
-                          className="block w-full text-left text-xs font-medium text-foreground hover:text-brand cursor-pointer"
-                        >
-                          {item.title}
-                        </button>
-                        <p className="line-clamp-2 text-[11px] text-muted-foreground leading-relaxed">
-                          {item.description}
-                        </p>
+              <div className="flex-1 space-y-2.5 overflow-auto p-2.5 workbench-scroll">
+                {items.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
+                    暂无事项
+                  </div>
+                ) : (
+                  items.map((item) => {
+                    const targetPerson = item.target_person_id
+                      ? peopleById.get(item.target_person_id)
+                      : undefined;
+                    const audit = item.deliverable_path
+                      ? projectDetail.audits.records[item.deliverable_path]
+                      : undefined;
+                    const raisedCount = item.raised_evidence?.length ?? 0;
+                    const resolvedCount = item.resolved_evidence?.length ?? 0;
+                    const firstEvidence =
+                      item.raised_evidence?.[0] ?? item.resolved_evidence?.[0];
+                    const totalEvidence = raisedCount + resolvedCount;
+                    const isBusy = busyItemIds.has(item.id);
+                    const isTransferring = transferringItemIds.has(item.id);
+                    const itemActionBusy = isBusy || isTransferring;
+                    const crossTargetProject = item.cross_project
+                      ? projectsById.get(item.cross_project.target_project_id)
+                      : undefined;
 
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {targetPerson && (
-                            <Badge variant="outline">{targetPerson.name}</Badge>
-                          )}
-                          {item.deadline && (
-                            <Badge variant="warning" className="tabular-nums">
-                              DDL {item.deadline}
-                            </Badge>
-                          )}
-                          {item.resolved_by_user && (
-                            <Badge variant="success">人工锁定</Badge>
-                          )}
-                          {item.deliverable_path && (
+                    return (
+                      <Card
+                        key={item.id}
+                        data-testid={`board-card-${item.id}`}
+                        className={cn(
+                          'transition-colors hover:border-slate-300',
+                          item.cross_project &&
+                            !item.cross_project.transferred &&
+                            'border-indigo-200 bg-indigo-50/20'
+                        )}
+                      >
+                        <CardContent className="space-y-2 p-3">
+                          <div className="flex items-start justify-between gap-2">
                             <button
                               type="button"
                               onClick={() =>
-                                openSidePeek({
-                                  kind: 'deliverable',
-                                  path: item.deliverable_path!,
-                                })
+                                openSidePeek({ kind: 'board_item', itemId: item.id })
                               }
-                              className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[11px] text-foreground hover:border-brand hover:text-brand cursor-pointer"
+                              className="flex min-w-0 flex-1 items-start gap-1.5 text-left text-xs font-semibold text-foreground hover:text-brand cursor-pointer"
                             >
-                              <FileCheck2 className="size-3" />
-                              <span className="max-w-28 truncate">
-                                {pathBasename(item.deliverable_path)}
-                              </span>
-                              <FirewallShieldBadge audit={audit} compact className="border-0 bg-transparent px-0 py-0" />
+                              <StatusIcon column={item.column} className="mt-0.5" />
+                              <span className="leading-snug">{item.title}</span>
                             </button>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              {item.column === 'blocked' && (
+                                <button
+                                  type="button"
+                                  disabled={itemActionBusy}
+                                  title="移入待推进"
+                                  onClick={() => void handleQuickMove(item, 'todo')}
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <ArrowRight className="size-2.5" />
+                                  <span>待推进</span>
+                                </button>
+                              )}
+                              {item.column !== 'resolved' ? (
+                                <button
+                                  type="button"
+                                  data-testid={`resolve-item-${item.id}`}
+                                  disabled={itemActionBusy}
+                                  title="标记为已解决（自动挂人工锁定）"
+                                  onClick={() => void handleQuickMove(item, 'resolved')}
+                                  className="inline-flex items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="size-2.5 animate-spin" />
+                                  ) : (
+                                    <Check className="size-2.5" />
+                                  )}
+                                  <span>已解决</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`reopen-item-${item.id}`}
+                                  disabled={itemActionBusy}
+                                  title="移回待推进（解除人工锁定）"
+                                  onClick={() => void handleQuickMove(item, 'todo')}
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="size-2.5 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="size-2.5" />
+                                  )}
+                                  <span>移回待推进</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                            {item.description}
+                          </p>
+
+                          {item.column === 'resolved' && item.resolution_note && (
+                            <div className="rounded border border-emerald-200/80 bg-emerald-50/50 px-2 py-1 text-[11px] text-emerald-900 line-clamp-2">
+                              <span className="font-medium">消解说明：</span>
+                              {item.resolution_note}
+                            </div>
                           )}
-                          {firstEvidence && (
-                            <button
-                              type="button"
-                              data-testid="evidence-quote-trigger"
-                              onClick={() =>
-                                openSidePeek({
-                                  kind: 'evidence',
-                                  sourcePath: firstEvidence.source_path,
-                                  quote: firstEvidence.quote,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800 hover:bg-amber-100 cursor-pointer"
+
+                          {item.cross_project && (
+                            <div
+                              data-testid={`cross-project-box-${item.id}`}
+                              className={cn(
+                                'rounded-md border px-2.5 py-2 text-[11px] space-y-1.5',
+                                item.cross_project.transferred
+                                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                                  : 'border-indigo-200 bg-indigo-50/80 text-indigo-950'
+                              )}
                             >
-                              <Quote className="size-3" />
-                              <span>查看原话</span>
-                            </button>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 font-medium">
+                                  <ArrowRightLeft className="size-3 shrink-0" />
+                                  <span>
+                                    跨项目归属：{item.cross_project.target_project_id}
+                                    {crossTargetProject ? ` · ${crossTargetProject.name}` : ''}
+                                  </span>
+                                </span>
+                                {item.cross_project.transferred && (
+                                  <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                                    <CheckCircle2 className="size-2.5" />
+                                    已转入
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="text-[11px] opacity-85 line-clamp-2">
+                                {item.cross_project.reason}
+                              </p>
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                {!item.cross_project.transferred ? (
+                                  <Button
+                                    variant="brand"
+                                    size="xxs"
+                                    data-testid={`transfer-item-${item.id}`}
+                                    disabled={isTransferring}
+                                    onClick={() => void handleTransfer(item)}
+                                  >
+                                    {isTransferring ? (
+                                      <Loader2 className="size-3 animate-spin" />
+                                    ) : (
+                                      <ArrowRightLeft className="size-3" />
+                                    )}
+                                    <span>
+                                      转入 {item.cross_project.target_project_id}
+                                    </span>
+                                  </Button>
+                                ) : (
+                                  crossTargetProject && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        selectProject(item.cross_project!.target_project_id)
+                                      }
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline cursor-pointer"
+                                    >
+                                      <ExternalLink className="size-3" />
+                                      前往 {item.cross_project.target_project_id} 查看
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </div>
                           )}
-                        </div>
-                      </CardContent>
-                    </Card>
-                  );
-                })
-              )}
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {targetPerson && (
+                              <Badge variant="outline">
+                                <User className="size-3 text-muted-foreground" />
+                                {targetPerson.name}
+                              </Badge>
+                            )}
+                            {item.deadline && (
+                              <Badge variant="warning" className="tabular-nums">
+                                <CalendarClock className="size-3" />
+                                DDL {item.deadline}
+                              </Badge>
+                            )}
+                            {item.resolved_by_user && (
+                              <Badge variant="success" data-testid={`user-locked-${item.id}`}>
+                                <Lock className="size-3" />
+                                人工锁定
+                              </Badge>
+                            )}
+                            {item.deliverable_path && (
+                              <button
+                                type="button"
+                                data-testid={`deliverable-pill-${item.id}`}
+                                onClick={() =>
+                                  openSidePeek({
+                                    kind: 'deliverable',
+                                    path: item.deliverable_path!,
+                                  })
+                                }
+                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[11px] text-foreground transition-colors hover:border-brand hover:text-brand cursor-pointer"
+                              >
+                                <FileCheck2 className="size-3 shrink-0" />
+                                <span className="max-w-32 truncate">
+                                  {pathBasename(item.deliverable_path)}
+                                </span>
+                                <FirewallShieldBadge
+                                  audit={audit}
+                                  compact
+                                  className="border-0 bg-transparent px-0 py-0"
+                                />
+                              </button>
+                            )}
+                            {firstEvidence && (
+                              <button
+                                type="button"
+                                data-testid="evidence-quote-trigger"
+                                title={`${pathBasename(firstEvidence.source_path)}：“${firstEvidence.quote}”`}
+                                onClick={() =>
+                                  openSidePeek({
+                                    kind: 'evidence',
+                                    sourcePath: firstEvidence.source_path,
+                                    quote: firstEvidence.quote,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800 transition-colors hover:bg-amber-100 cursor-pointer"
+                              >
+                                <Quote className="size-3" />
+                                <span>
+                                  {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      <Dialog open={addModalOpen} onOpenChange={setAddModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>新增看板事项</DialogTitle>
+            <DialogDescription>
+              手动添加跟进卡点、待办动作或已消解记录，保存后立即写入项目 board.json。
+            </DialogDescription>
+          </DialogHeader>
+
+          {createError && <Banner tone="error" description={createError} />}
+
+          <form onSubmit={(e) => void handleCreateItem(e)} className="space-y-3">
+            <div className="space-y-1">
+              <label htmlFor="new-board-title" className="text-xs font-medium text-foreground">
+                事项标题 *
+              </label>
+              <Input
+                id="new-board-title"
+                value={newDraft.title}
+                onChange={(e) => setNewDraft((d) => ({ ...d, title: e.target.value }))}
+                placeholder="例如：向研发确认定制抓手交期"
+                required
+              />
             </div>
-          </section>
-        );
-      })}
+
+            <div className="space-y-1">
+              <label htmlFor="new-board-desc" className="text-xs font-medium text-foreground">
+                事项说明 *
+              </label>
+              <Textarea
+                id="new-board-desc"
+                value={newDraft.description}
+                onChange={(e) => setNewDraft((d) => ({ ...d, description: e.target.value }))}
+                rows={3}
+                placeholder="补充具体背景、待确认问题或预期交付结果…"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor="new-board-col" className="text-xs font-medium text-foreground">
+                  所在列
+                </label>
+                <select
+                  id="new-board-col"
+                  value={newDraft.column}
+                  onChange={(e) =>
+                    setNewDraft((d) => ({ ...d, column: e.target.value as BoardColumn }))
+                  }
+                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                >
+                  {COLUMNS.map((col) => (
+                    <option key={col} value={col}>
+                      {BOARD_COLUMN_META[col].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="new-board-person" className="text-xs font-medium text-foreground">
+                  关联人物（选填）
+                </label>
+                <select
+                  id="new-board-person"
+                  value={newDraft.targetPersonId}
+                  onChange={(e) =>
+                    setNewDraft((d) => ({ ...d, targetPersonId: e.target.value }))
+                  }
+                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                >
+                  <option value="">不指定人物</option>
+                  {projectDetail.people.people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.org}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor="new-board-ddl" className="text-xs font-medium text-foreground">
+                  截止时间 DDL（选填）
+                </label>
+                <Input
+                  id="new-board-ddl"
+                  value={newDraft.deadline}
+                  onChange={(e) => setNewDraft((d) => ({ ...d, deadline: e.target.value }))}
+                  placeholder="例如：2026-12-25 12:00 前"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="new-board-deliv" className="text-xs font-medium text-foreground">
+                  关联交付草稿（选填）
+                </label>
+                <select
+                  id="new-board-deliv"
+                  value={newDraft.deliverablePath}
+                  onChange={(e) =>
+                    setNewDraft((d) => ({ ...d, deliverablePath: e.target.value }))
+                  }
+                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                >
+                  <option value="">无关联草稿</option>
+                  {projectDetail.deliverables.map((entry) => (
+                    <option key={entry.rel_path} value={entry.rel_path}>
+                      {entry.rel_path}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {otherProjects.length > 0 && (
+              <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newDraft.isCrossProject}
+                    onChange={(e) =>
+                      setNewDraft((d) => ({
+                        ...d,
+                        isCrossProject: e.target.checked,
+                        crossTargetProjectId:
+                          e.target.checked && !d.crossTargetProjectId
+                            ? otherProjects[0].id
+                            : d.crossTargetProjectId,
+                      }))
+                    }
+                    className="size-3.5 rounded accent-brand"
+                  />
+                  <span>标记为跨项目事项</span>
+                </label>
+
+                {newDraft.isCrossProject && (
+                  <div className="grid grid-cols-1 gap-2 pt-1">
+                    <select
+                      aria-label="跨项目目标项目"
+                      value={newDraft.crossTargetProjectId}
+                      onChange={(e) =>
+                        setNewDraft((d) => ({ ...d, crossTargetProjectId: e.target.value }))
+                      }
+                      className="flex h-8 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
+                    >
+                      {otherProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.id} · {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      value={newDraft.crossReason}
+                      onChange={(e) =>
+                        setNewDraft((d) => ({ ...d, crossReason: e.target.value }))
+                      }
+                      placeholder="填写跨项目归属原因（必填）"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddModalOpen(false)}
+                disabled={creating}
+              >
+                取消
+              </Button>
+              <Button type="submit" variant="brand" disabled={creating}>
+                {creating && <Loader2 className="size-3.5 animate-spin" />}
+                创建事项
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
