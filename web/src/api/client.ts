@@ -65,11 +65,13 @@ async function requestJSON<T>(
   const text = await response.text();
 
   let parsed: unknown = null;
+  let parseFailed = false;
   if (text.trim().length > 0) {
     try {
       parsed = JSON.parse(text);
     } catch {
       parsed = null;
+      parseFailed = true;
     }
   }
 
@@ -80,6 +82,14 @@ async function requestJSON<T>(
       errBody?.error?.message ??
       (text.trim() || `请求失败（HTTP ${response.status}）`);
     throw new ApiError(response.status, code, message);
+  }
+
+  if (parseFailed) {
+    throw new ApiError(
+      response.status,
+      'internal_error',
+      '服务端返回了非法的 JSON 响应'
+    );
   }
 
   return parsed as T;

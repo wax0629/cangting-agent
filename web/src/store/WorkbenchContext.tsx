@@ -28,6 +28,7 @@ import type {
   ReviewDeliverableResponse,
   SessionActionView,
   SessionMessageView,
+  SessionRunView,
   SetSessionModelResponse,
   ThinkingLevel,
   TransferBoardItemResponse,
@@ -49,6 +50,7 @@ export interface LiveActionOverlay {
   run_id: string;
   step_no: number;
   received_seq: number;
+  timestamp: string;
   data: ActionEventData;
 }
 
@@ -78,6 +80,7 @@ export interface WorkbenchContextValue {
   setRightPanelWidth: (width: number) => void;
 
   sidePeek: SidePeekTarget | null;
+  sidePeekSeq: number;
   openSidePeek: (target: SidePeekTarget) => void;
   closeSidePeek: () => void;
   createProjectModalOpen: boolean;
@@ -175,17 +178,87 @@ function summarizeProject(project: Project): ProjectSummary {
   };
 }
 
+function compareProjectIDDesc(a: ProjectSummary, b: ProjectSummary): number {
+  if (a.id === b.id) return 0;
+  return b.id > a.id ? 1 : -1;
+}
+
 function upsertProjectSummary(
   list: ProjectSummary[],
   summary: ProjectSummary
 ): ProjectSummary[] {
   const idx = list.findIndex((item) => item.id === summary.id);
   if (idx < 0) {
-    return [...list, summary];
+    return [...list, summary].sort(compareProjectIDDesc);
   }
   const next = list.slice();
   next[idx] = summary;
   return next;
+}
+
+function upsertSessionRun(
+  runs: SessionRunView[],
+  incoming: SessionRunView
+): SessionRunView[] {
+  const idx = runs.findIndex((r) => r.id === incoming.id);
+  if (idx < 0) {
+    return [...runs, incoming];
+  }
+  const next = runs.slice();
+  next[idx] = {
+    ...next[idx],
+    ...incoming,
+    created_at: next[idx].created_at || incoming.created_at,
+  };
+  return next;
+}
+
+function mergeSessionMessages(
+  fresh: SessionMessageView[],
+  previous: SessionMessageView[],
+  sseMsgSeqById: Map<string, number>,
+  fetchStartSseSeq: number
+): SessionMessageView[] {
+  const byId = new Map<string, SessionMessageView>();
+  for (const m of fresh) {
+    byId.set(m.id, m);
+  }
+  for (const prevMsg of previous) {
+    const seq = sseMsgSeqById.get(prevMsg.id);
+    if (seq !== undefined && seq > fetchStartSseSeq && !byId.has(prevMsg.id)) {
+      byId.set(prevMsg.id, prevMsg);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.seq !== b.seq) return a.seq - b.seq;
+    return a.created_at.localeCompare(b.created_at);
+  });
+}
+
+function mergeSessionRuns(
+  fresh: SessionRunView[],
+  previous: SessionRunView[],
+  sseRunSeqById: Map<string, number>,
+  fetchStartSseSeq: number
+): SessionRunView[] {
+  const byId = new Map<string, SessionRunView>();
+  for (const r of fresh) {
+    byId.set(r.id, r);
+  }
+  for (const prevRun of previous) {
+    const seq = sseRunSeqById.get(prevRun.id);
+    if (seq !== undefined && seq > fetchStartSseSeq) {
+      const existing = byId.get(prevRun.id);
+      byId.set(
+        prevRun.id,
+        existing ? { ...existing, ...prevRun, created_at: existing.created_at } : prevRun
+      );
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const cmp = a.created_at.localeCompare(b.created_at);
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
 }
 
 function eventMatchesActiveProject(
@@ -222,6 +295,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   );
 
   const [sidePeek, setSidePeek] = React.useState<SidePeekTarget | null>(null);
+  const [sidePeekSeq, setSidePeekSeq] = React.useState(0);
   const [createProjectModalOpen, setCreateProjectModalOpen] = React.useState(false);
   const [addSourceModalOpen, setAddSourceModalOpen] = React.useState(false);
 
@@ -246,9 +320,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const mountedRef = React.useRef(true);
   const detailFetchSeqRef = React.useRef(0);
   const detailAbortRef = React.useRef<AbortController | null>(null);
+  const inFlightSilentRefreshRef = React.useRef(false);
   const sseSeqCounterRef = React.useRef(0);
+  const sseMsgSeqByIdRef = React.useRef<Map<string, number>>(new Map());
+  const sseRunSeqByIdRef = React.useRef<Map<string, number>>(new Map());
+  const lastSessionStatusSeqRef = React.useRef<Map<string, number>>(new Map());
+  const lastSessionModelSeqRef = React.useRef<Map<string, number>>(new Map());
   const silentRefreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingProjectListRefreshRef = React.useRef(false);
+  const projectListRefreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const toastTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
   );
@@ -294,19 +375,29 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setRightPanelWidthState(clamped);
   }, []);
 
-  const cancelPendingSilentRefresh = React.useCallback(() => {
+  const cancelPendingDetailRefresh = React.useCallback(() => {
     if (silentRefreshTimerRef.current !== null) {
       clearTimeout(silentRefreshTimerRef.current);
       silentRefreshTimerRef.current = null;
     }
-    pendingProjectListRefreshRef.current = false;
+  }, []);
+
+  const clearSessionWatermarks = React.useCallback(() => {
+    sseMsgSeqByIdRef.current.clear();
+    sseRunSeqByIdRef.current.clear();
+    lastSessionStatusSeqRef.current.clear();
+    lastSessionModelSeqRef.current.clear();
   }, []);
 
   // Cancels any in-flight GET /api/projects/{id} so older snapshots cannot overwrite newer mutations.
-  const invalidateInFlightDetailFetch = React.useCallback(() => {
+  // Returns true when an in-flight background silent refresh was aborted and should be re-queued.
+  const invalidateInFlightDetailFetch = React.useCallback((): boolean => {
+    const abortedSilent = inFlightSilentRefreshRef.current;
+    inFlightSilentRefreshRef.current = false;
     detailAbortRef.current?.abort();
     detailAbortRef.current = null;
     detailFetchSeqRef.current += 1;
+    return abortedSilent;
   }, []);
 
   const loadProjectDetail = React.useCallback(
@@ -315,10 +406,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       options: { silent?: boolean } = {}
     ): Promise<ProjectDetailResponse | null> => {
       const { silent = false } = options;
-      cancelPendingSilentRefresh();
+      cancelPendingDetailRefresh();
       detailAbortRef.current?.abort();
       const controller = new AbortController();
       detailAbortRef.current = controller;
+      inFlightSilentRefreshRef.current = silent;
 
       detailFetchSeqRef.current += 1;
       const seq = detailFetchSeqRef.current;
@@ -341,7 +433,59 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
         const normalized = normalizeProjectDetail(raw);
-        setProjectDetail(normalized);
+        let committed = normalized;
+
+        // Preserve any newer SSE session events that arrived while this HTTP request was in flight.
+        setProjectDetail((prev) => {
+          if (
+            prev &&
+            prev.project.id === projectId &&
+            prev.session &&
+            normalized.session &&
+            sseSeqCounterRef.current > fetchStartSseSeq
+          ) {
+            const statusSeq = lastSessionStatusSeqRef.current.get(projectId) ?? 0;
+            const modelSeq = lastSessionModelSeqRef.current.get(projectId) ?? 0;
+            const mergedSession = {
+              ...normalized.session,
+              status:
+                statusSeq > fetchStartSseSeq
+                  ? prev.session.status
+                  : normalized.session.status,
+              active_run_id:
+                statusSeq > fetchStartSseSeq
+                  ? prev.session.active_run_id
+                  : normalized.session.active_run_id,
+              active_model:
+                modelSeq > fetchStartSseSeq
+                  ? prev.session.active_model
+                  : normalized.session.active_model,
+              messages: mergeSessionMessages(
+                normalized.session.messages,
+                prev.session.messages,
+                sseMsgSeqByIdRef.current,
+                fetchStartSseSeq
+              ),
+              runs: mergeSessionRuns(
+                normalized.session.runs,
+                prev.session.runs,
+                sseRunSeqByIdRef.current,
+                fetchStartSseSeq
+              ),
+            };
+            committed = { ...normalized, session: mergedSession };
+            return committed;
+          }
+          return normalized;
+        });
+
+        for (const [id, msgSeq] of sseMsgSeqByIdRef.current) {
+          if (msgSeq <= fetchStartSseSeq) sseMsgSeqByIdRef.current.delete(id);
+        }
+        for (const [id, runSeq] of sseRunSeqByIdRef.current) {
+          if (runSeq <= fetchStartSseSeq) sseRunSeqByIdRef.current.delete(id);
+        }
+
         setProjectError(null);
         setRefreshVersion((v) => v + 1);
         setProjects((prev) =>
@@ -363,7 +507,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           }
           return changed ? next : prev;
         });
-        return normalized;
+        return committed;
       } catch (err) {
         if (controller.signal.aborted || !mountedRef.current) {
           return null;
@@ -378,12 +522,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
         return null;
       } finally {
+        if (detailAbortRef.current === controller) {
+          inFlightSilentRefreshRef.current = false;
+        }
         if (mountedRef.current && seq === detailFetchSeqRef.current && !silent) {
           setProjectLoading(false);
         }
       }
     },
-    [cancelPendingSilentRefresh]
+    [cancelPendingDetailRefresh]
   );
 
   const refreshProjects = React.useCallback(async (): Promise<ProjectSummary[]> => {
@@ -409,10 +556,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     [loadProjectDetail]
   );
 
+  const scheduleProjectListRefresh = React.useCallback(() => {
+    if (projectListRefreshTimerRef.current !== null) {
+      return;
+    }
+    projectListRefreshTimerRef.current = setTimeout(() => {
+      projectListRefreshTimerRef.current = null;
+      if (!mountedRef.current) return;
+      void refreshProjects().catch(() => {});
+    }, SILENT_REFRESH_DEBOUNCE_MS);
+  }, [refreshProjects]);
+
   const scheduleSilentRefresh = React.useCallback(
     (includeProjectList = false) => {
       if (includeProjectList) {
-        pendingProjectListRefreshRef.current = true;
+        scheduleProjectListRefresh();
       }
       if (silentRefreshTimerRef.current !== null) {
         return;
@@ -420,18 +578,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       silentRefreshTimerRef.current = setTimeout(() => {
         silentRefreshTimerRef.current = null;
         if (!mountedRef.current) return;
-        const shouldRefreshList = pendingProjectListRefreshRef.current;
-        pendingProjectListRefreshRef.current = false;
         const currentId = selectedProjectIdRef.current;
         if (currentId) {
           void loadProjectDetail(currentId, { silent: true });
         }
-        if (shouldRefreshList) {
-          void refreshProjects().catch(() => {});
-        }
       }, SILENT_REFRESH_DEBOUNCE_MS);
     },
-    [loadProjectDetail, refreshProjects]
+    [loadProjectDetail, scheduleProjectListRefresh]
   );
 
   const selectProject = React.useCallback(
@@ -502,6 +655,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         clearTimeout(silentRefreshTimerRef.current);
         silentRefreshTimerRef.current = null;
       }
+      if (projectListRefreshTimerRef.current !== null) {
+        clearTimeout(projectListRefreshTimerRef.current);
+        projectListRefreshTimerRef.current = null;
+      }
       for (const timer of timersMap.values()) {
         clearTimeout(timer);
       }
@@ -519,6 +676,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const activeSessionId = projectDetailRef.current?.session?.session_id ?? null;
 
       if (ev.type === 'resync_required') {
+        clearSessionWatermarks();
         setDraftsByStep({});
         setLiveActionsById({});
         scheduleSilentRefresh(true);
@@ -533,15 +691,26 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
       switch (ev.type) {
         case 'run.started': {
-          if (isCurrentProject) {
+          if (isCurrentProject && activeProjectId) {
+            lastSessionStatusSeqRef.current.set(activeProjectId, receivedSeq);
+            sseRunSeqByIdRef.current.set(ev.run_id, receivedSeq);
             setProjectDetail((prev) => {
               if (!prev?.session) return prev;
+              const nextRun: SessionRunView = {
+                id: ev.run_id,
+                status: ev.data.status,
+                current_step: ev.data.current_step,
+                stop_reason: ev.data.stop_reason,
+                error_message: ev.data.error_message,
+                created_at: ev.timestamp,
+              };
               return {
                 ...prev,
                 session: {
                   ...prev.session,
                   status: 'running',
                   active_run_id: ev.run_id,
+                  runs: upsertSessionRun(prev.session.runs, nextRun),
                 },
               };
             });
@@ -580,6 +749,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             });
           }
           if (isCurrentProject) {
+            sseMsgSeqByIdRef.current.set(ev.data.message_id, receivedSeq);
             const incoming: SessionMessageView = {
               id: ev.data.message_id,
               seq: ev.data.seq,
@@ -620,6 +790,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               run_id: ev.run_id,
               step_no: ev.step_no,
               received_seq: receivedSeq,
+              timestamp: ev.timestamp,
               data: ev.data,
             },
           }));
@@ -641,17 +812,33 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             }
             return changed ? next : prev;
           });
-          if (isCurrentProject) {
+          if (isCurrentProject && activeProjectId) {
+            lastSessionStatusSeqRef.current.set(activeProjectId, receivedSeq);
+            sseRunSeqByIdRef.current.set(ev.run_id, receivedSeq);
+            // Abort any mid-run silent snapshot so it cannot overwrite terminal state before the final refresh lands.
+            if (inFlightSilentRefreshRef.current) {
+              invalidateInFlightDetailFetch();
+            }
             setProjectDetail((prev) => {
               if (!prev?.session) return prev;
               const stillActive =
                 prev.session.active_run_id && prev.session.active_run_id !== ev.run_id;
+              const finishedRun: SessionRunView = {
+                id: ev.run_id,
+                status: ev.data.status,
+                current_step: ev.data.current_step,
+                stop_reason: ev.data.stop_reason,
+                error_message: ev.data.error_message,
+                created_at: ev.timestamp,
+                finished_at: ev.timestamp,
+              };
               return {
                 ...prev,
                 session: {
                   ...prev.session,
                   status: stillActive ? 'running' : 'idle',
                   active_run_id: stillActive ? prev.session.active_run_id : undefined,
+                  runs: upsertSessionRun(prev.session.runs, finishedRun),
                 },
               };
             });
@@ -674,7 +861,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case 'session.updated': {
-          if (isCurrentProject && ev.data.active_model) {
+          if (isCurrentProject && activeProjectId && ev.data.active_model) {
+            lastSessionModelSeqRef.current.set(activeProjectId, receivedSeq);
             setProjectDetail((prev) => {
               if (!prev?.session) return prev;
               return {
@@ -703,7 +891,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       },
       onReconnect: () => {
         if (mountedRef.current) {
+          clearSessionWatermarks();
           setDraftsByStep({});
+          setLiveActionsById({});
           scheduleSilentRefresh(true);
         }
       },
@@ -712,7 +902,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return () => {
       handle.close();
     };
-  }, [scheduleSilentRefresh]);
+  }, [clearSessionWatermarks, invalidateInFlightDetailFetch, scheduleSilentRefresh]);
 
   // --- Workspace & Session Mutations ---
 
@@ -739,6 +929,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const resetWorkspace = React.useCallback(async (): Promise<ProjectSummary[]> => {
     const res = await apiClient.resetWorkspace();
     const list = res.projects ?? [];
+    clearSessionWatermarks();
     setProjects(list);
     setDraftsByStep({});
     setLiveActionsById({});
@@ -759,7 +950,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       description: `已重置 ${list.length} 个预置跟进项目与会话记录`,
     });
     return list;
-  }, [loadProjectDetail, pushToast]);
+  }, [clearSessionWatermarks, loadProjectDetail, pushToast]);
 
   const setSessionModel = React.useCallback(
     async (modelRef: string): Promise<SetSessionModelResponse> => {
@@ -768,7 +959,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         throw new Error('未选择当前项目');
       }
       const res = await apiClient.setSessionModel(projectId, { model: modelRef });
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
+      sseSeqCounterRef.current += 1;
+      lastSessionModelSeqRef.current.set(projectId, sseSeqCounterRef.current);
       setProjectDetail((prev) => {
         if (!prev?.session || prev.project.id !== projectId) return prev;
         return {
@@ -779,9 +972,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           },
         };
       });
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return res;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const submitPrompt = React.useCallback(
@@ -805,6 +1001,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         idempotency_key: options?.idempotencyKey,
         thinking_level: options?.thinkingLevel,
       });
+      const abortedSilent = invalidateInFlightDetailFetch();
+      sseSeqCounterRef.current += 1;
+      lastSessionStatusSeqRef.current.set(projectId, sseSeqCounterRef.current);
       setProjectDetail((prev) => {
         if (!prev?.session || prev.project.id !== projectId) return prev;
         return {
@@ -815,9 +1014,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           },
         };
       });
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return res;
     },
-    []
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const abortRun = React.useCallback(async (): Promise<AbortRunResponse> => {
@@ -837,14 +1039,17 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const projectId = selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
       const res = await apiClient.patchProject(projectId, patch);
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
       setProjectDetail((prev) =>
         prev && prev.project.id === projectId ? { ...prev, project: res.project } : prev
       );
       setProjects((prev) => upsertProjectSummary(prev, summarizeProject(res.project)));
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return res.project;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const decideCardUpdate = React.useCallback(
@@ -855,13 +1060,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const projectId = selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
       const res = await apiClient.decideCardUpdate(projectId, updateId, { status });
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
       setProjectDetail((prev) =>
         prev && prev.project.id === projectId ? { ...prev, project: res.project } : prev
       );
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return res.project;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const savePeople = React.useCallback(
@@ -869,13 +1077,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const projectId = selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
       const saved = await apiClient.putPeople(projectId, { people });
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
       setProjectDetail((prev) =>
         prev && prev.project.id === projectId ? { ...prev, people: saved } : prev
       );
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return saved;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const saveBoard = React.useCallback(
@@ -883,13 +1094,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const projectId = selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
       const saved = await apiClient.putBoard(projectId, { items });
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
       setProjectDetail((prev) =>
         prev && prev.project.id === projectId ? { ...prev, board: saved } : prev
       );
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return saved;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const transferBoardItem = React.useCallback(
@@ -937,7 +1151,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const projectId = selectedProjectIdRef.current;
       if (!projectId) throw new Error('未选择当前项目');
       const res = await apiClient.reviewDeliverable(projectId, { path });
-      invalidateInFlightDetailFetch();
+      const abortedSilent = invalidateInFlightDetailFetch();
       setProjectDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
         return {
@@ -951,9 +1165,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         };
       });
       setRefreshVersion((v) => v + 1);
+      if (abortedSilent) {
+        scheduleSilentRefresh(false);
+      }
       return res;
     },
-    [invalidateInFlightDetailFetch]
+    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
   );
 
   const streamingDrafts = React.useMemo(() => {
@@ -994,13 +1211,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         result_summary: overlay.data.result_summary ?? prev?.result_summary,
         error_message: overlay.data.error_message ?? prev?.error_message,
         result_is_error:
-          overlay.data.state === 'BLOCKED'
-            ? true
-            : (prev?.result_is_error ?? Boolean(overlay.data.error_message)),
+          overlay.data.state === 'BLOCKED' ||
+          Boolean(overlay.data.error_message) ||
+          Boolean(prev?.result_is_error),
         result_metadata: prev?.result_metadata,
         started_at: prev?.started_at,
         finished_at: prev?.finished_at,
-        created_at: prev?.created_at ?? new Date().toISOString(),
+        created_at: prev?.created_at ?? overlay.timestamp,
       });
     }
     return Array.from(byId.values()).sort((a, b) => {
@@ -1025,6 +1242,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const openSidePeek = React.useCallback((target: SidePeekTarget) => {
     setSidePeek(target);
+    setSidePeekSeq((s) => s + 1);
   }, []);
 
   const closeSidePeek = React.useCallback(() => {
@@ -1058,6 +1276,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setRightPanelWidth,
 
       sidePeek,
+      sidePeekSeq,
       openSidePeek,
       closeSidePeek,
       createProjectModalOpen,
@@ -1110,6 +1329,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       rightPanelWidth,
       setRightPanelWidth,
       sidePeek,
+      sidePeekSeq,
       openSidePeek,
       closeSidePeek,
       createProjectModalOpen,

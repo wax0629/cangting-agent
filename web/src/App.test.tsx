@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, apiClient } from './api/client';
 import type {
   CompanyManualResponse,
   ModelsResponse,
@@ -382,13 +383,24 @@ describe('Workbench shell integration', () => {
     await flushUi(30);
 
     const centerShell = container.querySelector('[data-testid="center-workspace-shell"]')!;
-    const drawer = centerShell.querySelector('[data-testid="side-peek-drawer"]');
+    const canvasContainer = centerShell.querySelector('[data-testid="center-canvas-container"]')!;
+    const drawer = canvasContainer.querySelector('[data-testid="side-peek-drawer"]');
     expect(drawer).not.toBeNull();
     expect(drawer?.className).toContain('absolute');
+    // SidePeekDrawer is mounted below topbar & LastDiffBanner so topbar buttons stay uncovered.
+    expect(centerShell.querySelector('header')?.contains(drawer!)).toBe(false);
     expect(container.querySelector('[data-testid="right-copilot-shell"]')).not.toBeNull();
 
-    const mark = drawer?.querySelector('[data-testid="quote-highlight-mark"]');
+    const mark = drawer?.querySelector('[data-testid="quote-highlight-mark"]') as HTMLElement;
     expect(mark?.textContent).toBe('十六万以内可以走\u3000单一来源，\n\t超过就必须公开招标');
+
+    // Re-clicking the same evidence badge re-triggers scrollIntoView even when path & quote are unchanged.
+    const scrollSpy = vi.fn();
+    mark.scrollIntoView = scrollSpy;
+    await act(async () => {
+      quoteBtn!.click();
+    });
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
 
     // 4. Press ESC closes SidePeek
     await act(async () => {
@@ -568,5 +580,154 @@ describe('Workbench shell integration', () => {
       ([url, init]) => url === '/api/reset' && (init as RequestInit | undefined)?.method === 'POST'
     );
     expect(resetCall).toBeDefined();
+  });
+
+  it('ignores rejected write actions for refresh and preserves newer SSE messages/status against stale GET snapshots', async () => {
+    let resolveDelayedGet: ((res: Response) => void) | null = null;
+    let holdNextGet = false;
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114' && method === 'GET' && holdNextGet) {
+        holdNextGet = false;
+        projectGetCounts['CT-26114'] = (projectGetCounts['CT-26114'] ?? 0) + 1;
+        return new Promise<Response>((resolve) => {
+          resolveDelayedGet = resolve;
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(30);
+
+    const sse = MockEventSource.instances[0];
+    const countAfterInit = projectGetCounts['CT-26114'] ?? 0;
+
+    // 1. A firewall-rejected write tool (ACCEPTED + error_message) must NOT trigger silent project refresh.
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 20,
+        type: 'action.updated',
+        timestamp: '2026-04-12T10:01:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-r1',
+        step_no: 1,
+        data: {
+          action_id: 'act-fw-blocked',
+          action_index: 0,
+          tool_use_id: 'tu-fw',
+          tool_name: 'write',
+          side_effect: true,
+          state: 'ACCEPTED',
+          error_message: 'firewall rejected deliverable',
+        },
+      });
+    });
+    await flushUi(220);
+    expect(projectGetCounts['CT-26114']).toBe(countAfterInit);
+
+    // 2. Start a delayed silent refresh via a succeeded write tool, then receive newer SSE message + run.started before it resolves.
+    holdNextGet = true;
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 21,
+        type: 'action.updated',
+        timestamp: '2026-04-12T10:01:01Z',
+        session_id: 'sess-26114',
+        run_id: 'run-r1',
+        step_no: 1,
+        data: {
+          action_id: 'act-ok',
+          action_index: 1,
+          tool_use_id: 'tu-ok',
+          tool_name: 'write',
+          side_effect: true,
+          state: 'ACCEPTED',
+        },
+      });
+    });
+    await flushUi(220);
+    expect(resolveDelayedGet).not.toBeNull();
+
+    // While the stale GET is in flight, newer run.started and message.appended arrive via SSE.
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 22,
+        type: 'run.started',
+        timestamp: '2026-04-12T10:01:02Z',
+        session_id: 'sess-26114',
+        run_id: 'run-r2',
+        data: {
+          run_id: 'run-r2',
+          session_id: 'sess-26114',
+          status: 'running',
+          current_step: 1,
+          epoch: 1,
+          usage_total: {
+            tokens: {
+              uncached_input_tokens: 0,
+              cache_read_tokens: 0,
+              cache_write_tokens: 0,
+              output_tokens: 0,
+              reasoning_tokens: 0,
+            },
+            cost: { status: 'unknown', cost_usd: null },
+            known_cost_usd: 0,
+            unknown_cost_count: 0,
+            main_cache_read_tokens: 0,
+            main_cache_input_tokens: 0,
+            main_cache_hit_rate: null,
+            call_count: 0,
+          },
+        },
+      });
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 23,
+        type: 'message.appended',
+        timestamp: '2026-04-12T10:01:03Z',
+        session_id: 'sess-26114',
+        run_id: 'run-r2',
+        step_no: 1,
+        data: {
+          message_id: 'msg-fresh',
+          session_id: 'sess-26114',
+          seq: 1,
+          run_id: 'run-r2',
+          step_no: 1,
+          role: 'assistant',
+          content: [{ type: 'text', text: '最新实时回复不会被旧快照抹掉' }],
+        },
+      });
+    });
+
+    // Now resolve the stale GET snapshot (idle + empty messages) and verify live SSE message and running status survive.
+    await act(async () => {
+      resolveDelayedGet!(jsonResponse(makeProjectDetail('CT-26114')));
+    });
+    await flushUi(30);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.textContent).toContain('最新实时回复不会被旧快照抹掉');
+    expect(copilot.textContent).toContain('运行中');
+  });
+
+  it('throws ApiError when a 2xx response returns malformed non-JSON content', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html><body>unexpected fallback</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    );
+
+    await expect(apiClient.getHealth()).rejects.toBeInstanceOf(ApiError);
   });
 });

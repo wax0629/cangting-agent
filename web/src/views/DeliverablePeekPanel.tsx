@@ -19,19 +19,27 @@ export function DeliverablePeekPanel({ projectId, path }: DeliverablePeekPanelPr
   const [audit, setAudit] = React.useState<FirewallAuditRecord | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const loadedKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    const docKey = `${projectId}::${path}`;
+    const isTargetChange = loadedKeyRef.current !== docKey;
+
+    if (isTargetChange) {
+      setLoading(true);
+      setError(null);
+    }
 
     void apiClient
       .getProjectDoc(projectId, path, { signal: controller.signal })
       .then((res) => {
         if (!active) return;
+        loadedKeyRef.current = docKey;
         setContent(res.content);
         setAudit(res.latest_audit);
+        setError(null);
         setLoading(false);
       })
       .catch((err) => {

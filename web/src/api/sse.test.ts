@@ -97,7 +97,32 @@ describe('sse stream helpers', () => {
     expect(stepKey(draft)).toBe('["sess-1","run-1",1]');
   });
 
-  it('identifies completed side-effect write actions using Eri ActionState ACCEPTED', () => {
+  it('merges Gemini trailing thought_signature chunk into active text block without splitting', () => {
+    const initial: StreamDraft = {
+      project_id: 'CT-26114',
+      session_id: 'sess-1',
+      run_id: 'run-2',
+      step_no: 1,
+      content: [],
+    };
+    let draft = appendStream(initial, { type: 'text_delta', delta: '```ts\nconst x = 1;' });
+    draft = appendStream(draft, { type: 'text_delta', delta: '' });
+    draft = appendStream(draft, {
+      type: 'text_delta',
+      delta: '\n```',
+      thought_signature: 'gem-sig-1',
+    });
+
+    expect(draft.content).toEqual([
+      {
+        type: 'text',
+        text: '```ts\nconst x = 1;\n```',
+        thought_signature: 'gem-sig-1',
+      },
+    ]);
+  });
+
+  it('identifies completed side-effect write actions using Eri ActionState ACCEPTED without error_message', () => {
     expect(
       isCompletedWriteAction({
         action_id: 'a1',
@@ -109,10 +134,23 @@ describe('sse stream helpers', () => {
       })
     ).toBe(true);
 
+    // Guard / firewall rejections arrive as state=ACCEPTED with error_message set; they did not mutate disk.
+    expect(
+      isCompletedWriteAction({
+        action_id: 'a-fw-reject',
+        action_index: 1,
+        tool_use_id: 'tu-fw',
+        tool_name: 'write',
+        side_effect: true,
+        state: 'ACCEPTED',
+        error_message: 'firewall rejected deliverable: leaked channel quote',
+      })
+    ).toBe(false);
+
     expect(
       isCompletedWriteAction({
         action_id: 'a2',
-        action_index: 1,
+        action_index: 2,
         tool_use_id: 'tu-2',
         tool_name: 'write',
         side_effect: true,
@@ -123,7 +161,7 @@ describe('sse stream helpers', () => {
     expect(
       isCompletedWriteAction({
         action_id: 'a3',
-        action_index: 2,
+        action_index: 3,
         tool_use_id: 'tu-3',
         tool_name: 'read',
         side_effect: false,
@@ -227,5 +265,25 @@ describe('createEventStream lifecycle & reconnection', () => {
 
     vi.advanceTimersByTime(10000);
     expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it('notifies onReconnect when initial cold-start connection fails and later recovers', () => {
+    const onReconnect = vi.fn();
+    const handle = createEventStream({
+      url: '/api/events',
+      onEvent: () => {},
+      onReconnect,
+      initialRetryMs: 300,
+    });
+
+    const first = FakeEventSource.instances[0];
+    first.emitError(FakeEventSource.CLOSED);
+    vi.advanceTimersByTime(300);
+
+    const second = FakeEventSource.instances[1];
+    second.emitOpen();
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    handle.close();
   });
 });

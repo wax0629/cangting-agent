@@ -19,7 +19,7 @@ export interface MarkdownDocPeekProps {
  * and `projects/<id>/AGENT.md` (co-maintained project memory).
  */
 export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
-  const { refreshVersion, refreshCurrentProject, pushToast } = useWorkbench();
+  const { projectDetail, refreshVersion, refreshCurrentProject, pushToast } = useWorkbench();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
@@ -29,6 +29,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
   const [error, setError] = React.useState<string | null>(null);
   const [staleNotice, setStaleNotice] = React.useState(false);
 
+  const serverContentRef = React.useRef('');
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
@@ -36,6 +37,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
   const loadContent = React.useCallback(
     async (signal?: AbortSignal, forceOverwrite = false) => {
       if (mode === 'agent_md' && !projectId) {
+        serverContentRef.current = '';
         setServerContent('');
         setDraft('');
         setLoading(false);
@@ -48,11 +50,13 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
             ? await apiClient.getCompanyManual({ signal })
             : await apiClient.getProjectDoc(projectId!, 'AGENT.md', { signal });
         if (signal?.aborted) return;
+        const changedOnServer = res.content !== serverContentRef.current;
+        serverContentRef.current = res.content;
         setServerContent(res.content);
         if (!isDirtyRef.current || forceOverwrite) {
           setDraft(res.content);
           setStaleNotice(false);
-        } else {
+        } else if (changedOnServer) {
           setStaleNotice(true);
         }
       } catch (err) {
@@ -76,13 +80,21 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
     return () => controller.abort();
   }, [mode, projectId, loadContent]);
 
+  // Sync background AGENT.md updates from the already-fetched project bundle without redundant GETs or false stale notices.
   React.useEffect(() => {
-    if (refreshVersion === 0) return;
-    if (mode !== 'agent_md') return;
-    const controller = new AbortController();
-    void loadContent(controller.signal, false);
-    return () => controller.abort();
-  }, [refreshVersion, mode, loadContent]);
+    if (refreshVersion === 0 || mode !== 'agent_md' || !projectId) return;
+    if (!projectDetail || projectDetail.project.id !== projectId) return;
+    const latestAgentMD = projectDetail.agent_md;
+    if (latestAgentMD === serverContentRef.current) return;
+    serverContentRef.current = latestAgentMD;
+    setServerContent(latestAgentMD);
+    if (isDirtyRef.current) {
+      setStaleNotice(true);
+    } else {
+      setDraft(latestAgentMD);
+      setStaleNotice(false);
+    }
+  }, [refreshVersion, mode, projectId, projectDetail]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -90,6 +102,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
     try {
       if (mode === 'company_manual') {
         const res = await apiClient.putCompanyManual({ content: draft });
+        serverContentRef.current = res.content;
         setServerContent(res.content);
         setDraft(res.content);
       } else if (projectId) {
@@ -97,6 +110,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
           path: 'AGENT.md',
           content: draft,
         });
+        serverContentRef.current = res.content;
         setServerContent(res.content);
         setDraft(res.content);
         await refreshCurrentProject({ silent: true });

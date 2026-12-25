@@ -118,49 +118,55 @@ export function CenterWorkspaceShell() {
 
       <LastDiffBanner />
 
+      {/* Mount SidePeekDrawer inside the below-header canvas container so topbar controls and LastDiffBanner stay uncovered */}
       <div
-        data-testid="center-view-canvas"
-        className="min-h-0 flex-1 overflow-auto bg-background/60 workbench-scroll"
+        data-testid="center-canvas-container"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {projectError && !project ? (
-          <div className="mx-auto max-w-lg p-6">
-            <Banner
-              tone="error"
-              title="加载项目详情失败"
-              description={formatErrorMessage(projectError)}
-            >
-              <Button
-                variant="outline"
-                size="xs"
-                className="mt-2"
-                onClick={() => void refreshCurrentProject({ silent: false })}
+        <div
+          data-testid="center-view-canvas"
+          className="min-h-0 flex-1 overflow-auto bg-background/60 workbench-scroll"
+        >
+          {projectError && !project ? (
+            <div className="mx-auto max-w-lg p-6">
+              <Banner
+                tone="error"
+                title="加载项目详情失败"
+                description={formatErrorMessage(projectError)}
               >
-                <RefreshCw className="size-3.5" />
-                重试
-              </Button>
-            </Banner>
-          </div>
-        ) : projectLoading && !project ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            <span>正在加载项目数据…</span>
-          </div>
-        ) : !project ? (
-          <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-            请从左侧选择一个跟进项目，或点击「新建项目」开始。
-          </div>
-        ) : (
-          <>
-            {activeView === 'board' && <BoardView />}
-            {activeView === 'card' && <ProjectCardView />}
-            {activeView === 'people' && <PeopleView />}
-            {activeView === 'docs' && <DocsView />}
-          </>
-        )}
-      </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="mt-2"
+                  onClick={() => void refreshCurrentProject({ silent: false })}
+                >
+                  <RefreshCw className="size-3.5" />
+                  重试
+                </Button>
+              </Banner>
+            </div>
+          ) : projectLoading && !project ? (
+            <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              <span>正在加载项目数据…</span>
+            </div>
+          ) : !project ? (
+            <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
+              请从左侧选择一个跟进项目，或点击「新建项目」开始。
+            </div>
+          ) : (
+            <>
+              {activeView === 'board' && <BoardView />}
+              {activeView === 'card' && <ProjectCardView />}
+              {activeView === 'people' && <PeopleView />}
+              {activeView === 'docs' && <DocsView />}
+            </>
+          )}
+        </div>
 
-      {/* Absolute overlay strictly inside Column 2: never shrinks view canvas or overlaps Column 3 */}
-      <SidePeekDrawer />
+        {/* Absolute overlay strictly inside Column 2 below header: never shrinks view canvas or overlaps Column 3 */}
+        <SidePeekDrawer />
+      </div>
     </main>
   );
 }

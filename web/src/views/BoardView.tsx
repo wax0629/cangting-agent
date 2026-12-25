@@ -10,7 +10,10 @@ const COLUMNS: { key: BoardColumn; label: string }[] = [
   { key: 'resolved', label: '已消解' },
 ];
 
-/** BoardView slot (implemented in full by M5-2 inside `web/src/views/`). */
+/**
+ * BoardView slot (implemented in full by M5-2 inside `web/src/views/`).
+ * Shell integration test contract: keep evidence triggers accessible with `data-testid="evidence-quote-trigger"` (or text containing `查看原话`).
+ */
 export function BoardView() {
   const { projectDetail, openSidePeek } = useWorkbench();
   if (!projectDetail) return null;
@@ -112,6 +115,7 @@ export function BoardView() {
                           {firstEvidence && (
                             <button
                               type="button"
+                              data-testid="evidence-quote-trigger"
                               onClick={() =>
                                 openSidePeek({
                                   kind: 'evidence',

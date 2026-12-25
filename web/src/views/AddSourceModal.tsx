@@ -60,7 +60,14 @@ export function AddSourceModal() {
     setError(null);
     try {
       await saveProjectDoc(relPath, content);
-      if (mode === 'sync') {
+    } catch (err) {
+      setError(formatErrorMessage(err));
+      setSubmitting(null);
+      return;
+    }
+
+    if (mode === 'sync') {
+      try {
         await submitPrompt(
           `我刚新增了资料 ${relPath}，请阅读新资料并同步更新项目卡、看板事项、人物边界与相关交付草稿。`,
           { openCopilot: true }
@@ -70,20 +77,24 @@ export function AddSourceModal() {
           title: '已保存资料并通知助手同步',
           description: relPath,
         });
-      } else {
+      } catch (err) {
         pushToast({
-          tone: 'success',
-          title: '已保存新资料',
-          description: relPath,
+          tone: 'warning',
+          title: '资料已保存，但自动触发 AI 同步失败',
+          description: `${relPath} · ${formatErrorMessage(err)}`,
         });
       }
-      resetForm();
-      setAddSourceModalOpen(false);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setSubmitting(null);
+    } else {
+      pushToast({
+        tone: 'success',
+        title: '已保存新资料',
+        description: relPath,
+      });
     }
+
+    resetForm();
+    setAddSourceModalOpen(false);
+    setSubmitting(null);
   };
 
   return (

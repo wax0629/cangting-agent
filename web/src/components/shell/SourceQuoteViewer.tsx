@@ -11,6 +11,7 @@ export interface SourceQuoteViewerProps {
   sourcePath: string;
   quote?: string;
   refreshVersion?: number;
+  scrollTrigger?: number;
   className?: string;
 }
 
@@ -23,24 +24,34 @@ export function SourceQuoteViewer({
   sourcePath,
   quote,
   refreshVersion = 0,
+  scrollTrigger = 0,
   className,
 }: SourceQuoteViewerProps) {
   const [content, setContent] = React.useState<string>('');
   const [loading, setLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string | null>(null);
   const markRef = React.useRef<HTMLElement | null>(null);
+  const loadedKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    const docKey = `${projectId}::${sourcePath}`;
+    const isTargetChange = loadedKeyRef.current !== docKey;
+
+    // Only show loading spinner on target change; silent refreshes update content in place without losing scroll.
+    if (isTargetChange) {
+      setLoading(true);
+      setError(null);
+    }
 
     void apiClient
       .getProjectDoc(projectId, sourcePath, { signal: controller.signal })
       .then((res) => {
         if (!active) return;
+        loadedKeyRef.current = docKey;
         setContent(res.content);
+        setError(null);
         setLoading(false);
       })
       .catch((err) => {
@@ -69,7 +80,7 @@ export function SourceQuoteViewer({
     if (!loading && matched && markRef.current) {
       markRef.current.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     }
-  }, [loading, matched, quote, sourcePath]);
+  }, [loading, matched, quote, sourcePath, scrollTrigger]);
 
   if (loading) {
     return (

@@ -6,6 +6,7 @@ import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 /**
  * Right-column AI Copilot slot.
  * M5-3 replaces/expands this module exclusively inside `web/src/copilot/**`.
+ * Shell integration test contract: keep `data-testid="copilot-stream-draft"` on live streaming assistant draft containers.
  */
 export function CopilotPanel() {
   const {

@@ -51,7 +51,8 @@ function getPeekHeader(target: SidePeekTarget): {
  * Underlying main canvas width never shrinks, and Column 3 (`RightCopilot`) is never covered.
  */
 export function SidePeekDrawer() {
-  const { sidePeek, closeSidePeek, selectedProjectId, refreshVersion } = useWorkbench();
+  const { sidePeek, sidePeekSeq, closeSidePeek, selectedProjectId, refreshVersion } =
+    useWorkbench();
 
   React.useEffect(() => {
     if (!sidePeek) return;
@@ -117,6 +118,7 @@ export function SidePeekDrawer() {
             sourcePath={sidePeek.sourcePath}
             quote={sidePeek.quote}
             refreshVersion={refreshVersion}
+            scrollTrigger={sidePeekSeq}
           />
         )}
 

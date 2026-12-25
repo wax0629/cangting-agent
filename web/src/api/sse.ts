@@ -179,13 +179,21 @@ export function appendStream(draft: StreamDraft, stream: StreamEvent): StreamDra
   switch (type) {
     case 'text_delta':
     case 'thinking_delta': {
+      if (!delta && !thought_signature) {
+        break;
+      }
       const kind = type === 'text_delta' ? 'text' : 'thinking';
       if (
         last?.type === kind &&
         !last.signature &&
-        last.thought_signature === thought_signature
+        (last.thought_signature === thought_signature ||
+          (!last.thought_signature && delta !== ''))
       ) {
-        content[content.length - 1] = { ...last, text: (last.text ?? '') + delta };
+        content[content.length - 1] = {
+          ...last,
+          text: (last.text ?? '') + delta,
+          thought_signature: thought_signature ?? last.thought_signature,
+        };
       } else {
         content.push({ type: kind, text: delta, thought_signature });
       }
@@ -259,9 +267,9 @@ export function appendStream(draft: StreamDraft, stream: StreamEvent): StreamDra
   return next;
 }
 
-/** Reports whether an `action.updated` event represents a completed mutating write tool. */
+/** Reports whether an `action.updated` event represents a succeeded mutating write tool. */
 export function isCompletedWriteAction(data: ActionEventData): boolean {
-  return data.side_effect && data.state === 'ACCEPTED';
+  return data.side_effect && data.state === 'ACCEPTED' && !data.error_message;
 }
 
 export type SseConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed';
@@ -344,7 +352,7 @@ export function createEventStream(options: EventStreamOptions): EventStreamHandl
     es.onopen = () => {
       if (disposed || source !== es) return;
       retryDelay = initialRetryMs;
-      const shouldNotifyReconnect = hadOpenOnce && disconnectedSinceOpen;
+      const shouldNotifyReconnect = disconnectedSinceOpen;
       hadOpenOnce = true;
       disconnectedSinceOpen = false;
       onStatusChange?.('open');
