@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"unicode"
 	"unicode/utf8"
 
@@ -117,6 +118,217 @@ func TestEnsureInitializedAndReset(t *testing.T) {
 	})
 }
 
+func TestFailureRecoveryAndAtomicPublish(t *testing.T) {
+	t.Run("project creation failure leaves manual unpublished and retry succeeds", func(t *testing.T) {
+		dataDir := t.TempDir()
+		srcFS := fstest.MapFS{
+			"company/product-manual.md": {Data: []byte("# 产品手册\n")},
+			"projects/CT-TEST/AGENT.md": {Data: []byte("# 盘面\n")},
+		}
+
+		blocker := filepath.Join(dataDir, "projects", "CT-TEST")
+		if err := os.MkdirAll(filepath.Dir(blocker), 0o750); err != nil {
+			t.Fatalf("mkdir projects: %v", err)
+		}
+		if err := os.WriteFile(blocker, []byte("blocking-file"), 0o644); err != nil {
+			t.Fatalf("write blocker: %v", err)
+		}
+
+		initialized, err := ensureInitializedFromFS(dataDir, srcFS)
+		if err == nil {
+			t.Fatal("expected initialization to fail when project directory is blocked by a file")
+		}
+		if initialized {
+			t.Fatal("failed initialization must report initialized=false")
+		}
+
+		manualPath := filepath.Join(dataDir, "company", "product-manual.md")
+		if _, err := os.Stat(manualPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("product-manual.md must not be published when project materialization fails, err=%v", err)
+		}
+
+		if err := os.Remove(blocker); err != nil {
+			t.Fatalf("remove blocker: %v", err)
+		}
+
+		initialized, err = ensureInitializedFromFS(dataDir, srcFS)
+		if err != nil {
+			t.Fatalf("retry ensureInitializedFromFS failed: %v", err)
+		}
+		if !initialized {
+			t.Fatal("retry after partial failure should report initialized=true")
+		}
+
+		gotAgent, err := os.ReadFile(filepath.Join(dataDir, "projects", "CT-TEST", "AGENT.md"))
+		if err != nil {
+			t.Fatalf("read recovered AGENT.md: %v", err)
+		}
+		if string(gotAgent) != "# 盘面\n" {
+			t.Fatalf("unexpected AGENT.md content: %q", string(gotAgent))
+		}
+		gotManual, err := os.ReadFile(manualPath)
+		if err != nil {
+			t.Fatalf("read recovered product-manual.md: %v", err)
+		}
+		if string(gotManual) != "# 产品手册\n" {
+			t.Fatalf("unexpected product-manual.md content: %q", string(gotManual))
+		}
+	})
+
+	t.Run("manual write failure leaves no partial marker or temp files and retry succeeds", func(t *testing.T) {
+		dataDir := t.TempDir()
+		companyDir := filepath.Join(dataDir, "company")
+		if err := os.MkdirAll(companyDir, 0o750); err != nil {
+			t.Fatalf("mkdir company: %v", err)
+		}
+		if err := os.Chmod(companyDir, 0o550); err != nil {
+			t.Fatalf("chmod company read-only: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(companyDir, 0o750)
+		})
+
+		initialized, err := EnsureInitialized(dataDir)
+		if err == nil {
+			t.Fatal("expected EnsureInitialized to fail when company/ is read-only")
+		}
+		if initialized {
+			t.Fatal("failed EnsureInitialized must report initialized=false")
+		}
+
+		entries, err := os.ReadDir(companyDir)
+		if err != nil {
+			t.Fatalf("read company dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected no partial manual or temp files in company/, got %d entries", len(entries))
+		}
+
+		if err := os.Chmod(companyDir, 0o750); err != nil {
+			t.Fatalf("restore company permissions: %v", err)
+		}
+
+		initialized, err = EnsureInitialized(dataDir)
+		if err != nil {
+			t.Fatalf("retry EnsureInitialized failed: %v", err)
+		}
+		if !initialized {
+			t.Fatal("retry EnsureInitialized should report initialized=true")
+		}
+
+		wantManual, err := fs.ReadFile(assetsFS, "assets/company/product-manual.md")
+		if err != nil {
+			t.Fatalf("read embedded manual: %v", err)
+		}
+		gotManual, err := os.ReadFile(filepath.Join(companyDir, "product-manual.md"))
+		if err != nil {
+			t.Fatalf("read materialized manual: %v", err)
+		}
+		if !bytes.Equal(gotManual, wantManual) {
+			t.Fatal("recovered product-manual.md does not match embedded asset")
+		}
+	})
+}
+
+func TestSymlinkIsolation(t *testing.T) {
+	t.Run("company symlink escaping workspace blocks EnsureInitialized without touching outside", func(t *testing.T) {
+		dataDir := t.TempDir()
+		outsideDir := t.TempDir()
+
+		if err := os.Symlink(outsideDir, filepath.Join(dataDir, "company")); err != nil {
+			t.Fatalf("create company symlink: %v", err)
+		}
+
+		initialized, err := EnsureInitialized(dataDir)
+		if err == nil {
+			t.Fatal("EnsureInitialized should reject company symlink")
+		}
+		if initialized {
+			t.Fatal("rejected EnsureInitialized must report initialized=false")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "product-manual.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("EnsureInitialized must not write outside workspace, err=%v", err)
+		}
+	})
+
+	t.Run("marker file symlink to outside file is rejected instead of treated as initialized", func(t *testing.T) {
+		dataDir := t.TempDir()
+		outsideDir := t.TempDir()
+		outsideManual := filepath.Join(outsideDir, "outside.md")
+		if err := os.WriteFile(outsideManual, []byte("# outside\n"), 0o644); err != nil {
+			t.Fatalf("write outside file: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(dataDir, "company"), 0o750); err != nil {
+			t.Fatalf("mkdir company: %v", err)
+		}
+		if err := os.Symlink(outsideManual, filepath.Join(dataDir, "company", "product-manual.md")); err != nil {
+			t.Fatalf("create manual symlink: %v", err)
+		}
+
+		if _, err := EnsureInitialized(dataDir); err == nil {
+			t.Fatal("EnsureInitialized should reject symlinked seed marker")
+		}
+	})
+
+	t.Run("projects symlink escaping workspace blocks EnsureInitialized and Reset", func(t *testing.T) {
+		dataDir := t.TempDir()
+		outsideDir := t.TempDir()
+		sentinel := filepath.Join(outsideDir, "keep.txt")
+		if err := os.WriteFile(sentinel, []byte("outside-data"), 0o644); err != nil {
+			t.Fatalf("write outside sentinel: %v", err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(dataDir, "projects")); err != nil {
+			t.Fatalf("create projects symlink: %v", err)
+		}
+
+		srcFS := fstest.MapFS{
+			"company/product-manual.md": {Data: []byte("# 手册\n")},
+			"projects/CT-TEST/AGENT.md": {Data: []byte("# 盘面\n")},
+		}
+
+		if _, err := ensureInitializedFromFS(dataDir, srcFS); err == nil {
+			t.Fatal("ensureInitializedFromFS should reject projects symlink")
+		}
+		if err := resetFromFS(dataDir, srcFS); err == nil {
+			t.Fatal("resetFromFS should reject projects symlink")
+		}
+
+		got, err := os.ReadFile(sentinel)
+		if err != nil || string(got) != "outside-data" {
+			t.Fatalf("outside directory must remain intact, got=%q err=%v", string(got), err)
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "CT-TEST")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("seed files must not be created inside outside symlink target, err=%v", err)
+		}
+	})
+
+	t.Run("nested project symlink escaping workspace blocks materialization", func(t *testing.T) {
+		dataDir := t.TempDir()
+		outsideDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dataDir, "projects"), 0o750); err != nil {
+			t.Fatalf("mkdir projects: %v", err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(dataDir, "projects", "CT-TEST")); err != nil {
+			t.Fatalf("create nested project symlink: %v", err)
+		}
+
+		srcFS := fstest.MapFS{
+			"company/product-manual.md": {Data: []byte("# 手册\n")},
+			"projects/CT-TEST/AGENT.md": {Data: []byte("# 盘面\n")},
+		}
+
+		if _, err := ensureInitializedFromFS(dataDir, srcFS); err == nil {
+			t.Fatal("ensureInitializedFromFS should reject nested project symlink")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "AGENT.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("seed file must not be written through nested symlink, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, "company", "product-manual.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("product-manual.md must not be published after symlink rejection, err=%v", err)
+		}
+	})
+}
+
 func TestEmbeddedSeedAssets(t *testing.T) {
 	dataDir := t.TempDir()
 	if _, err := EnsureInitialized(dataDir); err != nil {
@@ -165,6 +377,16 @@ func TestValidateSeedRootSyntheticFixtures(t *testing.T) {
 		}
 	})
 
+	t.Run("valid synthetic project with empty arrays and empty audit records", func(t *testing.T) {
+		root := writeValidSyntheticSeed(t)
+		projRoot := filepath.Join(root, "projects", "CT-99999")
+		writeTestFile(t, filepath.Join(projRoot, "board.json"), `{"items":[]}`+"\n")
+		writeTestFile(t, filepath.Join(projRoot, ".audits.json"), `{"records":{}}`+"\n")
+		if err := validateSeedRoot(root); err != nil {
+			t.Fatalf("expected empty [] and {} collections to pass, got:\n%v", err)
+		}
+	})
+
 	cases := []struct {
 		name      string
 		mutate    func(t *testing.T, root string)
@@ -206,6 +428,48 @@ func TestValidateSeedRootSyntheticFixtures(t *testing.T) {
 			wantError: "unknown field",
 		},
 		{
+			name: "board.json null root",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), "null\n")
+			},
+			wantError: "JSON root must be an object",
+		},
+		{
+			name: "board.json null items",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), `{"items":null}`+"\n")
+			},
+			wantError: "must not be null",
+		},
+		{
+			name: "board.json missing items key",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), "{}\n")
+			},
+			wantError: "items must be a JSON array",
+		},
+		{
+			name: ".audits.json null root",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", ".audits.json"), "null\n")
+			},
+			wantError: "JSON root must be an object",
+		},
+		{
+			name: ".audits.json null records",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", ".audits.json"), `{"records":null}`+"\n")
+			},
+			wantError: "must not be null",
+		},
+		{
+			name: ".audits.json missing records key",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", ".audits.json"), "{}\n")
+			},
+			wantError: "records must be a JSON object",
+		},
+		{
 			name: "AGENT.md with YAML frontmatter",
 			mutate: func(t *testing.T, root string) {
 				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "AGENT.md"), "---\nproject: CT-99999\n---\n# 盘面\n")
@@ -239,7 +503,14 @@ func TestValidateSeedRootSyntheticFixtures(t *testing.T) {
 			mutate: func(t *testing.T, root string) {
 				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", "project.json"), "sources/2026-12-22_现场录音.md", "../AGENT.md")
 			},
-			wantError: "must stay under sources/",
+			wantError: "canonical",
+		},
+		{
+			name: "evidence source nested dotdot segment rejected",
+			mutate: func(t *testing.T, root string) {
+				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", "project.json"), "sources/2026-12-22_现场录音.md", "sources/临时/../2026-12-22_现场录音.md")
+			},
+			wantError: "canonical",
 		},
 		{
 			name: "evidence quote shorter than 4 non-space runes",
@@ -263,11 +534,41 @@ func TestValidateSeedRootSyntheticFixtures(t *testing.T) {
 			wantError: "missing deliverable",
 		},
 		{
+			name: "board deliverable_path trailing space rejected",
+			mutate: func(t *testing.T, root string) {
+				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), `"deliverables/person-li/配合清单.md"`, `"deliverables/person-li/配合清单.md "`)
+			},
+			wantError: "whitespace",
+		},
+		{
+			name: "board deliverable_path non-markdown suffix rejected",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "deliverables", "person-li", "草稿.txt"), "text\n")
+				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), "deliverables/person-li/配合清单.md", "deliverables/person-li/草稿.txt")
+			},
+			wantError: ".md",
+		},
+		{
+			name: "board deliverable_path missing recipient directory rejected",
+			mutate: func(t *testing.T, root string) {
+				writeTestFile(t, filepath.Join(root, "projects", "CT-99999", "deliverables", "配合清单.md"), "# 配合清单\n")
+				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", "board.json"), "deliverables/person-li/配合清单.md", "deliverables/配合清单.md")
+			},
+			wantError: "deliverables/<person_id|_shared>/<filename>.md",
+		},
+		{
 			name: "audit record key missing deliverable",
 			mutate: func(t *testing.T, root string) {
 				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", ".audits.json"), "deliverables/person-li/配合清单.md", "deliverables/person-li/幽灵草稿.md")
 			},
 			wantError: "missing deliverable",
+		},
+		{
+			name: "audit record key leading space rejected",
+			mutate: func(t *testing.T, root string) {
+				mustReplaceInFile(t, filepath.Join(root, "projects", "CT-99999", ".audits.json"), `"deliverables/person-li/配合清单.md"`, `" deliverables/person-li/配合清单.md"`)
+			},
+			wantError: "whitespace",
 		},
 		{
 			name: "board target_person_id unknown",
@@ -364,6 +665,8 @@ func validateProjectDir(projectDir, dirName string) []string {
 		var diff workspace.ProjectDiff
 		if err := decodeStrictJSON(filepath.Join(projectDir, ".last_diff.json"), &diff); err != nil {
 			errs = append(errs, fmt.Sprintf("%s/.last_diff.json: %v", prefix, err))
+		} else if diff.SourcesChanged == nil || diff.CardUpdatesAdded == nil || diff.PeopleChanged == nil || diff.BoardTransitions == nil || diff.DeliverablesUpdated == nil {
+			errs = append(errs, fmt.Sprintf("%s/.last_diff.json: required slice fields must be JSON arrays", prefix))
 		}
 	}
 
@@ -371,6 +674,9 @@ func validateProjectDir(projectDir, dirName string) []string {
 		return errs
 	}
 
+	if people.People == nil {
+		errs = append(errs, fmt.Sprintf("%s/people.json: people must be a JSON array", prefix))
+	}
 	personIDs := make(map[string]bool, len(people.People))
 	for i, p := range people.People {
 		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.Org) == "" {
@@ -382,6 +688,12 @@ func validateProjectDir(projectDir, dirName string) []string {
 		personIDs[p.ID] = true
 		if !p.Role.IsValid() {
 			errs = append(errs, fmt.Sprintf("%s/people.json[%s]: invalid role %q", prefix, p.ID, p.Role))
+		}
+		if p.Concerns == nil {
+			errs = append(errs, fmt.Sprintf("%s/people.json[%s]: concerns must be a JSON array", prefix, p.ID))
+		}
+		if p.Boundaries == nil {
+			errs = append(errs, fmt.Sprintf("%s/people.json[%s]: boundaries must be a JSON array", prefix, p.ID))
 		}
 		for _, rule := range p.Boundaries {
 			errs = append(errs, validateRuleItem(projectDir, fmt.Sprintf("%s/people.json[%s].boundaries[%s]", prefix, p.ID, rule.ID), rule)...)
@@ -402,6 +714,18 @@ func validateProjectDir(projectDir, dirName string) []string {
 	}
 	if n := utf8.RuneCountInString(strings.TrimSpace(proj.Summary)); n < 1 || n > 160 {
 		errs = append(errs, fmt.Sprintf("%s/project.json: summary length %d out of 1..160", prefix, n))
+	}
+	if proj.Workstreams == nil {
+		errs = append(errs, fmt.Sprintf("%s/project.json: workstreams must be a JSON array", prefix))
+	}
+	if proj.CardUpdates == nil {
+		errs = append(errs, fmt.Sprintf("%s/project.json: card_updates must be a JSON array", prefix))
+	}
+	if proj.Conflicts == nil {
+		errs = append(errs, fmt.Sprintf("%s/project.json: conflicts must be a JSON array", prefix))
+	}
+	if proj.Guardrails == nil {
+		errs = append(errs, fmt.Sprintf("%s/project.json: guardrails must be a JSON array", prefix))
 	}
 	for _, ws := range proj.Workstreams {
 		if strings.TrimSpace(ws.ID) == "" || strings.TrimSpace(ws.Title) == "" || !ws.Status.IsValid() {
@@ -428,6 +752,9 @@ func validateProjectDir(projectDir, dirName string) []string {
 		if strings.TrimSpace(cf.ID) == "" || strings.TrimSpace(cf.Topic) == "" {
 			errs = append(errs, fmt.Sprintf("%s: id and topic are required", loc))
 		}
+		if cf.Sides == nil {
+			errs = append(errs, fmt.Sprintf("%s: sides must be a JSON array", loc))
+		}
 		for i, side := range cf.Sides {
 			sideLoc := fmt.Sprintf("%s.sides[%d]", loc, i)
 			if !personIDs[side.PersonID] {
@@ -448,6 +775,9 @@ func validateProjectDir(projectDir, dirName string) []string {
 		errs = append(errs, validateRuleItem(projectDir, fmt.Sprintf("%s/project.json.guardrails[%s]", prefix, rule.ID), rule)...)
 	}
 
+	if board.Items == nil {
+		errs = append(errs, fmt.Sprintf("%s/board.json: items must be a JSON array", prefix))
+	}
 	boardIDs := make(map[string]bool, len(board.Items))
 	for _, item := range board.Items {
 		loc := fmt.Sprintf("%s/board.json[%s]", prefix, item.ID)
@@ -465,7 +795,7 @@ func validateProjectDir(projectDir, dirName string) []string {
 			errs = append(errs, fmt.Sprintf("%s: unknown target_person_id %q", loc, item.TargetPersonID))
 		}
 		if item.DeliverablePath != "" {
-			if err := checkProjectRelFile(projectDir, "deliverables", item.DeliverablePath); err != nil {
+			if err := checkDeliverableRelFile(projectDir, personIDs, item.DeliverablePath); err != nil {
 				errs = append(errs, fmt.Sprintf("%s.deliverable_path: %v", loc, err))
 			}
 		}
@@ -482,21 +812,53 @@ func validateProjectDir(projectDir, dirName string) []string {
 		}
 	}
 
+	if audits.Records == nil {
+		errs = append(errs, fmt.Sprintf("%s/.audits.json: records must be a JSON object", prefix))
+	}
 	for relPath, rec := range audits.Records {
 		loc := fmt.Sprintf("%s/.audits.json[%s]", prefix, relPath)
-		if err := checkProjectRelFile(projectDir, "deliverables", relPath); err != nil {
+		if err := checkDeliverableRelFile(projectDir, personIDs, relPath); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", loc, err))
 		}
 		if rec.RecipientID != "" && rec.RecipientID != "_shared" && !personIDs[rec.RecipientID] {
 			errs = append(errs, fmt.Sprintf("%s: unknown recipient_id %q", loc, rec.RecipientID))
 		}
+		if rec.Checks == nil {
+			errs = append(errs, fmt.Sprintf("%s: checks must be a JSON array", loc))
+		}
+	}
+
+	sourcesRoot := filepath.Join(projectDir, "sources")
+	if entries, err := os.ReadDir(sourcesRoot); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+				errs = append(errs, fmt.Sprintf("%s/sources/%s: sources/ may only contain .md files", prefix, entry.Name()))
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Sprintf("%s/sources: %v", prefix, err))
 	}
 
 	deliverablesRoot := filepath.Join(projectDir, "deliverables")
 	if entries, err := os.ReadDir(deliverablesRoot); err == nil {
 		for _, entry := range entries {
-			if entry.IsDir() && entry.Name() != "_shared" && !personIDs[entry.Name()] {
+			if !entry.IsDir() {
+				errs = append(errs, fmt.Sprintf("%s/deliverables/%s: deliverable files must live under <person_id>/ or _shared/", prefix, entry.Name()))
+				continue
+			}
+			if entry.Name() != "_shared" && !personIDs[entry.Name()] {
 				errs = append(errs, fmt.Sprintf("%s/deliverables/%s: unknown person dir", prefix, entry.Name()))
+				continue
+			}
+			subEntries, subErr := os.ReadDir(filepath.Join(deliverablesRoot, entry.Name()))
+			if subErr != nil {
+				errs = append(errs, fmt.Sprintf("%s/deliverables/%s: %v", prefix, entry.Name(), subErr))
+				continue
+			}
+			for _, subEntry := range subEntries {
+				if subEntry.IsDir() || !strings.HasSuffix(subEntry.Name(), ".md") {
+					errs = append(errs, fmt.Sprintf("%s/deliverables/%s/%s: deliverable entries must be .md files", prefix, entry.Name(), subEntry.Name()))
+				}
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -538,7 +900,7 @@ func validateRuleItem(projectDir, loc string, rule workspace.RuleItem) []string 
 }
 
 func validateEvidenceRef(projectDir, loc string, ev workspace.EvidenceRef) []string {
-	if err := checkProjectRelFile(projectDir, "sources", ev.SourcePath); err != nil {
+	if err := checkSourceRelFile(projectDir, ev.SourcePath); err != nil {
 		return []string{fmt.Sprintf("%s: %v", loc, err)}
 	}
 
@@ -558,27 +920,66 @@ func validateEvidenceRef(projectDir, loc string, ev workspace.EvidenceRef) []str
 	return nil
 }
 
-func checkProjectRelFile(projectDir, requiredSubdir, relPath string) error {
-	trimmed := strings.TrimSpace(relPath)
-	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "\\") {
-		return fmt.Errorf("path %q must stay under %s/", relPath, requiredSubdir)
+func checkCanonicalProjectRelPath(relPath string) error {
+	if relPath == "" {
+		return errors.New("path must not be empty")
 	}
-	cleaned := path.Clean(trimmed)
-	prefix := requiredSubdir + "/"
-	if !strings.HasPrefix(cleaned, prefix) || cleaned == requiredSubdir {
-		return fmt.Errorf("path %q must stay under %s/", relPath, requiredSubdir)
+	if strings.TrimSpace(relPath) != relPath {
+		return fmt.Errorf("path %q must not have leading or trailing whitespace", relPath)
 	}
-
-	fullPath := filepath.Join(projectDir, filepath.FromSlash(cleaned))
-	info, err := os.Stat(fullPath)
-	if err != nil {
-		kind := "file"
-		switch requiredSubdir {
-		case "sources":
-			kind = "source"
-		case "deliverables":
-			kind = "deliverable"
+	if strings.HasPrefix(relPath, "/") || strings.Contains(relPath, "\\") || path.Clean(relPath) != relPath {
+		return fmt.Errorf("path %q must be a canonical relative slash path", relPath)
+	}
+	for _, seg := range strings.Split(relPath, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("path %q must be a canonical relative slash path", relPath)
 		}
+	}
+	return nil
+}
+
+func checkSourceRelFile(projectDir, relPath string) error {
+	if err := checkCanonicalProjectRelPath(relPath); err != nil {
+		return err
+	}
+	parts := strings.Split(relPath, "/")
+	if len(parts) != 2 || parts[0] != "sources" {
+		return fmt.Errorf("source path %q must match sources/<filename>.md", relPath)
+	}
+	if !strings.HasSuffix(parts[1], ".md") || len(parts[1]) <= len(".md") {
+		return fmt.Errorf("source path %q must end with .md", relPath)
+	}
+	return checkExactRegularFile(projectDir, relPath, "source")
+}
+
+func checkDeliverableRelFile(projectDir string, personIDs map[string]bool, relPath string) error {
+	if err := checkCanonicalProjectRelPath(relPath); err != nil {
+		return err
+	}
+	parts := strings.Split(relPath, "/")
+	if len(parts) != 3 || parts[0] != "deliverables" {
+		return fmt.Errorf("deliverable path %q must match deliverables/<person_id|_shared>/<filename>.md", relPath)
+	}
+	if parts[1] != "_shared" && !personIDs[parts[1]] {
+		return fmt.Errorf("deliverable path %q references unknown recipient dir %q", relPath, parts[1])
+	}
+	if !strings.HasSuffix(parts[2], ".md") || len(parts[2]) <= len(".md") {
+		return fmt.Errorf("deliverable path %q must end with .md", relPath)
+	}
+	return checkExactRegularFile(projectDir, relPath, "deliverable")
+}
+
+func checkExactRegularFile(projectDir, relPath, kind string) error {
+	realProj, err := filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return err
+	}
+	fullPath, err := verifySafeRelPath(realProj, relPath)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(fullPath)
+	if err != nil {
 		return fmt.Errorf("missing %s %q: %w", kind, relPath, err)
 	}
 	if info.IsDir() {
@@ -607,6 +1008,22 @@ func decodeStrictJSON(fullPath string, dst any) error {
 	if err != nil {
 		return err
 	}
+
+	var generic any
+	genericDec := json.NewDecoder(bytes.NewReader(raw))
+	if err := genericDec.Decode(&generic); err != nil {
+		return err
+	}
+	if err := genericDec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON content")
+	}
+	if _, ok := generic.(map[string]any); !ok {
+		return errors.New("JSON root must be an object")
+	}
+	if err := rejectNullValues("$", generic); err != nil {
+		return err
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -614,6 +1031,27 @@ func decodeStrictJSON(fullPath string, dst any) error {
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return errors.New("unexpected trailing JSON content")
+	}
+	return nil
+}
+
+func rejectNullValues(loc string, v any) error {
+	if v == nil {
+		return fmt.Errorf("%s must not be null", loc)
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if err := rejectNullValues(loc+"."+k, val); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, val := range x {
+			if err := rejectNullValues(fmt.Sprintf("%s[%d]", loc, i), val); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -798,39 +1236,39 @@ func writeValidSyntheticSeed(t *testing.T) string {
 	return root
 }
 
-func writeTestFile(t *testing.T, path, content string) {
+func writeTestFile(t *testing.T, targetPath, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", path, err)
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o750); err != nil {
+		t.Fatalf("mkdir %s: %v", targetPath, err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
+	if err := os.WriteFile(targetPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", targetPath, err)
 	}
 }
 
-func writeTestJSON(t *testing.T, path string, v any) {
+func writeTestJSON(t *testing.T, targetPath string, v any) {
 	t.Helper()
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		t.Fatalf("marshal %s: %v", path, err)
+		t.Fatalf("marshal %s: %v", targetPath, err)
 	}
-	writeTestFile(t, path, string(data)+"\n")
+	writeTestFile(t, targetPath, string(data)+"\n")
 }
 
-func mustReadString(t *testing.T, path string) string {
+func mustReadString(t *testing.T, targetPath string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(targetPath)
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read %s: %v", targetPath, err)
 	}
 	return string(data)
 }
 
-func mustReplaceInFile(t *testing.T, path, oldText, newText string) {
+func mustReplaceInFile(t *testing.T, targetPath, oldText, newText string) {
 	t.Helper()
-	raw := mustReadString(t, path)
+	raw := mustReadString(t, targetPath)
 	if !strings.Contains(raw, oldText) {
-		t.Fatalf("file %s does not contain %q", path, oldText)
+		t.Fatalf("file %s does not contain %q", targetPath, oldText)
 	}
-	writeTestFile(t, path, strings.Replace(raw, oldText, newText, 1))
+	writeTestFile(t, targetPath, strings.Replace(raw, oldText, newText, 1))
 }
