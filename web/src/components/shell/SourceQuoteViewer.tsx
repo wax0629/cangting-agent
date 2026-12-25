@@ -1,0 +1,143 @@
+import * as React from 'react';
+import { AlertCircle, CheckCircle2, FileText, Loader2, Quote } from 'lucide-react';
+import { apiClient } from '../../api/client';
+import { splitHighlightedSegments } from '../../lib/quoteMatch';
+import { formatErrorMessage } from '../../store/WorkbenchContext';
+import { Badge } from '../ui/badge';
+import { Banner } from '../ui/toast';
+
+export interface SourceQuoteViewerProps {
+  projectId: string;
+  sourcePath: string;
+  quote?: string;
+  refreshVersion?: number;
+  className?: string;
+}
+
+/**
+ * Fetches a project source Markdown file and highlights an exact verbatim quote
+ * across line breaks and Unicode whitespace, auto-scrolling to the highlighted mark.
+ */
+export function SourceQuoteViewer({
+  projectId,
+  sourcePath,
+  quote,
+  refreshVersion = 0,
+  className,
+}: SourceQuoteViewerProps) {
+  const [content, setContent] = React.useState<string>('');
+  const [loading, setLoading] = React.useState<boolean>(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const markRef = React.useRef<HTMLElement | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+
+    void apiClient
+      .getProjectDoc(projectId, sourcePath, { signal: controller.signal })
+      .then((res) => {
+        if (!active) return;
+        setContent(res.content);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active || controller.signal.aborted) return;
+        setError(formatErrorMessage(err));
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [projectId, sourcePath, refreshVersion]);
+
+  const segments = React.useMemo(
+    () => splitHighlightedSegments(content, quote),
+    [content, quote]
+  );
+
+  const matched = React.useMemo(
+    () => segments.some((seg) => seg.highlighted),
+    [segments]
+  );
+
+  React.useEffect(() => {
+    if (!loading && matched && markRef.current) {
+      markRef.current.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    }
+  }, [loading, matched, quote, sourcePath]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" />
+        <span>正在加载资料原文…</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="p-4">
+        <Banner tone="error" title="无法读取原始资料" description={error} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={className} data-testid="source-quote-viewer">
+      {quote && (
+        <div className="border-b border-border bg-amber-50/60 px-4 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900">
+              <Quote className="size-3.5 text-amber-600" />
+              原文证据核对
+            </span>
+            {matched ? (
+              <Badge variant="success">
+                <CheckCircle2 className="size-3" />
+                已定位原话
+              </Badge>
+            ) : (
+              <Badge variant="warning">
+                <AlertCircle className="size-3" />
+                未在当前原文匹配
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs text-amber-950/90 leading-relaxed line-clamp-3">
+            “{quote}”
+          </p>
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-4 py-1.5 text-[11px] text-muted-foreground">
+        <FileText className="size-3.5 shrink-0" />
+        <span className="truncate font-mono">{sourcePath}</span>
+      </div>
+
+      <div className="p-4">
+        <div className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-foreground">
+          {segments.map((seg, idx) =>
+            seg.highlighted ? (
+              <mark
+                key={idx}
+                ref={markRef}
+                data-testid="quote-highlight-mark"
+                className="quote-mark"
+              >
+                {seg.text}
+              </mark>
+            ) : (
+              <React.Fragment key={idx}>{seg.text}</React.Fragment>
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
