@@ -2,10 +2,13 @@ package workspace
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func setupTransferWorkspace(t *testing.T) *Manager {
@@ -89,7 +92,7 @@ func setupTransferWorkspace(t *testing.T) *Manager {
 				ID:             "item-bridge-1",
 				Title:          "对齐桥梁白牌报告模板",
 				Description:    "交付前需隐藏我方公司抬头",
-				Column:         BoardColumnTodo,
+				Column:         BoardColumnBlocked,
 				TargetPersonID: "person-lin",
 				RaisedEvidence: []EvidenceRef{
 					{SourcePath: "sources/2026-12-20_纪要.md", Quote: "望桐7号墩检测任务"},
@@ -101,6 +104,31 @@ func setupTransferWorkspace(t *testing.T) *Manager {
 	}
 
 	return mgr
+}
+
+func copyDirTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o750)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("copyDirTree %s -> %s: %v", src, dst, err)
+	}
 }
 
 func TestTransferBoardItemSuccessAndIdempotency(t *testing.T) {
@@ -142,6 +170,11 @@ func TestTransferBoardItemSuccessAndIdempotency(t *testing.T) {
 		t.Fatalf("expected source-project evidence to be cleared on clone, got raised=%v resolved=%v", cloned.RaisedEvidence, cloned.ResolvedEvidence)
 	}
 
+	journalPath := filepath.Join(mgr.DataDir(), "projects", "CT-26114", transferJournalFile)
+	if _, err := os.Stat(journalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected transfer journal to be cleaned up after commit, stat err = %v", err)
+	}
+
 	toBoard, err := mgr.ReadBoard("CT-26110")
 	if err != nil {
 		t.Fatalf("ReadBoard CT-26110 failed: %v", err)
@@ -157,9 +190,9 @@ func TestTransferBoardItemSuccessAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPeople CT-26110 failed: %v", err)
 	}
-	toSources, err := mgr.readProjectSources("CT-26110")
+	toSources, err := mgr.readProjectSourcesLocked("CT-26110")
 	if err != nil {
-		t.Fatalf("readProjectSources CT-26110 failed: %v", err)
+		t.Fatalf("readProjectSourcesLocked CT-26110 failed: %v", err)
 	}
 	if err := ValidateBoardForProject("CT-26110", toBoard, toPeople, toSources); err != nil {
 		t.Fatalf("target board failed ValidateBoardForProject after transfer: %v", err)
@@ -224,6 +257,73 @@ func TestTransferBoardItemValidationAndEdgeCases(t *testing.T) {
 					t.Fatalf("TransferBoardItem(%q, %q, %q) err = %v, want %v", tc.from, tc.itemID, tc.to, err, tc.wantErr)
 				}
 			})
+		}
+	})
+
+	t.Run("requires valid project.json for both source and target", func(t *testing.T) {
+		t.Run("missing source project.json", func(t *testing.T) {
+			mgr := setupTransferWorkspace(t)
+			if err := os.Remove(filepath.Join(mgr.DataDir(), "projects", "CT-26114", projectJSONFile)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("expected ErrNotFound, got %v", err)
+			}
+			toBoard, err := mgr.ReadBoard("CT-26110")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(toBoard.Items) != 1 {
+				t.Fatalf("target board should remain untouched, got %d items", len(toBoard.Items))
+			}
+		})
+
+		t.Run("missing target project.json", func(t *testing.T) {
+			mgr := setupTransferWorkspace(t)
+			if err := os.Remove(filepath.Join(mgr.DataDir(), "projects", "CT-26110", projectJSONFile)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("expected ErrNotFound, got %v", err)
+			}
+			fromBoard, err := mgr.ReadBoard("CT-26114")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fromBoard.Items[0].CrossProject.Transferred {
+				t.Fatal("source item must not be marked transferred when target project.json is missing")
+			}
+		})
+
+		t.Run("mismatched target project.json id", func(t *testing.T) {
+			mgr := setupTransferWorkspace(t)
+			targetProjPath := filepath.Join(mgr.DataDir(), "projects", "CT-26110", projectJSONFile)
+			badJSON := `{"id":"CT-WRONG","name":"错配","client_org":"测试","status":"active","stage":"初洽","summary":"测试","workstreams":[],"card_updates":[],"conflicts":[],"guardrails":[]}`
+			if err := os.WriteFile(targetProjPath, []byte(badJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("expected ErrInvalidInput for mismatched project.json id, got %v", err)
+			}
+		})
+	})
+
+	t.Run("idempotency error is not masked by target sources read failure", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); err != nil {
+			t.Fatalf("first transfer failed: %v", err)
+		}
+
+		targetSourcesDir := filepath.Join(mgr.DataDir(), "projects", "CT-26110", sourcesDirName)
+		if err := os.Chmod(targetSourcesDir, 0o000); err != nil {
+			t.Fatalf("chmod target sources dir: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(targetSourcesDir, 0o750)
+		})
+
+		if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); !errors.Is(err, ErrAlreadyTransferred) {
+			t.Fatalf("expected ErrAlreadyTransferred even when target sources dir is unreadable, got %v", err)
 		}
 	})
 
@@ -318,6 +418,238 @@ func TestTransferBoardItemValidationAndEdgeCases(t *testing.T) {
 		}
 		if len(toBoard.Items) != 2 {
 			t.Fatalf("expected exactly 2 items after concurrent transfer, got %d", len(toBoard.Items))
+		}
+	})
+}
+
+func TestTransferBoardItemConcurrentSaveAndRollbackPreservesManualEdits(t *testing.T) {
+	t.Run("concurrent manual board update is never overwritten by transfer", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		otherMgr, err := New(mgr.DataDir())
+		if err != nil {
+			t.Fatalf("New otherMgr failed: %v", err)
+		}
+
+		hookEntered := make(chan struct{})
+		releaseHook := make(chan struct{})
+		origHook := transferAfterTargetWriteHook
+		t.Cleanup(func() { transferAfterTargetWriteHook = origHook })
+
+		transferAfterTargetWriteHook = func() {
+			close(hookEntered)
+			<-releaseHook
+		}
+
+		transferErrCh := make(chan error, 1)
+		go func() {
+			_, terr := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110")
+			transferErrCh <- terr
+		}()
+
+		<-hookEntered
+
+		editErrCh := make(chan error, 1)
+		go func() {
+			board, rerr := otherMgr.ReadBoard("CT-26110")
+			if rerr != nil {
+				editErrCh <- rerr
+				return
+			}
+			for i := range board.Items {
+				if board.Items[i].ID == "item-bridge-1" {
+					board.Items[i].Column = BoardColumnResolved
+					board.Items[i].ResolvedByUser = true
+				}
+			}
+			editErrCh <- otherMgr.SaveBoard("CT-26110", board)
+		}()
+
+		time.Sleep(25 * time.Millisecond)
+		close(releaseHook)
+
+		if err := <-transferErrCh; err != nil {
+			t.Fatalf("TransferBoardItem failed: %v", err)
+		}
+		if err := <-editErrCh; err != nil {
+			t.Fatalf("concurrent manual SaveBoard failed: %v", err)
+		}
+
+		finalBoard, err := mgr.ReadBoard("CT-26110")
+		if err != nil {
+			t.Fatalf("ReadBoard final failed: %v", err)
+		}
+		if len(finalBoard.Items) != 2 {
+			t.Fatalf("expected 2 items in final target board, got %d", len(finalBoard.Items))
+		}
+		if finalBoard.Items[0].Column != BoardColumnResolved || !finalBoard.Items[0].ResolvedByUser {
+			t.Fatalf("manual edit was lost: %#v", finalBoard.Items[0])
+		}
+	})
+
+	t.Run("rollback removes only the appended item without overwriting other edits", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		board, err := mgr.ReadBoard("CT-26110")
+		if err != nil {
+			t.Fatal(err)
+		}
+		board.Items[0].Column = BoardColumnResolved
+		board.Items[0].ResolvedByUser = true
+		board.Items = append(board.Items, BoardItem{
+			ID:          "transferred-CT-26114-item-cross-wt7",
+			Title:       "待回滚项",
+			Description: "临时追加",
+			Column:      BoardColumnTodo,
+		})
+		if err := mgr.SaveBoard("CT-26110", board); err != nil {
+			t.Fatal(err)
+		}
+
+		mgr.mu.Lock()
+		err = mgr.rollbackTargetItemLocked("CT-26110", "transferred-CT-26114-item-cross-wt7")
+		mgr.mu.Unlock()
+		if err != nil {
+			t.Fatalf("rollbackTargetItemLocked failed: %v", err)
+		}
+
+		after, err := mgr.ReadBoard("CT-26110")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Items) != 1 {
+			t.Fatalf("expected 1 item after targeted rollback, got %d", len(after.Items))
+		}
+		if after.Items[0].Column != BoardColumnResolved || !after.Items[0].ResolvedByUser {
+			t.Fatalf("targeted rollback overwrote manual edit: %#v", after.Items[0])
+		}
+	})
+}
+
+func TestTransferBoardItemRecoveryWithoutDuplicates(t *testing.T) {
+	t.Run("recovers cleanly when process crashes after target write and before source mark", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		crashDir := filepath.Join(t.TempDir(), "crashed-workspace")
+
+		origHook := transferAfterTargetWriteHook
+		t.Cleanup(func() { transferAfterTargetWriteHook = origHook })
+
+		transferAfterTargetWriteHook = func() {
+			copyDirTree(t, mgr.DataDir(), crashDir)
+		}
+
+		firstCloned, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110")
+		if err != nil {
+			t.Fatalf("initial transfer failed: %v", err)
+		}
+		transferAfterTargetWriteHook = nil
+
+		recoveredMgr, err := New(crashDir)
+		if err != nil {
+			t.Fatalf("New crashDir failed: %v", err)
+		}
+
+		preRetrySource, err := recoveredMgr.ReadBoard("CT-26114")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if preRetrySource.Items[0].CrossProject.Transferred {
+			t.Fatal("crashed snapshot should still show source item as not transferred")
+		}
+
+		retried, err := recoveredMgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110")
+		if err != nil {
+			t.Fatalf("retry transfer after crash failed: %v", err)
+		}
+		if retried.ID != firstCloned.ID {
+			t.Fatalf("retried ID = %q, want %q", retried.ID, firstCloned.ID)
+		}
+
+		toBoard, err := recoveredMgr.ReadBoard("CT-26110")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(toBoard.Items) != 2 {
+			t.Fatalf("expected 2 items after crash recovery (no duplicate), got %d: %#v", len(toBoard.Items), toBoard.Items)
+		}
+
+		fromBoard, err := recoveredMgr.ReadBoard("CT-26114")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fromBoard.Items[0].CrossProject.Transferred {
+			t.Fatal("expected source item to be marked transferred after recovery")
+		}
+
+		journalPath := filepath.Join(recoveredMgr.DataDir(), "projects", "CT-26114", transferJournalFile)
+		if _, err := os.Stat(journalPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected transfer journal to be cleaned up after recovery, stat err = %v", err)
+		}
+
+		if _, err := recoveredMgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); !errors.Is(err, ErrAlreadyTransferred) {
+			t.Fatalf("expected ErrAlreadyTransferred after recovery, got %v", err)
+		}
+	})
+
+	t.Run("recovers cleanly when both source write and target rollback fail", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		fromDir := filepath.Join(mgr.DataDir(), "projects", "CT-26114")
+		toDir := filepath.Join(mgr.DataDir(), "projects", "CT-26110")
+
+		origHook := transferAfterTargetWriteHook
+		t.Cleanup(func() {
+			transferAfterTargetWriteHook = origHook
+			_ = os.Chmod(fromDir, 0o750)
+			_ = os.Chmod(toDir, 0o750)
+		})
+
+		transferAfterTargetWriteHook = func() {
+			_ = os.Chmod(fromDir, 0o555)
+			_ = os.Chmod(toDir, 0o555)
+		}
+
+		if _, err := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110"); err == nil {
+			t.Fatal("expected error when both source write and target rollback fail")
+		}
+		transferAfterTargetWriteHook = nil
+
+		if err := os.Chmod(fromDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(toDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		reopenedMgr, err := New(mgr.DataDir())
+		if err != nil {
+			t.Fatalf("reopen workspace failed: %v", err)
+		}
+
+		recovered, err := reopenedMgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110")
+		if err != nil {
+			t.Fatalf("retry after double failure failed: %v", err)
+		}
+		if recovered.ID != "transferred-CT-26114-item-cross-wt7" {
+			t.Fatalf("recovered ID = %q, want original transferred ID without -2 suffix", recovered.ID)
+		}
+
+		toBoard, err := reopenedMgr.ReadBoard("CT-26110")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(toBoard.Items) != 2 {
+			t.Fatalf("expected 2 items after double-failure recovery, got %d", len(toBoard.Items))
+		}
+
+		fromBoard, err := reopenedMgr.ReadBoard("CT-26114")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fromBoard.Items[0].CrossProject.Transferred {
+			t.Fatal("expected source item to be marked transferred")
+		}
+
+		journalPath := filepath.Join(reopenedMgr.DataDir(), "projects", "CT-26114", transferJournalFile)
+		if _, err := os.Stat(journalPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected journal cleaned up after recovery, stat err = %v", err)
 		}
 	})
 }

@@ -11,9 +11,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
+
+var (
+	workspaceLocksMu sync.Mutex
+	workspaceLocks   = map[string]*sync.RWMutex{}
+)
+
+func workspaceLockFor(canonicalRoot string) *sync.RWMutex {
+	workspaceLocksMu.Lock()
+	defer workspaceLocksMu.Unlock()
+	if mu, ok := workspaceLocks[canonicalRoot]; ok {
+		return mu
+	}
+	mu := &sync.RWMutex{}
+	workspaceLocks[canonicalRoot] = mu
+	return mu
+}
 
 var (
 	// ErrPathEscape indicates a path attempts to escape the managed workspace root or scope.
@@ -85,6 +102,7 @@ type ProjectBundle struct {
 // Manager provides path-isolated, atomic file storage and L0 directory indexing for a workspace root.
 type Manager struct {
 	root string
+	mu   *sync.RWMutex
 }
 
 // New validates, creates if needed, and canonicalizes dataDir as a workspace root.
@@ -111,7 +129,11 @@ func New(dataDir string) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workspace: canonicalize data dir: %w", err)
 	}
-	return &Manager{root: filepath.Clean(canonical)}, nil
+	cleanRoot := filepath.Clean(canonical)
+	return &Manager{
+		root: cleanRoot,
+		mu:   workspaceLockFor(cleanRoot),
+	}, nil
 }
 
 // DataDir returns the canonicalized absolute path of the workspace root.
@@ -130,6 +152,9 @@ func (m *Manager) ResolvePath(relPath string) (string, error) {
 
 // ReadCompanyManual returns the contents of company/product-manual.md.
 func (m *Manager) ReadCompanyManual() (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
 	target, err := resolveUnder(m.root, []string{companyDirName, companyManualFile})
 	if err != nil {
 		return "", err
@@ -143,6 +168,9 @@ func (m *Manager) ReadCompanyManual() (string, error) {
 
 // WriteCompanyManual atomically writes company/product-manual.md.
 func (m *Manager) WriteCompanyManual(content string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	target, err := resolveUnder(m.root, []string{companyDirName, companyManualFile})
 	if err != nil {
 		return err
@@ -152,6 +180,9 @@ func (m *Manager) WriteCompanyManual(content string) error {
 
 // ListProjects scans projects/* and returns lightweight summaries sorted by ID descending.
 func (m *Manager) ListProjects() ([]ProjectSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
 	projectsDir, err := resolveUnder(m.root, []string{projectsDirName})
 	if err != nil {
 		return nil, err
@@ -184,7 +215,7 @@ func (m *Manager) ListProjects() ([]ProjectSummary, error) {
 		if !info.IsDir() {
 			continue
 		}
-		proj, err := m.ReadProject(name)
+		proj, err := m.readProjectLocked(name)
 		if err != nil {
 			return nil, err
 		}
@@ -230,6 +261,9 @@ func (m *Manager) CreateProject(in CreateProjectInput) (Project, error) {
 	if summary == "" {
 		summary = defaultProjectSumm
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	projectsDir, err := resolveUnder(m.root, []string{projectsDirName})
 	if err != nil {
@@ -309,35 +343,38 @@ func (m *Manager) CreateProject(in CreateProjectInput) (Project, error) {
 
 // GetProjectBundle loads all structured files, AGENT.md, and L0 file indexes for a project.
 func (m *Manager) GetProjectBundle(projectID string) (ProjectBundle, error) {
-	proj, err := m.ReadProject(projectID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	proj, err := m.readProjectLocked(projectID)
 	if err != nil {
 		return ProjectBundle{}, err
 	}
-	agentMD, err := m.ReadAgentMD(projectID)
+	agentMD, err := m.readProjectMarkdownLocked(projectID, agentMDFile)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			return ProjectBundle{}, err
 		}
 		agentMD = ""
 	}
-	people, err := m.ReadPeople(projectID)
+	people, err := m.readPeopleLocked(projectID)
 	if err != nil {
 		return ProjectBundle{}, err
 	}
-	board, err := m.ReadBoard(projectID)
+	board, err := m.readBoardLocked(projectID)
 	if err != nil {
 		return ProjectBundle{}, err
 	}
-	sources, err := m.ListSources(projectID)
+	sources, err := m.listSourcesLocked(projectID)
 	if err != nil {
 		return ProjectBundle{}, err
 	}
-	deliverables, err := m.ListDeliverables(projectID)
+	deliverables, err := m.listDeliverablesLocked(projectID)
 	if err != nil {
 		return ProjectBundle{}, err
 	}
 
-	audits, err := m.ReadAudits(projectID)
+	audits, err := m.readAuditsLocked(projectID)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			return ProjectBundle{}, err
@@ -346,7 +383,7 @@ func (m *Manager) GetProjectBundle(projectID string) (ProjectBundle, error) {
 	}
 
 	var lastDiff *ProjectDiff
-	diff, err := m.ReadLastDiff(projectID)
+	diff, err := m.readLastDiffLocked(projectID)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			return ProjectBundle{}, err
@@ -369,6 +406,12 @@ func (m *Manager) GetProjectBundle(projectID string) (ProjectBundle, error) {
 
 // ReadProject reads and strictly decodes a project's project.json.
 func (m *Manager) ReadProject(projectID string) (Project, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readProjectLocked(projectID)
+}
+
+func (m *Manager) readProjectLocked(projectID string) (Project, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return Project{}, err
@@ -385,6 +428,12 @@ func (m *Manager) ReadProject(projectID string) (Project, error) {
 
 // SaveProject normalizes and atomically writes a project's project.json.
 func (m *Manager) SaveProject(projectID string, p Project) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saveProjectLocked(projectID, p)
+}
+
+func (m *Manager) saveProjectLocked(projectID string, p Project) error {
 	if p.ID != projectID {
 		return fmt.Errorf("%w: project id %q does not match target %q", ErrInvalidInput, p.ID, projectID)
 	}
@@ -401,6 +450,12 @@ func (m *Manager) SaveProject(projectID string, p Project) error {
 
 // ReadPeople reads and strictly decodes a project's people.json.
 func (m *Manager) ReadPeople(projectID string) (PeopleFile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readPeopleLocked(projectID)
+}
+
+func (m *Manager) readPeopleLocked(projectID string) (PeopleFile, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return PeopleFile{}, err
@@ -414,6 +469,12 @@ func (m *Manager) ReadPeople(projectID string) (PeopleFile, error) {
 
 // SavePeople normalizes and atomically writes a project's people.json.
 func (m *Manager) SavePeople(projectID string, pf PeopleFile) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.savePeopleLocked(projectID, pf)
+}
+
+func (m *Manager) savePeopleLocked(projectID string, pf PeopleFile) error {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return err
@@ -427,6 +488,12 @@ func (m *Manager) SavePeople(projectID string, pf PeopleFile) error {
 
 // ReadBoard reads and strictly decodes a project's board.json.
 func (m *Manager) ReadBoard(projectID string) (BoardFile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readBoardLocked(projectID)
+}
+
+func (m *Manager) readBoardLocked(projectID string) (BoardFile, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return BoardFile{}, err
@@ -440,6 +507,12 @@ func (m *Manager) ReadBoard(projectID string) (BoardFile, error) {
 
 // SaveBoard normalizes and atomically writes a project's board.json.
 func (m *Manager) SaveBoard(projectID string, bf BoardFile) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saveBoardLocked(projectID, bf)
+}
+
+func (m *Manager) saveBoardLocked(projectID string, bf BoardFile) error {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return err
@@ -453,6 +526,12 @@ func (m *Manager) SaveBoard(projectID string, bf BoardFile) error {
 
 // ReadAudits reads and strictly decodes a project's .audits.json.
 func (m *Manager) ReadAudits(projectID string) (AuditsFile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readAuditsLocked(projectID)
+}
+
+func (m *Manager) readAuditsLocked(projectID string) (AuditsFile, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return AuditsFile{}, err
@@ -466,6 +545,12 @@ func (m *Manager) ReadAudits(projectID string) (AuditsFile, error) {
 
 // SaveAudits normalizes and atomically writes a project's .audits.json.
 func (m *Manager) SaveAudits(projectID string, af AuditsFile) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saveAuditsLocked(projectID, af)
+}
+
+func (m *Manager) saveAuditsLocked(projectID string, af AuditsFile) error {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return err
@@ -479,6 +564,12 @@ func (m *Manager) SaveAudits(projectID string, af AuditsFile) error {
 
 // ReadLastDiff reads and strictly decodes a project's .last_diff.json.
 func (m *Manager) ReadLastDiff(projectID string) (ProjectDiff, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readLastDiffLocked(projectID)
+}
+
+func (m *Manager) readLastDiffLocked(projectID string) (ProjectDiff, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return ProjectDiff{}, err
@@ -492,6 +583,12 @@ func (m *Manager) ReadLastDiff(projectID string) (ProjectDiff, error) {
 
 // SaveLastDiff normalizes and atomically writes a project's .last_diff.json.
 func (m *Manager) SaveLastDiff(projectID string, diff ProjectDiff) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saveLastDiffLocked(projectID, diff)
+}
+
+func (m *Manager) saveLastDiffLocked(projectID string, diff ProjectDiff) error {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return err
@@ -505,16 +602,26 @@ func (m *Manager) SaveLastDiff(projectID string, diff ProjectDiff) error {
 
 // ReadAgentMD returns the contents of a project's AGENT.md.
 func (m *Manager) ReadAgentMD(projectID string) (string, error) {
-	return m.ReadProjectMarkdown(projectID, agentMDFile)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readProjectMarkdownLocked(projectID, agentMDFile)
 }
 
 // WriteAgentMD atomically writes a project's AGENT.md.
 func (m *Manager) WriteAgentMD(projectID, content string) error {
-	return m.WriteProjectMarkdown(projectID, agentMDFile, content)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writeProjectMarkdownLocked(projectID, agentMDFile, content)
 }
 
 // ListSources returns L0 metadata for all Markdown files under sources/, sorted by RelPath.
 func (m *Manager) ListSources(projectID string) ([]FileEntry, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.listSourcesLocked(projectID)
+}
+
+func (m *Manager) listSourcesLocked(projectID string) ([]FileEntry, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return nil, err
@@ -558,6 +665,12 @@ func (m *Manager) ListSources(projectID string) ([]FileEntry, error) {
 
 // ListDeliverables returns L0 metadata for all Markdown files under deliverables/<bucket>/*.md, sorted by RelPath.
 func (m *Manager) ListDeliverables(projectID string) ([]FileEntry, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.listDeliverablesLocked(projectID)
+}
+
+func (m *Manager) listDeliverablesLocked(projectID string) ([]FileEntry, error) {
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return nil, err
@@ -626,6 +739,12 @@ func (m *Manager) ListDeliverables(projectID string) ([]FileEntry, error) {
 
 // ReadProjectMarkdown reads an allowed pure Markdown file (AGENT.md, sources/*.md, or deliverables/*/*.md).
 func (m *Manager) ReadProjectMarkdown(projectID, relPath string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readProjectMarkdownLocked(projectID, relPath)
+}
+
+func (m *Manager) readProjectMarkdownLocked(projectID, relPath string) (string, error) {
 	_, target, err := m.resolveProjectMarkdown(projectID, relPath)
 	if err != nil {
 		return "", err
@@ -639,6 +758,12 @@ func (m *Manager) ReadProjectMarkdown(projectID, relPath string) (string, error)
 
 // WriteProjectMarkdown atomically writes an allowed pure Markdown file within an existing project.
 func (m *Manager) WriteProjectMarkdown(projectID, relPath, content string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writeProjectMarkdownLocked(projectID, relPath, content)
+}
+
+func (m *Manager) writeProjectMarkdownLocked(projectID, relPath, content string) error {
 	projectDir, target, err := m.resolveProjectMarkdown(projectID, relPath)
 	if err != nil {
 		return err
@@ -648,6 +773,12 @@ func (m *Manager) WriteProjectMarkdown(projectID, relPath, content string) error
 
 // DeleteProjectMarkdown removes an allowed pure Markdown file within an existing project.
 func (m *Manager) DeleteProjectMarkdown(projectID, relPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deleteProjectMarkdownLocked(projectID, relPath)
+}
+
+func (m *Manager) deleteProjectMarkdownLocked(projectID, relPath string) error {
 	parts, err := validateProjectMarkdownPath(relPath)
 	if err != nil {
 		return err

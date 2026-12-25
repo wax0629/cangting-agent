@@ -21,13 +21,16 @@ type ProjectSnapshot struct {
 
 // SnapshotProject captures the current structured files and Markdown content fingerprints of a project.
 func (m *Manager) SnapshotProject(projectID string) (ProjectSnapshot, error) {
-	proj, err := m.ReadProject(projectID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	proj, err := m.readProjectLocked(projectID)
 	if err != nil {
 		return ProjectSnapshot{}, err
 	}
 
 	var agentMDHash string
-	agentMD, err := m.ReadAgentMD(projectID)
+	agentMD, err := m.readProjectMarkdownLocked(projectID, agentMDFile)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			return ProjectSnapshot{}, err
@@ -36,20 +39,20 @@ func (m *Manager) SnapshotProject(projectID string) (ProjectSnapshot, error) {
 		agentMDHash = hashContent(agentMD)
 	}
 
-	people, err := m.ReadPeople(projectID)
+	people, err := m.readPeopleLocked(projectID)
 	if err != nil {
 		return ProjectSnapshot{}, err
 	}
-	board, err := m.ReadBoard(projectID)
+	board, err := m.readBoardLocked(projectID)
 	if err != nil {
 		return ProjectSnapshot{}, err
 	}
 
-	sourceHashes, err := m.snapshotMarkdownHashes(projectID, m.ListSources)
+	sourceHashes, err := m.snapshotMarkdownHashesLocked(projectID, m.listSourcesLocked)
 	if err != nil {
 		return ProjectSnapshot{}, err
 	}
-	deliverableHashes, err := m.snapshotMarkdownHashes(projectID, m.ListDeliverables)
+	deliverableHashes, err := m.snapshotMarkdownHashesLocked(projectID, m.listDeliverablesLocked)
 	if err != nil {
 		return ProjectSnapshot{}, err
 	}
@@ -67,10 +70,6 @@ func (m *Manager) SnapshotProject(projectID string) (ProjectSnapshot, error) {
 
 // ComputeDiff computes a deterministic ProjectDiff between two project snapshots.
 func ComputeDiff(before, after ProjectSnapshot, now time.Time) ProjectDiff {
-	if now.IsZero() {
-		now = time.Now()
-	}
-
 	diff := ProjectDiff{
 		ComputedAt:          now.UTC().Format(time.RFC3339),
 		SourcesChanged:      diffSourceHashes(before.SourceHashes, after.SourceHashes),
@@ -83,14 +82,14 @@ func ComputeDiff(before, after ProjectSnapshot, now time.Time) ProjectDiff {
 	return normalizeProjectDiff(diff)
 }
 
-func (m *Manager) snapshotMarkdownHashes(projectID string, listFn func(string) ([]FileEntry, error)) (map[string]string, error) {
+func (m *Manager) snapshotMarkdownHashesLocked(projectID string, listFn func(string) ([]FileEntry, error)) (map[string]string, error) {
 	entries, err := listFn(projectID)
 	if err != nil {
 		return nil, err
 	}
 	hashes := make(map[string]string, len(entries))
 	for _, entry := range entries {
-		content, err := m.ReadProjectMarkdown(projectID, entry.RelPath)
+		content, err := m.readProjectMarkdownLocked(projectID, entry.RelPath)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue

@@ -3,9 +3,12 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -376,4 +379,170 @@ func TestSnapshotAndComputeDiffEndToEnd(t *testing.T) {
 	if loaded.AgentMDChanged {
 		t.Fatal("expected AgentMDChanged = false")
 	}
+}
+
+func TestComputeDiffZeroTimeDeterministic(t *testing.T) {
+	snap := ProjectSnapshot{ProjectID: "CT-26114"}
+	first := ComputeDiff(snap, snap, time.Time{})
+	second := ComputeDiff(snap, snap, time.Time{})
+
+	if first.ComputedAt != "0001-01-01T00:00:00Z" {
+		t.Fatalf("ComputedAt = %q, want %q", first.ComputedAt, "0001-01-01T00:00:00Z")
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("expected identical output for zero time, got %#v vs %#v", first, second)
+	}
+}
+
+func TestSnapshotProjectConsistencyUnderConcurrentWrites(t *testing.T) {
+	t.Run("snapshot never observes rolled-back transfer item", func(t *testing.T) {
+		mgr := setupTransferWorkspace(t)
+		readerMgr, err := New(mgr.DataDir())
+		if err != nil {
+			t.Fatalf("New readerMgr failed: %v", err)
+		}
+
+		fromDir := filepath.Join(mgr.DataDir(), "projects", "CT-26114")
+		hookEntered := make(chan struct{})
+		releaseHook := make(chan struct{})
+		origHook := transferAfterTargetWriteHook
+		t.Cleanup(func() {
+			transferAfterTargetWriteHook = origHook
+			_ = os.Chmod(fromDir, 0o750)
+		})
+
+		transferAfterTargetWriteHook = func() {
+			close(hookEntered)
+			<-releaseHook
+			_ = os.Chmod(fromDir, 0o555)
+		}
+
+		transferDone := make(chan error, 1)
+		go func() {
+			_, terr := mgr.TransferBoardItem("CT-26114", "item-cross-wt7", "CT-26110")
+			transferDone <- terr
+		}()
+
+		<-hookEntered
+
+		snapDone := make(chan ProjectSnapshot, 1)
+		snapErr := make(chan error, 1)
+		go func() {
+			snap, serr := readerMgr.SnapshotProject("CT-26110")
+			if serr != nil {
+				snapErr <- serr
+				return
+			}
+			snapDone <- snap
+		}()
+
+		// Give the concurrent SnapshotProject goroutine time to block on the workspace read lock.
+		time.Sleep(25 * time.Millisecond)
+		close(releaseHook)
+
+		if err := <-transferDone; err == nil {
+			t.Fatal("expected transfer to fail when source project dir is read-only")
+		}
+		if err := os.Chmod(fromDir, 0o750); err != nil {
+			t.Fatalf("restore source dir perm: %v", err)
+		}
+
+		select {
+		case err := <-snapErr:
+			t.Fatalf("SnapshotProject failed: %v", err)
+		case snap := <-snapDone:
+			for _, item := range snap.Board.Items {
+				if strings.HasPrefix(item.ID, "transferred-CT-26114-") {
+					t.Fatalf("snapshot observed rolled-back transfer item %q", item.ID)
+				}
+			}
+		}
+	})
+
+	t.Run("snapshot never observes new deliverable paired with stale board", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		writerMgr, err := New(dataDir)
+		if err != nil {
+			t.Fatalf("New writerMgr failed: %v", err)
+		}
+		readerMgr, err := New(dataDir)
+		if err != nil {
+			t.Fatalf("New readerMgr failed: %v", err)
+		}
+		if _, err := writerMgr.CreateProject(CreateProjectInput{
+			ID:        "CT-26114",
+			Name:      "砚湖水库大坝巡检",
+			ClientOrg: "砚湖水利局",
+		}); err != nil {
+			t.Fatalf("CreateProject failed: %v", err)
+		}
+
+		const rounds = 20
+		for round := range rounds {
+			itemID := fmt.Sprintf("item-%d", round)
+			delivPath := fmt.Sprintf("deliverables/_shared/confirm-%d.md", round)
+			if err := writerMgr.SaveBoard("CT-26114", BoardFile{
+				Items: []BoardItem{
+					{ID: itemID, Title: "核实水深", Description: "待核实", Column: BoardColumnBlocked},
+				},
+			}); err != nil {
+				t.Fatalf("init board round %d: %v", round, err)
+			}
+
+			stop := make(chan struct{})
+			errCh := make(chan error, 1)
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						snap, serr := readerMgr.SnapshotProject("CT-26114")
+						if serr != nil {
+							select {
+							case errCh <- serr:
+							default:
+							}
+							return
+						}
+						_, hasDeliv := snap.DeliverableHashes[delivPath]
+						if hasDeliv && len(snap.Board.Items) == 1 && snap.Board.Items[0].ID == itemID && snap.Board.Items[0].Column != BoardColumnResolved {
+							select {
+							case errCh <- fmt.Errorf("round %d: torn snapshot saw %s with board column %s", round, delivPath, snap.Board.Items[0].Column):
+							default:
+							}
+							return
+						}
+					}
+				}
+			}()
+
+			if err := writerMgr.SaveBoard("CT-26114", BoardFile{
+				Items: []BoardItem{
+					{ID: itemID, Title: "核实水深", Description: "已确认", Column: BoardColumnResolved},
+				},
+			}); err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("resolve board round %d: %v", round, err)
+			}
+			if err := writerMgr.WriteProjectMarkdown("CT-26114", delivPath, "确认草稿内容"); err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("write deliverable round %d: %v", round, err)
+			}
+
+			close(stop)
+			wg.Wait()
+
+			select {
+			case serr := <-errCh:
+				t.Fatal(serr)
+			default:
+			}
+		}
+	})
 }

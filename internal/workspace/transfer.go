@@ -3,17 +3,29 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
-	"sync"
 )
+
+const transferJournalFile = ".transfer_journal.json"
 
 // ErrAlreadyTransferred indicates a cross-project board item has already been transferred to its target project.
 var ErrAlreadyTransferred = errors.New("workspace: board item already transferred")
 
-// transferMu serializes cross-project board transfers in-process so concurrent calls
-// observe atomic idempotency across the source and target board.json files.
-var transferMu sync.Mutex
+type pendingTransferRecord struct {
+	FromProjectID string `json:"from_project_id"`
+	SourceItemID  string `json:"source_item_id"`
+	ToProjectID   string `json:"to_project_id"`
+	TargetItemID  string `json:"target_item_id"`
+}
+
+type transferJournal struct {
+	Pending []pendingTransferRecord `json:"pending"`
+}
+
+// transferAfterTargetWriteHook is an internal test seam invoked immediately after the target board is written.
+var transferAfterTargetWriteHook func()
 
 // TransferBoardItem clones a cross-project board item from fromProjectID into toProjectID's todo column
 // and marks the source item as transferred.
@@ -31,33 +43,22 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		return BoardItem{}, fmt.Errorf("%w: source and target project must differ (%q)", ErrInvalidInput, fromProjectID)
 	}
 
-	transferMu.Lock()
-	defer transferMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	fromBoard, err := m.ReadBoard(fromProjectID)
-	if err != nil {
+	if _, err := m.readProjectLocked(fromProjectID); err != nil {
 		return BoardItem{}, err
 	}
-	toBoard, err := m.ReadBoard(toProjectID)
-	if err != nil {
+	if _, err := m.readProjectLocked(toProjectID); err != nil {
 		return BoardItem{}, err
 	}
-	toPeople, err := m.ReadPeople(toProjectID)
-	if err != nil {
-		return BoardItem{}, err
-	}
-	toSources, err := m.readProjectSources(toProjectID)
+
+	fromBoard, err := m.readBoardLocked(fromProjectID)
 	if err != nil {
 		return BoardItem{}, err
 	}
 
-	srcIdx := -1
-	for i := range fromBoard.Items {
-		if fromBoard.Items[i].ID == itemID {
-			srcIdx = i
-			break
-		}
-	}
+	srcIdx := findBoardItemIndex(fromBoard.Items, itemID)
 	if srcIdx < 0 {
 		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q", ErrNotFound, itemID, fromProjectID)
 	}
@@ -70,10 +71,57 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		return BoardItem{}, fmt.Errorf("%w: board item %q targets project %q, not %q", ErrInvalidInput, itemID, srcItem.CrossProject.TargetProjectID, toProjectID)
 	}
 	if srcItem.CrossProject.Transferred {
+		_ = m.removePendingTransferLocked(fromProjectID, itemID)
 		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q", ErrAlreadyTransferred, itemID, fromProjectID)
 	}
 	if isBlank(srcItem.Title) || isBlank(srcItem.Description) {
 		return BoardItem{}, fmt.Errorf("%w: board item %q is missing required title or description", ErrInvalidInput, itemID)
+	}
+
+	journal, err := m.readTransferJournalLocked(fromProjectID)
+	if err != nil {
+		return BoardItem{}, err
+	}
+
+	var toBoard BoardFile
+	var toBoardLoaded bool
+	if pending, ok := findPendingTransfer(journal, itemID); ok {
+		if pending.ToProjectID == toProjectID {
+			toBoard, err = m.readBoardLocked(toProjectID)
+			if err != nil {
+				return BoardItem{}, err
+			}
+			toBoardLoaded = true
+
+			if idx := findBoardItemIndex(toBoard.Items, pending.TargetItemID); idx >= 0 {
+				updatedFromBoard := markSourceItemTransferred(fromBoard, srcIdx, toProjectID)
+				if err := m.saveBoardLocked(fromProjectID, updatedFromBoard); err != nil {
+					return BoardItem{}, err
+				}
+				_ = m.removePendingTransferLocked(fromProjectID, itemID)
+				return toBoard.Items[idx], nil
+			}
+		} else {
+			prevTargetBoard, prevErr := m.readBoardLocked(pending.ToProjectID)
+			if prevErr == nil && findBoardItemIndex(prevTargetBoard.Items, pending.TargetItemID) >= 0 {
+				return BoardItem{}, fmt.Errorf("%w: board item %q has an unfinished transfer to project %q", ErrInvalidInput, itemID, pending.ToProjectID)
+			}
+		}
+	}
+
+	if !toBoardLoaded {
+		toBoard, err = m.readBoardLocked(toProjectID)
+		if err != nil {
+			return BoardItem{}, err
+		}
+	}
+	toPeople, err := m.readPeopleLocked(toProjectID)
+	if err != nil {
+		return BoardItem{}, err
+	}
+	toSources, err := m.readProjectSourcesLocked(toProjectID)
+	if err != nil {
+		return BoardItem{}, err
 	}
 
 	// Clear source-project-only bindings (person, deliverable, evidence, resolution flags)
@@ -100,37 +148,175 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		return BoardItem{}, fmt.Errorf("%w: target board validation failed: %w", ErrInvalidInput, err)
 	}
 
-	updatedCross := *srcItem.CrossProject
+	// Record the intended target item ID before mutating either board so a crash or failed rollback
+	// can recover without creating a duplicate item on retry.
+	pendingRec := pendingTransferRecord{
+		FromProjectID: fromProjectID,
+		SourceItemID:  itemID,
+		ToProjectID:   toProjectID,
+		TargetItemID:  cloned.ID,
+	}
+	if err := m.upsertPendingTransferLocked(fromProjectID, journal, pendingRec); err != nil {
+		return BoardItem{}, err
+	}
+
+	if err := m.saveBoardLocked(toProjectID, updatedToBoard); err != nil {
+		_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		return BoardItem{}, err
+	}
+
+	if transferAfterTargetWriteHook != nil {
+		transferAfterTargetWriteHook()
+	}
+
+	updatedFromBoard := markSourceItemTransferred(fromBoard, srcIdx, toProjectID)
+	if err := m.saveBoardLocked(fromProjectID, updatedFromBoard); err != nil {
+		if rollbackErr := m.rollbackTargetItemLocked(toProjectID, cloned.ID); rollbackErr != nil {
+			// Keep the pending journal record intact so a subsequent retry completes source marking instead of duplicating.
+			return BoardItem{}, errors.Join(err, fmt.Errorf("workspace: rollback target board %q: %w", toProjectID, rollbackErr))
+		}
+		_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		return BoardItem{}, err
+	}
+
+	_ = m.removePendingTransferLocked(fromProjectID, itemID)
+	return cloned, nil
+}
+
+func (m *Manager) rollbackTargetItemLocked(toProjectID, targetItemID string) error {
+	current, err := m.readBoardLocked(toProjectID)
+	if err != nil {
+		return err
+	}
+	filtered := make([]BoardItem, 0, len(current.Items))
+	removed := false
+	for _, item := range current.Items {
+		if item.ID == targetItemID {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if !removed {
+		return nil
+	}
+	return m.saveBoardLocked(toProjectID, BoardFile{Items: filtered})
+}
+
+func (m *Manager) readTransferJournalLocked(fromProjectID string) (transferJournal, error) {
+	projectDir, err := m.requireProjectDir(fromProjectID)
+	if err != nil {
+		return transferJournal{}, err
+	}
+	var journal transferJournal
+	if err := readStrictJSONFile(projectDir, transferJournalFile, &journal); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return transferJournal{Pending: []pendingTransferRecord{}}, nil
+		}
+		return transferJournal{}, err
+	}
+	if journal.Pending == nil {
+		journal.Pending = []pendingTransferRecord{}
+	}
+	return journal, nil
+}
+
+func (m *Manager) writeTransferJournalLocked(fromProjectID string, journal transferJournal) error {
+	projectDir, err := m.requireProjectDir(fromProjectID)
+	if err != nil {
+		return err
+	}
+	target, err := resolveUnder(projectDir, []string{transferJournalFile})
+	if err != nil {
+		return err
+	}
+	if len(journal.Pending) == 0 {
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("workspace: remove %s: %w", transferJournalFile, err)
+		}
+		return nil
+	}
+	return m.writeJSON(projectDir, target, journal)
+}
+
+func (m *Manager) upsertPendingTransferLocked(fromProjectID string, journal transferJournal, rec pendingTransferRecord) error {
+	updated := make([]pendingTransferRecord, 0, len(journal.Pending)+1)
+	replaced := false
+	for _, existing := range journal.Pending {
+		if existing.SourceItemID == rec.SourceItemID {
+			updated = append(updated, rec)
+			replaced = true
+			continue
+		}
+		updated = append(updated, existing)
+	}
+	if !replaced {
+		updated = append(updated, rec)
+	}
+	return m.writeTransferJournalLocked(fromProjectID, transferJournal{Pending: updated})
+}
+
+func (m *Manager) removePendingTransferLocked(fromProjectID, sourceItemID string) error {
+	journal, err := m.readTransferJournalLocked(fromProjectID)
+	if err != nil {
+		return err
+	}
+	if len(journal.Pending) == 0 {
+		return nil
+	}
+	remaining := make([]pendingTransferRecord, 0, len(journal.Pending))
+	removed := false
+	for _, existing := range journal.Pending {
+		if existing.SourceItemID == sourceItemID {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, existing)
+	}
+	if !removed {
+		return nil
+	}
+	return m.writeTransferJournalLocked(fromProjectID, transferJournal{Pending: remaining})
+}
+
+func findPendingTransfer(journal transferJournal, sourceItemID string) (pendingTransferRecord, bool) {
+	for _, rec := range journal.Pending {
+		if rec.SourceItemID == sourceItemID {
+			return rec, true
+		}
+	}
+	return pendingTransferRecord{}, false
+}
+
+func findBoardItemIndex(items []BoardItem, itemID string) int {
+	for i := range items {
+		if items[i].ID == itemID {
+			return i
+		}
+	}
+	return -1
+}
+
+func markSourceItemTransferred(fromBoard BoardFile, srcIdx int, toProjectID string) BoardFile {
+	updatedCross := *fromBoard.Items[srcIdx].CrossProject
 	if updatedCross.TargetProjectID == "" {
 		updatedCross.TargetProjectID = toProjectID
 	}
 	updatedCross.Transferred = true
 
-	updatedFromItems := slices.Clone(fromBoard.Items)
-	updatedFromItems[srcIdx].CrossProject = &updatedCross
-	updatedFromBoard := BoardFile{Items: updatedFromItems}
-
-	if err := m.SaveBoard(toProjectID, updatedToBoard); err != nil {
-		return BoardItem{}, err
-	}
-	if err := m.SaveBoard(fromProjectID, updatedFromBoard); err != nil {
-		if rollbackErr := m.SaveBoard(toProjectID, toBoard); rollbackErr != nil {
-			return BoardItem{}, errors.Join(err, fmt.Errorf("workspace: rollback target board %q: %w", toProjectID, rollbackErr))
-		}
-		return BoardItem{}, err
-	}
-
-	return cloned, nil
+	updatedItems := slices.Clone(fromBoard.Items)
+	updatedItems[srcIdx].CrossProject = &updatedCross
+	return BoardFile{Items: updatedItems}
 }
 
-func (m *Manager) readProjectSources(projectID string) (map[string]string, error) {
-	entries, err := m.ListSources(projectID)
+func (m *Manager) readProjectSourcesLocked(projectID string) (map[string]string, error) {
+	entries, err := m.listSourcesLocked(projectID)
 	if err != nil {
 		return nil, err
 	}
 	sources := make(map[string]string, len(entries))
 	for _, entry := range entries {
-		content, err := m.ReadProjectMarkdown(projectID, entry.RelPath)
+		content, err := m.readProjectMarkdownLocked(projectID, entry.RelPath)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
