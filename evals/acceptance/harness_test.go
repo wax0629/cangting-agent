@@ -581,10 +581,6 @@ func allocateFreeAddr() (string, error) {
 	return addr, nil
 }
 
-type childExit struct {
-	err error
-}
-
 func launchServerOnAddr(t *testing.T, addr, dataDir string, mockLLM *mockOpenAIServer) (*evalHarness, error) {
 	t.Helper()
 
@@ -598,14 +594,17 @@ func launchServerOnAddr(t *testing.T, addr, dataDir string, mockLLM *mockOpenAIS
 		return nil, fmt.Errorf("start %s: %w", evalBinPath, err)
 	}
 
-	exitCh := make(chan childExit, 1)
+	// waitErr is written strictly before close(doneCh), allowing waitForHealthz and repeated stopChild calls to observe exit idempotently.
+	doneCh := make(chan struct{})
+	var waitErr error
 	go func() {
-		exitCh <- childExit{err: cmd.Wait()}
+		waitErr = cmd.Wait()
+		close(doneCh)
 	}()
 
 	stopChild := func() {
 		select {
-		case <-exitCh:
+		case <-doneCh:
 			return
 		default:
 		}
@@ -613,17 +612,17 @@ func launchServerOnAddr(t *testing.T, addr, dataDir string, mockLLM *mockOpenAIS
 		timer := time.NewTimer(serverShutdownTimeout)
 		defer timer.Stop()
 		select {
-		case <-exitCh:
+		case <-doneCh:
 			return
 		case <-timer.C:
 			_ = cmd.Process.Kill()
-			<-exitCh
+			<-doneCh
 		}
 	}
 
 	baseURL := "http://" + addr
 	client := &http.Client{Timeout: 10 * time.Second}
-	if err := waitForHealthz(client, baseURL+"/healthz", exitCh, logs); err != nil {
+	if err := waitForHealthz(client, baseURL+"/healthz", doneCh, func() error { return waitErr }, logs); err != nil {
 		stopChild()
 		return nil, err
 	}
@@ -668,7 +667,7 @@ func buildIsolatedChildEnv(mockBaseURL string) []string {
 		if !ok {
 			continue
 		}
-		if _, skip := blocked[k]; skip {
+		if _, skip := blocked[strings.ToUpper(k)]; skip {
 			continue
 		}
 		env = append(env, kv)
@@ -682,7 +681,7 @@ func buildIsolatedChildEnv(mockBaseURL string) []string {
 	return env
 }
 
-func waitForHealthz(client *http.Client, url string, exitCh <-chan childExit, logs *lockedBuffer) error {
+func waitForHealthz(client *http.Client, url string, doneCh <-chan struct{}, exitErr func() error, logs *lockedBuffer) error {
 	deadline := time.Now().Add(serverStartupTimeout)
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -702,9 +701,9 @@ func waitForHealthz(client *http.Client, url string, exitCh <-chan childExit, lo
 		}
 
 		select {
-		case res := <-exitCh:
-			if res.err != nil {
-				return fmt.Errorf("child exited before /healthz became ready: %w\nlogs:\n%s", res.err, logs.String())
+		case <-doneCh:
+			if err := exitErr(); err != nil {
+				return fmt.Errorf("child exited before /healthz became ready: %w\nlogs:\n%s", err, logs.String())
 			}
 			return fmt.Errorf("child exited with status 0 before /healthz became ready\nlogs:\n%s", logs.String())
 		case <-ticker.C:
@@ -786,11 +785,13 @@ type sseFrame struct {
 }
 
 type sseClient struct {
-	t      *testing.T
-	resp   *http.Response
-	cancel context.CancelFunc
-	ch     chan sseFrame
-	doneCh chan struct{}
+	t         *testing.T
+	resp      *http.Response
+	cancel    context.CancelFunc
+	ch        chan sseFrame
+	doneCh    chan struct{}
+	closeOnce sync.Once
+	scanErr   error
 }
 
 func (h *evalHarness) openSSE(path string) *sseClient {
@@ -839,25 +840,32 @@ func (h *evalHarness) openSSE(path string) *sseClient {
 		var dataLines []string
 		hasContent := false
 
-		flush := func() {
+		flush := func() bool {
 			if !hasContent {
-				return
+				return true
 			}
 			if len(dataLines) > 0 {
 				cur.Data = strings.Join(dataLines, "\n")
 				cur.HasData = true
 				_ = json.Unmarshal([]byte(cur.Data), &cur.Env)
 			}
-			c.ch <- cur
+			select {
+			case c.ch <- cur:
+			case <-ctx.Done():
+				return false
+			}
 			cur = sseFrame{}
 			dataLines = nil
 			hasContent = false
+			return true
 		}
 
 		for scanner.Scan() {
 			line := scanner.Text()
 			if line == "" {
-				flush()
+				if !flush() {
+					return
+				}
 				continue
 			}
 			hasContent = true
@@ -872,6 +880,9 @@ func (h *evalHarness) openSSE(path string) *sseClient {
 				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 			}
 		}
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			c.scanErr = err
+		}
 		flush()
 	}()
 
@@ -880,11 +891,16 @@ func (h *evalHarness) openSSE(path string) *sseClient {
 }
 
 func (c *sseClient) Close() {
-	c.cancel()
-	if c.resp != nil && c.resp.Body != nil {
-		_ = c.resp.Body.Close()
-	}
-	<-c.doneCh
+	c.closeOnce.Do(func() {
+		c.cancel()
+		if c.resp != nil && c.resp.Body != nil {
+			_ = c.resp.Body.Close()
+		}
+		<-c.doneCh
+		if c.scanErr != nil {
+			c.t.Logf("SSE scanner exited with error: %v", c.scanErr)
+		}
+	})
 }
 
 func (c *sseClient) CollectUntil(timeout time.Duration, stop func(sseFrame) bool) []sseFrame {
@@ -897,7 +913,8 @@ func (c *sseClient) CollectUntil(timeout time.Duration, stop func(sseFrame) bool
 		select {
 		case f, ok := <-c.ch:
 			if !ok {
-				c.t.Fatalf("SSE stream closed before stop condition met (collected %d frames)", len(frames))
+				<-c.doneCh
+				c.t.Fatalf("SSE stream closed before stop condition met (collected %d frames, scanErr=%v)", len(frames), c.scanErr)
 			}
 			frames = append(frames, f)
 			if stop(f) {
@@ -905,21 +922,6 @@ func (c *sseClient) CollectUntil(timeout time.Duration, stop func(sseFrame) bool
 			}
 		case <-timer.C:
 			c.t.Fatalf("timed out waiting for SSE stop condition (collected %d frames)", len(frames))
-		}
-	}
-}
-
-func (c *sseClient) DrainAvailable() []sseFrame {
-	var out []sseFrame
-	for {
-		select {
-		case f, ok := <-c.ch:
-			if !ok {
-				return out
-			}
-			out = append(out, f)
-		default:
-			return out
 		}
 	}
 }

@@ -295,6 +295,12 @@ func TestHumanCRUDAndCitationProtection(t *testing.T) {
 		t.Fatalf("initial deliverable %q expected passed audit, got status=%d audit=%+v", deliverablePath, status, origDeliv.LatestAudit)
 	}
 
+	var delivRefErr apiErrorEnvelope
+	status, _, raw = h.doJSON(http.MethodDelete, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(deliverablePath), nil, &delivRefErr)
+	if status != http.StatusConflict || delivRefErr.Error.Code != "deliverable_referenced" {
+		t.Fatalf("DELETE board-referenced deliverable = (%d, %+v), want (409, deliverable_referenced); raw=%s", status, delivRefErr, string(raw))
+	}
+
 	editedDelivContent := origDeliv.Content + "\n补充确认：请于周四交接班前核对局部图纸年份。\n"
 	var editedDeliv projectDocResponse
 	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+projectID+"/docs", map[string]any{
@@ -436,7 +442,7 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 		case 1:
 			return mockLLMResponse{
 				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_source",
+					ID:   "call_guard_source_write",
 					Name: "write",
 					Args: map[string]any{
 						"path":    "projects/" + projectID + "/" + existingSource,
@@ -447,6 +453,28 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 		case 2:
 			return mockLLMResponse{
 				ToolCalls: []mockToolCall{{
+					ID:   "call_guard_source_edit",
+					Name: "edit",
+					Args: map[string]any{
+						"path":     "projects/" + projectID + "/" + existingSource,
+						"old_text": "16 万元",
+						"new_text": "18 万元",
+					},
+				}},
+			}
+		case 3:
+			return mockLLMResponse{
+				ToolCalls: []mockToolCall{{
+					ID:   "call_guard_rm_project_json",
+					Name: "rm",
+					Args: map[string]any{
+						"path": "projects/" + projectID + "/project.json",
+					},
+				}},
+			}
+		case 4:
+			return mockLLMResponse{
+				ToolCalls: []mockToolCall{{
 					ID:   "call_guard_quote",
 					Name: "write",
 					Args: map[string]any{
@@ -455,7 +483,7 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 					},
 				}},
 			}
-		case 3:
+		case 5:
 			return mockLLMResponse{
 				ToolCalls: []mockToolCall{{
 					ID:   "call_guard_card_regress",
@@ -466,7 +494,7 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 					},
 				}},
 			}
-		case 4:
+		case 6:
 			return mockLLMResponse{
 				ToolCalls: []mockToolCall{{
 					ID:   "call_guard_board_regress",
@@ -477,8 +505,8 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 					},
 				}},
 			}
-		case 5:
-			return mockLLMResponse{Text: "已收到全部 5 项落盘门禁拦截反馈，未修改任何受保护文件。"}
+		case 7:
+			return mockLLMResponse{Text: "已收到全部 7 项落盘门禁拦截反馈，未修改任何受保护文件。"}
 		default:
 			errMu.Lock()
 			unexpectedStep = true
@@ -500,22 +528,24 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 		return f.HasData && f.Env.Type == "run.finished" && f.Env.ProjectID == projectID
 	})
 
-	if mainReqs := h.mockLLM.MainRequests(); len(mainReqs) != 6 {
-		t.Fatalf("expected 6 main LLM turns (5 blocked writes + 1 summary), got %d", len(mainReqs))
+	if mainReqs := h.mockLLM.MainRequests(); len(mainReqs) != 8 {
+		t.Fatalf("expected 8 main LLM turns (7 blocked mutations + 1 summary), got %d", len(mainReqs))
 	}
 	errMu.Lock()
 	feedbacks := slices.Clone(toolFeedbacks)
 	hadUnexpected := unexpectedStep
 	errMu.Unlock()
-	if hadUnexpected || len(feedbacks) != 5 {
-		t.Fatalf("expected 5 tool error feedbacks fed back to model (unexpected=%v), got %d: %q", hadUnexpected, len(feedbacks), feedbacks)
+	if hadUnexpected || len(feedbacks) != 7 {
+		t.Fatalf("expected 7 tool error feedbacks fed back to model (unexpected=%v), got %d: %q", hadUnexpected, len(feedbacks), feedbacks)
 	}
 	expectedHints := []struct {
 		label string
 		anyOf []string
 	}{
 		{"company manual read-only", []string{"read-only", "read_only", "denied", "blocked", "policy"}},
-		{"existing source immutable", []string{"immutable", "cannot be modified", "overwritten", "denied", "blocked", "policy"}},
+		{"existing source write immutable", []string{"immutable", "cannot be modified", "overwritten", "denied", "blocked", "policy"}},
+		{"existing source edit immutable", []string{"immutable", "cannot be modified", "overwritten", "denied", "blocked", "policy"}},
+		{"rm non-deliverable blocked", []string{"read-only", "read_only", "deliverable", "denied", "blocked", "policy"}},
 		{"fabricated quote rejected", []string{"quote", "not found", "validation"}},
 		{"confirmed card regression", []string{"decision", "regression", "confirmed", "cannot"}},
 		{"resolved_by_user board regression", []string{"decision", "regression", "resolved", "cannot"}},
@@ -807,7 +837,17 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 		}
 	}
 
-	for _, f := range otherSSE.DrainAvailable() {
+	// Trigger a higher-seq event on otherProjectID as a causal fence so any leaked projectID event would arrive first.
+	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+otherProjectID+"/session/model", map[string]any{
+		"model": evalFirewallModelRef,
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("PUT %s session model fence status = %d; raw=%s", otherProjectID, status, string(raw))
+	}
+	otherFrames := otherSSE.CollectUntil(defaultWaitTimeout, func(f sseFrame) bool {
+		return f.HasData && f.Env.Type == "session.updated" && f.Env.ProjectID == otherProjectID
+	})
+	for _, f := range otherFrames {
 		if f.HasData && f.Env.ProjectID == projectID {
 			t.Fatalf("filtered SSE stream for %s leaked event for %s: %+v", otherProjectID, projectID, f.Env)
 		}
@@ -871,6 +911,11 @@ func TestGlobalFactoryReset(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/company/manual status = %d", status)
 	}
+	var origProject projectDetailResponse
+	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID, nil, &origProject)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/projects/%s status = %d", projectID, status)
+	}
 	var origTarget projectDetailResponse
 	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+targetProjectID, nil, &origTarget)
 	if status != http.StatusOK {
@@ -893,6 +938,12 @@ func TestGlobalFactoryReset(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("POST /api/projects status = %d; raw=%s", status, string(raw))
 	}
+	var blankDetail projectDetailResponse
+	status, _, blankRaw := h.doJSON(http.MethodGet, "/api/projects/"+tempProjectID, nil, &blankDetail)
+	if status != http.StatusOK {
+		t.Fatalf("GET blank project %s status = %d; raw=%s", tempProjectID, status, string(blankRaw))
+	}
+	assertProjectDetailNonNullArrays(t, tempProjectID, blankRaw)
 
 	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+projectID+"/docs", map[string]any{
 		"path":    tempSourceRel,
@@ -907,27 +958,25 @@ func TestGlobalFactoryReset(t *testing.T) {
 		t.Fatalf("POST transfer before reset status = %d; raw=%s", status, string(raw))
 	}
 
-	var modelSwitch putSessionModelResponse
-	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+projectID+"/session/model", map[string]any{
-		"model": evalFirewallModelRef,
-	}, &modelSwitch)
-	if status != http.StatusOK || modelSwitch.ActiveModel != evalFirewallModelRef {
-		t.Fatalf("PUT session model = (%d, %+v); raw=%s", status, modelSwitch, string(raw))
-	}
-	// Switch back to chat model before running conversation turn so mainHandler serves the run cleanly.
-	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+projectID+"/session/model", map[string]any{
-		"model": evalDefaultModelRef,
-	}, &modelSwitch)
-	if status != http.StatusOK || modelSwitch.ActiveModel != evalDefaultModelRef {
-		t.Fatalf("PUT session model back to default = (%d, %+v); raw=%s", status, modelSwitch, string(raw))
-	}
-
-	h.mockLLM.SetMainHandler(func(_ int, _ capturedLLMRequest) mockLLMResponse {
-		return mockLLMResponse{Text: "重置前的会话回复记录。"}
+	// Execute a real mutating run before reset so LastDiff, Messages, Actions, and Runs are all non-empty beforehand.
+	h.mockLLM.SetMainHandler(func(callIdx int, _ capturedLLMRequest) mockLLMResponse {
+		if callIdx == 0 {
+			return mockLLMResponse{
+				ToolCalls: []mockToolCall{{
+					ID:   "call_reset_agent_md",
+					Name: "write",
+					Args: map[string]any{
+						"path":    "projects/" + projectID + "/AGENT.md",
+						"content": origProject.AgentMD + "\n- 重置前临时项目记忆条目。\n",
+					},
+				}},
+			}
+		}
+		return mockLLMResponse{Text: "重置前的工具写入与会话回复已完成。"}
 	})
 	sse := h.openSSE("/api/events?project_id=" + projectID)
 	status, _, raw = h.doJSON(http.MethodPost, "/api/projects/"+projectID+"/runs", map[string]any{
-		"prompt": "记录一条重置前对话",
+		"prompt": "记录一条重置前对话并更新项目记忆",
 	}, nil)
 	if status != http.StatusAccepted {
 		t.Fatalf("POST /runs before reset status = %d; raw=%s", status, string(raw))
@@ -936,10 +985,26 @@ func TestGlobalFactoryReset(t *testing.T) {
 		return f.HasData && f.Env.Type == "run.finished" && f.Env.ProjectID == projectID
 	})
 
+	// Leave session active_model switched to a non-default model so POST /api/reset genuinely proves model restoration.
+	var modelSwitch putSessionModelResponse
+	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+projectID+"/session/model", map[string]any{
+		"model": evalFirewallModelRef,
+	}, &modelSwitch)
+	if status != http.StatusOK || modelSwitch.ActiveModel != evalFirewallModelRef {
+		t.Fatalf("PUT session model = (%d, %+v); raw=%s", status, modelSwitch, string(raw))
+	}
+
 	var beforeReset projectDetailResponse
 	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID, nil, &beforeReset)
-	if status != http.StatusOK || beforeReset.Session == nil || len(beforeReset.Session.Messages) < 2 {
-		t.Fatalf("expected persisted session messages before reset, got status=%d session=%+v", status, beforeReset.Session)
+	if status != http.StatusOK || beforeReset.LastDiff == nil || !beforeReset.LastDiff.AgentMDChanged {
+		t.Fatalf("expected non-empty last_diff with agent_md_changed=true before reset, got status=%d last_diff=%+v", status, beforeReset.LastDiff)
+	}
+	if beforeReset.Session == nil ||
+		len(beforeReset.Session.Messages) < 2 ||
+		len(beforeReset.Session.Actions) == 0 ||
+		len(beforeReset.Session.Runs) == 0 ||
+		beforeReset.Session.ActiveModel != evalFirewallModelRef {
+		t.Fatalf("expected populated dirty session before reset, got %+v", beforeReset.Session)
 	}
 
 	var resetResp resetResponse
@@ -976,6 +1041,9 @@ func TestGlobalFactoryReset(t *testing.T) {
 	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID, nil, &afterProject)
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/projects/%s after reset status = %d", projectID, status)
+	}
+	if afterProject.AgentMD != origProject.AgentMD {
+		t.Fatalf("AGENT.md did not restore to factory seed after reset")
 	}
 	if afterProject.LastDiff != nil {
 		t.Fatalf("expected nil last_diff after reset, got %+v", afterProject.LastDiff)
