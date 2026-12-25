@@ -53,6 +53,7 @@ jobs:
         run: npm --prefix web ci
       - name: Typecheck, lint, and test web
         run: |
+          node --test scripts/carbon-pack/worktree.test.mjs
           npm --prefix web run typecheck
           npm --prefix web run lint
           npm --prefix web test

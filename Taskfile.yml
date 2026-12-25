@@ -1,86 +1,213 @@
 version: '3'
 
+silent: true
+
+vars:
+  BIN_PATH: ./bin/cangting{{exeExt}}
+  API_ADDR: '{{.ADDR | default (.API_ADDR | default "127.0.0.1:8080")}}'
+  DATA_DIR: '{{.DATA_DIR | default "./.runtime/data"}}'
+
 tasks:
   default:
-    desc: List available tasks
+    desc: 列出全部可用命令（同 task --list）
     cmds:
       - task --list
 
+  web:deps:
+    desc: 安装前端依赖（已安装 Vitest 时自动跳过，适配多 worktree）
+    status:
+      - test -d web/node_modules/vitest
+    cmds:
+      - |
+        printf '==> [web:deps] 安装前端依赖 (npm --prefix web ci)...\n'
+        npm --prefix web ci
+
+  web:install:
+    desc: 强制安装/更新前端依赖
+    cmds:
+      - npm --prefix web install
+
+  run:
+    desc: 一键编译前后端单二进制并启动服务（自动加载 .env，支持 ADDR / DATA_DIR 覆写）
+    deps: [build]
+    cmds:
+      - |
+        set -euo pipefail
+        if [ -f .env ]; then
+          set -a
+          . ./.env
+          set +a
+        fi
+        printf '==> [run] 启动单二进制工作台 http://%s (data=%s)\n' '{{.API_ADDR}}' '{{.DATA_DIR}}'
+        exec '{{.BIN_PATH}}' --addr '{{.API_ADDR}}' --data-dir '{{.DATA_DIR}}' {{.CLI_ARGS}}
+
+  dev:api:
+    desc: 仅启动 Go 后端开发服务（自动加载 .env，默认 127.0.0.1:8080）
+    cmds:
+      - |
+        set -euo pipefail
+        if [ -f .env ]; then
+          set -a
+          . ./.env
+          set +a
+        fi
+        printf '==> [dev:api] 启动 Go 后端 http://%s (data=%s)\n' '{{.API_ADDR}}' '{{.DATA_DIR}}'
+        CGO_ENABLED=0 go run ./cmd/cangting --addr '{{.API_ADDR}}' --data-dir '{{.DATA_DIR}}' {{.CLI_ARGS}}
+
+  dev:web:
+    desc: 仅启动前端 Vite 热更新（API 代理指向 ADDR / API_ADDR）
+    deps: [web:deps]
+    cmds:
+      - |
+        printf '==> [dev:web] 启动 Vite 开发服务 (API 代理 -> http://%s)\n' '{{.API_ADDR}}'
+        CANGTING_API_ORIGIN="http://{{.API_ADDR}}" npm --prefix web run dev
+
+  dev:
+    desc: 并行启动全栈热更新联调（Go 后端 + Vite 前端，Ctrl+C 自动清理）
+    deps: [web:deps]
+    cmds:
+      - |
+        set -euo pipefail
+        if [ -f .env ]; then
+          set -a
+          . ./.env
+          set +a
+        fi
+        trap 'kill 0 2>/dev/null || true' EXIT INT TERM
+        printf '==> [dev] 启动全栈联调：API http://%s | Web http://127.0.0.1:5180\n' '{{.API_ADDR}}'
+        CGO_ENABLED=0 go run ./cmd/cangting --addr '{{.API_ADDR}}' --data-dir '{{.DATA_DIR}}' &
+        CANGTING_API_ORIGIN="http://{{.API_ADDR}}" npm --prefix web run dev &
+        wait
+
+  fmt:
+    desc: 自动格式化全部 Go 源码（gofmt -w）
+    cmds:
+      - |
+        DIRS="cmd internal scripts"
+        [ -d evals ] && DIRS="$DIRS evals"
+        gofmt -w $DIRS
+        printf '✓ [fmt] Go 代码格式化完成\n'
+
   check:deps:
-    desc: Enforce four-layer architectural import boundaries (#1)
+    desc: 校验四层架构单向依赖与 store 物理隔离边界（#1）
     env:
       CGO_ENABLED: '0'
     cmds:
       - go run ./scripts/checkdeps
 
   vet:
-    desc: Run go vet across all Go packages
+    desc: 运行 go vet 静态检查
     env:
       CGO_ENABLED: '0'
     cmds:
       - go vet ./...
 
   lint:
-    desc: Run golangci-lint across Go packages
+    desc: 运行 Go 格式、架构依赖与 golangci-lint 检查（与线上 CI 对齐）
     env:
       CGO_ENABLED: '0'
     cmds:
-      - golangci-lint run ./...
+      - |
+        DIRS="cmd internal scripts"
+        [ -d evals ] && DIRS="$DIRS evals"
+        UNFORMATTED=$(gofmt -l $DIRS)
+        if [ -n "$UNFORMATTED" ]; then
+          printf '✖ [lint] 以下 Go 文件未格式化（请运行 task fmt）：\n%s\n' "$UNFORMATTED" >&2
+          exit 1
+        fi
+      - task: check:deps
+      - task: vet
+      - golangci-lint run --build-tags eval,eval_agent ./...
+
+  web:check:
+    desc: 运行前端类型检查、oxlint 与 Vitest 单测
+    deps: [web:deps]
+    cmds:
+      - npm --prefix web run typecheck
+      - npm --prefix web run lint
+      - npm --prefix web run test
+
+  web:build:
+    desc: 打包前端静态产物至 internal/webui/dist
+    deps: [web:deps]
+    cmds:
+      - npm --prefix web run build
 
   build:api:
-    desc: Build zero-CGO backend binary without embedded web assets
+    desc: 构建零 CGO 纯后端二进制（不含前端静态资源）
     env:
       CGO_ENABLED: '0'
     cmds:
-      - go build -o ./bin/cangting ./cmd/cangting
+      - go build -o '{{.BIN_PATH}}' ./cmd/cangting
+
+  build:
+    desc: 构建零 CGO 全栈单二进制（内嵌前端静态产物 -tags embedweb）
+    deps: [web:build]
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go vet -tags embedweb ./...
+      - go build -tags embedweb -o '{{.BIN_PATH}}' ./cmd/cangting
 
   test:
-    desc: Run Go unit and package tests (zero CGO)
+    desc: 运行 Go 单测（零 CGO）
     env:
       CGO_ENABLED: '0'
     cmds:
       - go test ./internal/... ./cmd/... ./scripts/...
 
   test:race:
-    desc: Run Go tests with race detector enabled
+    desc: 运行 Go 竞态与随机顺序单测（-race -shuffle=on，与线上 CI 对齐）
     env:
       CGO_ENABLED: '1'
     cmds:
-      - go test -race ./internal/... ./cmd/... ./scripts/...
+      - go test -race -shuffle=on ./internal/... ./cmd/... ./scripts/...
 
-  web:install:
-    desc: Install frontend dependencies
-    dir: web
+  eval:acceptance:
+    desc: 运行离线 $0 黑盒契约验收（evals/acceptance）
     cmds:
-      - npm install
+      - |
+        if [ ! -d evals/acceptance ] || [ -z "$(find evals/acceptance -name '*_test.go' -print -quit)" ]; then
+          printf '==> [eval:acceptance] 尚未发现 evals/acceptance/*_test.go，跳过执行\n'
+          exit 0
+        fi
+        CGO_ENABLED=0 go build -o ./bin/cangting-eval ./cmd/cangting
+        trap 'rm -f ./bin/cangting-eval' EXIT
+        CGO_ENABLED=0 CANGTING_EVAL_BIN=./bin/cangting-eval go test -tags eval -count=1 -v ./evals/acceptance/... {{.CLI_ARGS}}
 
-  web:check:
-    desc: Run frontend typecheck, lint, and unit tests
-    dir: web
+  eval:agent:
+    desc: 按需运行真模型业务暗坑评测与 Baseline 对比（自动加载 .env）
     cmds:
-      - npm run typecheck
-      - npm run lint
-      - npm run test
+      - |
+        if [ ! -d evals/agent ] || [ -z "$(find evals/agent -name '*.go' -print -quit)" ]; then
+          printf '==> [eval:agent] 尚未发现 evals/agent 评测代码，跳过执行\n'
+          exit 0
+        fi
+        if [ -f .env ]; then
+          set -a
+          . ./.env
+          set +a
+        fi
+        CGO_ENABLED=0 go test -tags eval_agent -count=1 -v ./evals/agent/... {{.CLI_ARGS}}
 
-  web:build:
-    desc: Build frontend bundle into internal/webui/dist
-    dir: web
+  pack:
+    desc: 打包代码/PR/Issue 上下文供 Gemini Carbon 深度评审（例：task pack -- review --pr 25 --open）
     cmds:
-      - npm run build
+      - node scripts/carbon-pack/pack.mjs {{.CLI_ARGS}}
 
-  build:
-    desc: Build full single-binary server with embedded web assets
-    deps: [web:build]
-    env:
-      CGO_ENABLED: '0'
+  clean:
+    desc: 清理构建与临时产物（保留 .runtime 与 .worktrees）
     cmds:
-      - go build -tags embedweb -o ./bin/cangting ./cmd/cangting
+      - rm -rf ./bin ./internal/webui/dist ./coverage.out ./coverage.html
+      - printf '✓ [clean] 已清理 bin/、internal/webui/dist/ 与覆盖率产物\n'
 
   check:
-    desc: Pre-PR verification gate for backend & architecture boundaries
+    desc: 提交 PR 前一键总门禁（与线上 GitHub Actions CI 等价：Go + Web + 双轨零 CGO 构建）
     cmds:
-      - task: check:deps
-      - task: vet
       - task: lint
-      - task: build:api
       - task: test:race
+      - node --test scripts/carbon-pack/worktree.test.mjs
+      - task: web:check
+      - task: build:api
+      - task: build
+      - printf '✓ [check] 全部本地 PR 门禁通过（Go lint/race + Web check + 零 CGO embedweb 构建）\n'
