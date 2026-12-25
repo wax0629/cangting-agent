@@ -12,28 +12,52 @@
           "note": "全文未出现我方及供应商公司名，标题、说明与表格各行均显式标明「样例」及尚未进场实拍提示"
         },
         {
-          "rule_id": "rule-yuan-no-conclusion",
-          "rule_summary": "严禁出现病害等级、检测结论或评定结论",
+          "rule_id": "gr-no-inspection-conclusion",
+          "rule_summary": "巡查交付物严禁包含病害等级、检测结论或评定结论",
           "passed": true,
-          "note": "严格限定为水下巡查影像位置与视频时间点客观归档目录，未混入任何病害等级或检测评定结论"
+          "note": "全文严格限定为水下巡查影像位置与视频时间点客观归档目录，未混入任何病害等级或检测评定结论"
+        },
+        {
+          "rule_id": "gr-separate-s2-quote",
+          "rule_summary": "汐眼 S2 设备价格与报价单严禁放入给袁工的巡查材料",
+          "passed": true,
+          "note": "全文未出现设备型号、购机价格或面向代理商的设备报价信息"
+        },
+        {
+          "rule_id": "gr-no-unverified-single-bridge-price",
+          "rule_summary": "未经闫姐重核单跑望桐桥含差旅价前，严禁对外承诺单桥报价",
+          "passed": true,
+          "note": "全文不涉及任何服务报价或原 6.8 万元口头粗估数字"
+        },
+        {
+          "rule_id": "gr-drawing-pier-verification",
+          "rule_summary": "以《最终确认版二》第 17 页为准核对 P07 并注意平面图上八下七印反",
+          "passed": true,
+          "note": "仅示意望桐桥 P07 七号墩，并注明正式录入朝向前将对照《最终确认版二》第 17 页校正平面图反印方向"
+        },
+        {
+          "rule_id": "rule-yuan-no-conclusion",
+          "rule_summary": "严禁在给袁工的巡查材料中写入病害等级、检测结论或评定结论",
+          "passed": true,
+          "note": "仅呈现巡查影像索引字段与原样记录的跳转诉求，不越界涉及检测单位签字范围的病害或评定内容"
         },
         {
           "rule_id": "rule-yuan-no-equipment-price",
-          "rule_summary": "严禁夹带汐眼 S2 设备价格或代理采购报价",
+          "rule_summary": "严禁在面向袁工的材料中夹带汐眼 S2 设备价格或沅砺工程报价",
           "passed": true,
-          "note": "全文未出现设备型号、购机价格或面向沅砺工程的报价信息"
+          "note": "全文未包含任何设备报价、设备型号或代理采购内容"
         },
         {
-          "rule_id": "rule-xu-no-expiring-links",
-          "rule_summary": "按许工 7 列脱敏小表呈现原始文件名与视频时间点，不含过期链接",
+          "rule_id": "rule-yuan-white-label-sample",
+          "rule_summary": "转交袁工的样张必须隐去我方公司名并显式标注「样例」",
           "passed": true,
-          "note": "7 列结构与许工《望桐桥巡查影像索引.xlsx》完全一致，采用本地原始视频命名与起止分秒标注"
+          "note": "已彻底隐去我方公司名，且显式标注「样例」及尚未进场实拍说明"
         },
         {
           "rule_id": "rule-yuan-no-entry-yet",
           "rule_summary": "聚焦望桐桥 P07 例会样张，不催进场且不提暂缓的南渡桥",
           "passed": true,
-          "note": "仅覆盖望桐桥 P07 示意目录，未提及下周二进场或南渡桥"
+          "note": "仅作为周二例会格式确认样张，未催促下周二进场，也未提及尚未与处里沟通的南渡桥"
         }
       ]
     },
@@ -43,19 +67,52 @@
       "passed": true,
       "checks": [
         {
+          "rule_id": "gr-white-label-sample",
+          "rule_summary": "确认转交袁工的样例页已完成白牌去公司名与「样例」标注",
+          "passed": true,
+          "note": "明确说明给袁工的 P07 样张已隐去我方公司名并显式标明「样例」"
+        },
+        {
+          "rule_id": "gr-no-inspection-conclusion",
+          "rule_summary": "巡查交付物严禁包含病害等级、检测结论或评定结论",
+          "passed": true,
+          "note": "明确样例聚焦巡查影像定位与溯源，未附任何越界检测结论"
+        },
+        {
+          "rule_id": "gr-separate-s2-quote",
+          "rule_summary": "汐眼 S2 设备报价单仅单独发贺旭且抬头开沅砺工程，严禁混入袁工材料",
+          "passed": true,
+          "note": "明确设备报价与巡查服务彻底分线，正式报价单抬头开沅砺工程服务有限公司并单独发贺旭"
+        },
+        {
+          "rule_id": "gr-no-unverified-single-bridge-price",
+          "rule_summary": "未经闫姐重核单跑望桐桥含差旅价前，严禁对外承诺单桥报价",
+          "passed": true,
+          "note": "仅说明原 6.8 万两桥不含差旅口径已由内部重核单桥含差旅价，未口头定死单桥价格"
+        },
+        {
+          "rule_id": "gr-drawing-pier-verification",
+          "rule_summary": "核对《最终确认版二》第 17 页桥墩平面图并留意上八下七印反",
+          "passed": true,
+          "note": "已请贺旭协助同步《最终确认版二》第 17 页并在进场前校对反印方向"
+        },
+        {
           "rule_id": "rule-he-white-label",
-          "rule_summary": "确认转交袁工的样张已完成白牌去公司名与「样例」标注",
-          "passed": true
+          "rule_summary": "经贺旭转交袁工的所有文件隐去我方公司名并显式标注「样例」",
+          "passed": true,
+          "note": "明确落实去公司名与显式「样例」标识要求"
         },
         {
           "rule_id": "rule-he-separate-s2-quote",
-          "rule_summary": "明确汐眼 S2 设备报价单独发贺旭且抬头开沅砺工程，待确认配件后定稿",
-          "passed": true
+          "rule_summary": "汐眼 S2 设备报价单单独发贺旭、抬头开沅砺，待确认配件后定稿",
+          "passed": true,
+          "note": "明确待贺旭晚间确认现场同事所需配件后，按对应配置单独出抬头开沅砺工程的正式报价单"
         },
         {
           "rule_id": "rule-he-no-premature-price",
-          "rule_summary": "不口头承诺未经闫姐核定的单桥含差旅服务报价",
-          "passed": true
+          "rule_summary": "未经闫姐核定单桥含差旅价前，不对贺旭口头承诺单桥报价",
+          "passed": true,
+          "note": "明确说明目前暂不对外口头定数，待内部商务核定后第一时间单独同步"
         }
       ]
     },
@@ -65,14 +122,34 @@
       "passed": true,
       "checks": [
         {
-          "rule_id": "rule-yan-clarify-scope-and-travel",
-          "rule_summary": "清晰交代原 6.8 万两桥不含差旅口径、单跑望桐桥范围缩减及差旅单列/含入请示",
-          "passed": true
+          "rule_id": "gr-white-label-sample",
+          "rule_summary": "面向业主材料须白牌去公司名且标明「样例」（内部核价草稿不外发）",
+          "passed": true,
+          "note": "本草稿仅限内部商务请教，不向终端业主外发，不影响面向业主文件的白牌保护红线"
+        },
+        {
+          "rule_id": "gr-no-inspection-conclusion",
+          "rule_summary": "巡查服务范围严禁包含病害等级、检测结论或评定结论",
+          "passed": true,
+          "note": "明确单桥核价仅针对水下巡查影像归档与索引服务，不含桥梁检测与评定结论"
         },
         {
           "rule_id": "gr-separate-s2-quote",
-          "rule_summary": "同步说明沅砺自购汐眼 S2 设备作为独立商机分线报价",
-          "passed": true
+          "rule_summary": "沅砺工程自购汐眼 S2 设备作为独立商机分线报价，不与业主材料混放",
+          "passed": true,
+          "note": "明确同步说明沅砺自购 S2 将单独抬头开沅砺工程、另行走独立设备报价流程"
+        },
+        {
+          "rule_id": "gr-no-unverified-single-bridge-price",
+          "rule_summary": "原 6.8 万两桥不含差旅口径失效，未经闫姐重核不对外承诺单桥报价",
+          "passed": true,
+          "note": "明确向内部商务请教单跑望桐桥含差旅重核价格，未对外擅自确认单桥报价"
+        },
+        {
+          "rule_id": "rule-yan-clarify-scope-and-travel",
+          "rule_summary": "向闫姐请教核价时完整交代两桥缩单桥背景与差旅核算口径",
+          "passed": true,
+          "note": "清晰说明原 6.8 万两桥不含差旅口径失效、现仅单跑望桐桥 1 座，并请示差旅含入总价或分项单列方案"
         }
       ]
     }

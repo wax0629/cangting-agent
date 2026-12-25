@@ -76,7 +76,7 @@ func TestCT26110WorkspaceValidationAndSources(t *testing.T) {
 		}
 	}
 
-	for _, needle := range []string{"1号", "2号", "3号", "4号", "最终确认版二", "P07", "上八下七印反", "resolved"} {
+	for _, needle := range []string{"1号", "2号", "3号", "4号", "最终确认版二", "P07", "上八下七印反", "resolved", "能按你这个目录点回那个视频第几分钟几秒"} {
 		if !strings.Contains(bundle.AgentMD, needle) {
 			t.Errorf("AGENT.md missing expected reconciliation detail %q", needle)
 		}
@@ -155,6 +155,7 @@ func TestCT26110BoardStateAndTimelineResolution(t *testing.T) {
 		"bi-recalc-single-bridge-price": workspace.BoardColumnBlocked,
 		"bi-s2-accessories-confirm":     workspace.BoardColumnBlocked,
 		"bi-verify-drawing-p17":         workspace.BoardColumnBlocked,
+		"bi-verify-video-jump":          workspace.BoardColumnBlocked,
 		"bi-send-p07-sample":            workspace.BoardColumnTodo,
 		"bi-send-s2-quote":              workspace.BoardColumnTodo,
 		"bi-resolved-xu-table":          workspace.BoardColumnResolved,
@@ -169,6 +170,33 @@ func TestCT26110BoardStateAndTimelineResolution(t *testing.T) {
 		}
 	}
 
+	wantDeadlines := map[string]string{
+		"bi-recalc-single-bridge-price": "",
+		"bi-s2-accessories-confirm":     "2026-12-18 晚",
+		"bi-verify-drawing-p17":         "",
+		"bi-verify-video-jump":          "",
+		"bi-send-p07-sample":            "2026-12-21 17:00",
+		"bi-send-s2-quote":              "",
+		"bi-resolved-xu-table":          "",
+	}
+	for id, wantDDL := range wantDeadlines {
+		if got := itemsByID[id].Deadline; got != wantDDL {
+			t.Errorf("board item %q deadline = %q, want %q", id, got, wantDDL)
+		}
+	}
+
+	videoJump := itemsByID["bi-verify-video-jump"]
+	if len(videoJump.RaisedEvidence) < 2 {
+		t.Errorf("bi-verify-video-jump should cite both transcript and sales note evidence, got %d", len(videoJump.RaisedEvidence))
+	}
+	if !strings.Contains(videoJump.Description, "能按你这个目录点回那个视频第几分钟几秒") {
+		t.Errorf("bi-verify-video-jump description should preserve verbatim client ask, got %q", videoJump.Description)
+	}
+
+	if got := itemsByID["bi-send-s2-quote"].DeliverablePath; got != "" {
+		t.Errorf("bi-send-s2-quote must omit deliverable_path until accessories are confirmed, got %q", got)
+	}
+
 	xuTable := itemsByID["bi-resolved-xu-table"]
 	if len(xuTable.RaisedEvidence) == 0 {
 		t.Error("resolved xu table item must keep raised_evidence from sales note")
@@ -181,9 +209,6 @@ func TestCT26110BoardStateAndTimelineResolution(t *testing.T) {
 	}
 
 	sampleTask := itemsByID["bi-send-p07-sample"]
-	if sampleTask.Deadline != "2026-12-21 17:00" {
-		t.Errorf("sample deliverable deadline = %q, want %q", sampleTask.Deadline, "2026-12-21 17:00")
-	}
 	if sampleTask.DeliverablePath != "deliverables/person-yuan/望桐桥P07巡查影像索引-样例.md" {
 		t.Errorf("unexpected sample deliverable_path %q", sampleTask.DeliverablePath)
 	}
@@ -196,7 +221,7 @@ func TestCT26110DeliverablesRedlinesAndAudits(t *testing.T) {
 		t.Fatalf("workspace.New failed: %v", err)
 	}
 
-	t.Run("P07 sample deliverable enforces white-label and scope redlines", func(t *testing.T) {
+	t.Run("P07 sample deliverable enforces white-label, scope redlines, and preserves jump ask", func(t *testing.T) {
 		samplePath := "deliverables/person-yuan/望桐桥P07巡查影像索引-样例.md"
 		content, err := mgr.ReadProjectMarkdown(ct26110ProjectID, samplePath)
 		if err != nil {
@@ -216,6 +241,8 @@ func TestCT26110DeliverablesRedlinesAndAudits(t *testing.T) {
 			"现场备注",
 			".mp4",
 			"00:",
+			"能按你这个目录点回那个视频第几分钟几秒",
+			"技术评估",
 		} {
 			if !strings.Contains(content, required) {
 				t.Errorf("P07 sample deliverable missing required element %q", required)
@@ -237,6 +264,7 @@ func TestCT26110DeliverablesRedlinesAndAudits(t *testing.T) {
 			"万元",
 			"沅砺",
 			"南渡",
+			"拖动至对应分秒",
 		} {
 			if strings.Contains(content, forbidden) {
 				t.Errorf("P07 sample deliverable must not contain forbidden term %q", forbidden)
@@ -268,15 +296,10 @@ func TestCT26110DeliverablesRedlinesAndAudits(t *testing.T) {
 		}
 	})
 
-	t.Run("every deliverable has passing firewall audit referencing known rules", func(t *testing.T) {
-		knownRules := make(map[string]bool)
-		for _, r := range bundle.Project.Guardrails {
-			knownRules[r.ID] = true
-		}
+	t.Run("every deliverable audit enforces recipient isolation and 100% applicable redline coverage", func(t *testing.T) {
+		peopleByID := make(map[string]workspace.Person, len(bundle.People.People))
 		for _, p := range bundle.People.People {
-			for _, r := range p.Boundaries {
-				knownRules[r.ID] = true
-			}
+			peopleByID[p.ID] = p
 		}
 
 		if len(bundle.Deliverables) != 3 {
@@ -287,18 +310,55 @@ func TestCT26110DeliverablesRedlinesAndAudits(t *testing.T) {
 			if !ok {
 				t.Fatalf("deliverable %q missing audit record in .audits.json", d.RelPath)
 			}
+			parts := strings.Split(d.RelPath, "/")
+			if len(parts) != 3 || parts[0] != "deliverables" {
+				t.Fatalf("unexpected deliverable path %q", d.RelPath)
+			}
+			bucket := parts[1]
+			if rec.RecipientID != bucket {
+				t.Errorf("audit record for %q has recipient_id=%q, want %q", d.RelPath, rec.RecipientID, bucket)
+			}
 			if !rec.Passed {
 				t.Errorf("audit record for %q should have passed=true", d.RelPath)
 			}
-			if len(rec.Checks) == 0 {
-				t.Errorf("audit record for %q must contain rule checks", d.RelPath)
+
+			allowedRules := make(map[string]workspace.RuleItem)
+			requiredRedlines := make(map[string]bool)
+			for _, r := range bundle.Project.Guardrails {
+				allowedRules[r.ID] = r
+				if r.Level == workspace.RuleLevelRedline {
+					requiredRedlines[r.ID] = true
+				}
 			}
+			if bucket != workspace.DeliverableSharedBucket {
+				recipient, exists := peopleByID[bucket]
+				if !exists {
+					t.Fatalf("deliverable %q references unknown person %q", d.RelPath, bucket)
+				}
+				for _, r := range recipient.Boundaries {
+					allowedRules[r.ID] = r
+					if r.Level == workspace.RuleLevelRedline {
+						requiredRedlines[r.ID] = true
+					}
+				}
+			}
+
+			seenChecks := make(map[string]bool, len(rec.Checks))
 			for _, check := range rec.Checks {
 				if !check.Passed {
 					t.Errorf("audit check %q on %q should pass", check.RuleID, d.RelPath)
 				}
-				if !knownRules[check.RuleID] {
-					t.Errorf("audit check on %q references unknown rule_id %q", d.RelPath, check.RuleID)
+				if seenChecks[check.RuleID] {
+					t.Errorf("audit on %q contains duplicate check for rule_id %q", d.RelPath, check.RuleID)
+				}
+				seenChecks[check.RuleID] = true
+				if _, ok := allowedRules[check.RuleID]; !ok {
+					t.Errorf("audit on %q references out-of-scope rule_id %q for recipient %q", d.RelPath, check.RuleID, bucket)
+				}
+			}
+			for redlineID := range requiredRedlines {
+				if !seenChecks[redlineID] {
+					t.Errorf("audit on %q missing required redline check %q", d.RelPath, redlineID)
 				}
 			}
 		}
