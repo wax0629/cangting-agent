@@ -18,72 +18,71 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	proj, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	people, err := s.readPeopleOrEmptyLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	sources, err := s.loadProjectSourcesLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	if req.Name != nil {
-		proj.Name = *req.Name
-	}
-	if req.ClientOrg != nil {
-		proj.ClientOrg = *req.ClientOrg
-	}
-	if req.PartnerOrg != nil {
-		proj.PartnerOrg = *req.PartnerOrg
-	}
-	if req.Status != nil {
-		proj.Status = *req.Status
-	}
-	if req.Stage != nil {
-		proj.Stage = *req.Stage
-	}
-	if req.Summary != nil {
-		proj.Summary = *req.Summary
-	}
-	if req.Workstreams != nil {
-		proj.Workstreams = slices.Clone(*req.Workstreams)
-	}
-	if req.Conflicts != nil {
-		proj.Conflicts = slices.Clone(*req.Conflicts)
-	}
-	if req.Guardrails != nil {
-		proj.Guardrails = slices.Clone(*req.Guardrails)
-	}
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
+		}
+		proj, err := s.mgr.ReadProject(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		people, err := s.readPeopleOrEmptyLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		sources, err := s.loadProjectSourcesLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	if err := workspace.ValidateProject(proj, people, sources); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-		return
-	}
-	if err := s.mgr.SaveProject(projectID, proj); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	saved, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		if req.Name != nil {
+			proj.Name = *req.Name
+		}
+		if req.ClientOrg != nil {
+			proj.ClientOrg = *req.ClientOrg
+		}
+		if req.PartnerOrg != nil {
+			proj.PartnerOrg = *req.PartnerOrg
+		}
+		if req.Status != nil {
+			proj.Status = *req.Status
+		}
+		if req.Stage != nil {
+			proj.Stage = *req.Stage
+		}
+		if req.Summary != nil {
+			proj.Summary = *req.Summary
+		}
+		if req.Workstreams != nil {
+			proj.Workstreams = slices.Clone(*req.Workstreams)
+		}
+		if req.Conflicts != nil {
+			proj.Conflicts = slices.Clone(*req.Conflicts)
+		}
+		if req.Guardrails != nil {
+			proj.Guardrails = slices.Clone(*req.Guardrails)
+		}
 
-	writeJSON(w, http.StatusOK, ProjectResponse{Project: saved})
+		if err := workspace.ValidateProject(proj, people, sources); err != nil {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		if err := s.mgr.SaveProject(projectID, proj); err != nil {
+			return apiResult{err: err}
+		}
+		saved, err := s.mgr.ReadProject(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+
+		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request) {
@@ -100,57 +99,59 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	proj, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	people, err := s.readPeopleOrEmptyLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	sources, err := s.loadProjectSourcesLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	foundIdx := -1
-	for i := range proj.CardUpdates {
-		if proj.CardUpdates[i].ID == updateID {
-			foundIdx = i
-			break
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
 		}
-	}
-	if foundIdx < 0 {
-		writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("card update %q not found in project %q", updateID, projectID))
-		return
-	}
+		proj, err := s.mgr.ReadProject(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		people, err := s.readPeopleOrEmptyLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		sources, err := s.loadProjectSourcesLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	proj.CardUpdates[foundIdx].Status = req.Status
-	if err := workspace.ValidateProject(proj, people, sources); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-		return
-	}
-	if err := s.mgr.SaveProject(projectID, proj); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	saved, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		foundIdx := -1
+		for i := range proj.CardUpdates {
+			if proj.CardUpdates[i].ID == updateID {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx < 0 {
+			return apiResult{
+				status:  http.StatusNotFound,
+				errCode: ErrCodeNotFound,
+				errMsg:  fmt.Sprintf("card update %q not found in project %q", updateID, projectID),
+			}
+		}
 
-	writeJSON(w, http.StatusOK, ProjectResponse{Project: saved})
+		proj.CardUpdates[foundIdx].Status = req.Status
+		if err := workspace.ValidateProject(proj, people, sources); err != nil {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		if err := s.mgr.SaveProject(projectID, proj); err != nil {
+			return apiResult{err: err}
+		}
+		saved, err := s.mgr.ReadProject(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+
+		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
@@ -167,50 +168,47 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 
 	candidate := workspace.PeopleFile{People: slices.Clone(*req.People)}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	proj, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	sources, err := s.loadProjectSourcesLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	if err := workspace.ValidatePeople(candidate, sources); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-		return
-	}
-	if err := checkCaseFoldPersonIDs(candidate); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-		return
-	}
-	if conflictMsg, err := s.checkPeopleReferencesLocked(projectID, proj, candidate); err != nil {
-		writeMappedError(w, err)
-		return
-	} else if conflictMsg != "" {
-		writeError(w, http.StatusConflict, ErrCodeConflict, conflictMsg)
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	if err := s.mgr.SavePeople(projectID, candidate); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	saved, err := s.mgr.ReadPeople(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
+		}
+		proj, err := s.mgr.ReadProject(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		sources, err := s.loadProjectSourcesLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		if err := workspace.ValidatePeople(candidate, sources); err != nil {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		if err := checkCaseFoldPersonIDs(candidate); err != nil {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		if conflictMsg, err := s.checkPeopleReferencesLocked(projectID, proj, candidate); err != nil {
+			return apiResult{err: err}
+		} else if conflictMsg != "" {
+			return apiResult{status: http.StatusConflict, errCode: ErrCodeConflict, errMsg: conflictMsg}
+		}
 
-	writeJSON(w, http.StatusOK, saved)
+		if err := s.mgr.SavePeople(projectID, candidate); err != nil {
+			return apiResult{err: err}
+		}
+		saved, err := s.mgr.ReadPeople(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+
+		return apiResult{status: http.StatusOK, payload: saved}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
@@ -225,45 +223,44 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	oldBoard, err := s.mgr.ReadBoard(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	people, err := s.readPeopleOrEmptyLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	sources, err := s.loadProjectSourcesLocked(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	candidate := applyUserBoardResolutionLocks(oldBoard, workspace.BoardFile{Items: slices.Clone(*req.Items)})
-	if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-		return
-	}
-	if err := s.mgr.SaveBoard(projectID, candidate); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	saved, err := s.mgr.ReadBoard(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
+		}
+		oldBoard, err := s.mgr.ReadBoard(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		people, err := s.readPeopleOrEmptyLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		sources, err := s.loadProjectSourcesLocked(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	writeJSON(w, http.StatusOK, saved)
+		candidate := applyUserBoardResolutionLocks(oldBoard, workspace.BoardFile{Items: slices.Clone(*req.Items)})
+		if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		if err := s.mgr.SaveBoard(projectID, candidate); err != nil {
+			return apiResult{err: err}
+		}
+		saved, err := s.mgr.ReadBoard(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+
+		return apiResult{status: http.StatusOK, payload: saved}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request) {
@@ -276,85 +273,101 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	fromBoard, err := s.mgr.ReadBoard(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	srcItem, ok := findBoardItemByID(fromBoard.Items, itemID)
-	if !ok {
-		writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("board item %q not found in project %q", itemID, projectID))
-		return
-	}
-	if srcItem.CrossProject == nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("board item %q is not marked as cross-project", itemID))
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	targetProjectID := strings.TrimSpace(req.TargetProjectID)
-	if targetProjectID == "" {
-		targetProjectID = strings.TrimSpace(srcItem.CrossProject.TargetProjectID)
-	}
-	if targetProjectID == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "target_project_id is required")
-		return
-	}
-	if srcItem.CrossProject.TargetProjectID != "" && srcItem.CrossProject.TargetProjectID != targetProjectID {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("board item %q targets project %q, not %q", itemID, srcItem.CrossProject.TargetProjectID, targetProjectID))
-		return
-	}
-	if projectID == targetProjectID {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("source and target project must differ (%q)", projectID))
-		return
-	}
-	if err := s.ensureExactProjectExistsLocked(targetProjectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
-	if err != nil {
-		if errors.Is(err, workspace.ErrAlreadyTransferred) {
-			toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
-			if toErr != nil {
-				writeMappedError(w, toErr)
-				return
-			}
-			existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
-			writeJSON(w, http.StatusOK, TransferBoardItemResponse{
-				SourceItem:     srcItem,
-				TargetItem:     existingTarget,
-				AlreadyApplied: true,
-			})
-			return
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
 		}
-		writeMappedError(w, err)
-		return
-	}
+		fromBoard, err := s.mgr.ReadBoard(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		srcItem, ok := findBoardItemByID(fromBoard.Items, itemID)
+		if !ok {
+			return apiResult{
+				status:  http.StatusNotFound,
+				errCode: ErrCodeNotFound,
+				errMsg:  fmt.Sprintf("board item %q not found in project %q", itemID, projectID),
+			}
+		}
+		if srcItem.CrossProject == nil {
+			return apiResult{
+				status:  http.StatusBadRequest,
+				errCode: ErrCodeInvalidInput,
+				errMsg:  fmt.Sprintf("board item %q is not marked as cross-project", itemID),
+			}
+		}
 
-	updatedFromBoard, err := s.mgr.ReadBoard(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	updatedSrc, ok := findBoardItemByID(updatedFromBoard.Items, itemID)
-	if !ok {
-		updatedSrc = srcItem
-	}
+		targetProjectID := strings.TrimSpace(req.TargetProjectID)
+		if targetProjectID == "" {
+			targetProjectID = strings.TrimSpace(srcItem.CrossProject.TargetProjectID)
+		}
+		if targetProjectID == "" {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: "target_project_id is required"}
+		}
+		if srcItem.CrossProject.TargetProjectID != "" && srcItem.CrossProject.TargetProjectID != targetProjectID {
+			return apiResult{
+				status:  http.StatusBadRequest,
+				errCode: ErrCodeInvalidInput,
+				errMsg:  fmt.Sprintf("board item %q targets project %q, not %q", itemID, srcItem.CrossProject.TargetProjectID, targetProjectID),
+			}
+		}
+		if projectID == targetProjectID {
+			return apiResult{
+				status:  http.StatusBadRequest,
+				errCode: ErrCodeInvalidInput,
+				errMsg:  fmt.Sprintf("source and target project must differ (%q)", projectID),
+			}
+		}
+		if err := s.ensureExactProjectExistsLocked(targetProjectID); err != nil {
+			return apiResult{err: err}
+		}
 
-	targetCopy := targetItem
-	writeJSON(w, http.StatusOK, TransferBoardItemResponse{
-		SourceItem:     updatedSrc,
-		TargetItem:     &targetCopy,
-		AlreadyApplied: false,
-	})
+		targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
+		if err != nil {
+			if errors.Is(err, workspace.ErrAlreadyTransferred) {
+				toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
+				if toErr != nil {
+					return apiResult{err: toErr}
+				}
+				existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
+				return apiResult{
+					status: http.StatusOK,
+					payload: TransferBoardItemResponse{
+						SourceItem:     srcItem,
+						TargetItem:     existingTarget,
+						AlreadyApplied: true,
+					},
+				}
+			}
+			return apiResult{err: err}
+		}
+
+		updatedFromBoard, err := s.mgr.ReadBoard(projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		updatedSrc, ok := findBoardItemByID(updatedFromBoard.Items, itemID)
+		if !ok {
+			updatedSrc = srcItem
+		}
+
+		targetCopy := targetItem
+		return apiResult{
+			status: http.StatusOK,
+			payload: TransferBoardItemResponse{
+				SourceItem:     updatedSrc,
+				TargetItem:     &targetCopy,
+				AlreadyApplied: false,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func applyUserBoardResolutionLocks(oldBoard, candidate workspace.BoardFile) workspace.BoardFile {
