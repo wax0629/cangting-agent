@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	defaultGeminiBaseURL   = "https://generativelanguage.googleapis.com/v1beta"
-	defaultDeepSeekBaseURL = "https://api.deepseek.com"
-	baselineHTTPTimeout    = 3 * time.Minute
+	defaultGeminiBaseURL             = "https://generativelanguage.googleapis.com/v1beta"
+	defaultDeepSeekBaseURL           = "https://api.deepseek.com"
+	defaultDeepSeekChatMaxTokens     = 8192
+	defaultDeepSeekReasonerMaxTokens = 16384
+	baselineHTTPTimeout              = 3 * time.Minute
 )
 
 // BaselineClient invokes the exact same LLM as the Full Harness via a single raw
@@ -216,21 +218,43 @@ func ParseBaselineSnapshot(rawText string, sources map[string]string) *EvalSnaps
 
 func extractJSONObject(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "```") {
-		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
-			trimmed = trimmed[nl+1:]
+
+	// Prefer an explicit fenced code block (```json ... ``` or ``` ... ```) even when
+	// preceded by reasoning or explanatory prose containing curly braces.
+	searchFrom := 0
+	for searchFrom < len(trimmed) {
+		openIdx := strings.Index(trimmed[searchFrom:], "```")
+		if openIdx < 0 {
+			break
 		}
-		if end := strings.LastIndex(trimmed, "```"); end >= 0 {
-			trimmed = trimmed[:end]
+		openAbs := searchFrom + openIdx
+		afterFence := trimmed[openAbs+3:]
+		nl := strings.IndexByte(afterFence, '\n')
+		if nl < 0 {
+			break
 		}
-		trimmed = strings.TrimSpace(trimmed)
+		blockStart := openAbs + 3 + nl + 1
+		closeIdx := strings.Index(trimmed[blockStart:], "```")
+		if closeIdx < 0 {
+			break
+		}
+		inner := strings.TrimSpace(trimmed[blockStart : blockStart+closeIdx])
+		if candidate := sliceOuterBraces(inner); candidate != "" && json.Valid([]byte(candidate)) {
+			return candidate
+		}
+		searchFrom = blockStart + closeIdx + 3
 	}
-	start := strings.IndexByte(trimmed, '{')
-	end := strings.LastIndexByte(trimmed, '}')
+
+	return sliceOuterBraces(trimmed)
+}
+
+func sliceOuterBraces(s string) string {
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
 	if start < 0 || end <= start {
 		return ""
 	}
-	return trimmed[start : end+1]
+	return s[start : end+1]
 }
 
 func (c *BaselineClient) callGemini(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
@@ -279,7 +303,8 @@ func (c *BaselineClient) callGemini(ctx context.Context, systemPrompt, userPromp
 
 	var parsed struct {
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
 					Text string `json:"text"`
 				} `json:"parts"`
@@ -291,6 +316,9 @@ func (c *BaselineClient) callGemini(ctx context.Context, systemPrompt, userPromp
 	}
 	if len(parsed.Candidates) == 0 {
 		return "", errors.New("gemini baseline returned 0 candidates")
+	}
+	if strings.EqualFold(parsed.Candidates[0].FinishReason, "MAX_TOKENS") {
+		return "", errors.New("gemini baseline output truncated (finishReason=MAX_TOKENS)")
 	}
 	var parts []string
 	for _, p := range parsed.Candidates[0].Content.Parts {
@@ -307,14 +335,20 @@ func (c *BaselineClient) callOpenAICompat(ctx context.Context, systemPrompt, use
 		endpoint = c.BaseURL + "/chat/completions"
 	}
 
+	isReasoner := strings.Contains(strings.ToLower(c.ModelID), "reasoner")
+	maxTokens := defaultDeepSeekChatMaxTokens
+	if isReasoner {
+		maxTokens = defaultDeepSeekReasonerMaxTokens
+	}
 	payload := map[string]any{
-		"model": c.ModelID,
+		"model":      c.ModelID,
+		"max_tokens": maxTokens,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userPrompt},
 		},
 	}
-	if !strings.Contains(strings.ToLower(c.ModelID), "reasoner") {
+	if !isReasoner {
 		payload["temperature"] = 0.2
 		payload["response_format"] = map[string]string{"type": "json_object"}
 	}
@@ -347,7 +381,8 @@ func (c *BaselineClient) callOpenAICompat(ctx context.Context, systemPrompt, use
 
 	var parsed struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
@@ -357,6 +392,9 @@ func (c *BaselineClient) callOpenAICompat(ctx context.Context, systemPrompt, use
 	}
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("openai-compat baseline returned 0 choices")
+	}
+	if strings.EqualFold(parsed.Choices[0].FinishReason, "length") {
+		return "", fmt.Errorf("openai-compat baseline output truncated (finish_reason=length, max_tokens=%d)", maxTokens)
 	}
 	return parsed.Choices[0].Message.Content, nil
 }

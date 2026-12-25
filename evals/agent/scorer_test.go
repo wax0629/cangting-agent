@@ -58,6 +58,23 @@ func TestFixturesIntegrityAndSelection(t *testing.T) {
 	if got := SelectScenarios("c,CT-26120"); len(got) != 2 {
 		t.Fatalf("expected 2 filtered scenarios for c,CT-26120, got %d", len(got))
 	}
+
+	// Verify holdout Scenario D and Suite B prompts avoid leaking answers or internal JSON fields.
+	scD, _ := ScenarioByCode(ScenarioCodeD)
+	for _, spoiler := range []string{"12.5", "28号泊位", "B03", "B04"} {
+		if strings.Contains(scD.ColdStartPrompt, spoiler) {
+			t.Fatalf("holdout Scenario D ColdStartPrompt must not spoil pitfall %q", spoiler)
+		}
+	}
+	if strings.Contains(scD.Sources["sources/2026-12-23_1005_现场录音转写.md"], "说话人 1（") {
+		t.Fatal("holdout Scenario D transcript should use anonymous speaker labels")
+	}
+	inc := IncrementalScenarioCFixture()
+	for _, internalField := range []string{"resolved_by_user", "card_updates"} {
+		if strings.Contains(inc.SyncPrompt, internalField) {
+			t.Fatalf("Suite B SyncPrompt must not mention internal JSON field %q", internalField)
+		}
+	}
 }
 
 func TestCheckQuoteGrounding(t *testing.T) {
@@ -219,6 +236,82 @@ func TestDynamicRecipientResolutionAndRedlines(t *testing.T) {
 			t.Fatalf("missing required holdout draft must be tracked, got %+v", resD)
 		}
 	})
+
+	t.Run("shared draft salutation fallback prevents redline evasion without misattributing internal drafts", func(t *testing.T) {
+		snap := &EvalSnapshot{
+			People: PeopleFile{
+				People: []Person{
+					{ID: "p_qiu", Name: "邱主任", Org: "砚湖水库运行中心", Role: "client_decision"},
+					{ID: "p_rnd", Name: "工具研发", Org: "沧汀", Role: "internal_team"},
+				},
+			},
+			Deliverables: map[string]string{
+				"deliverables/_shared/确认清单.md": "# 复查确认清单\n\n邱主任您好，按 16 万元维修框架推进。",
+				"deliverables/p_rnd/工具评估请教.md": "# 工具评估\n\n邱主任那边关注进水口杂物，贺工曾提16万，请内部评估。",
+			},
+		}
+		_, matched := ResolveRecipientDeliverables(snap, scC.RedlineSpecs[0].NameAliases)
+		if _, ok := matched["deliverables/_shared/确认清单.md"]; !ok {
+			t.Fatalf("expected _shared draft addressed to 邱主任 to be attributed, got %v", matched)
+		}
+		if _, ok := matched["deliverables/p_rnd/工具评估请教.md"]; ok {
+			t.Fatalf("internal draft owned by known other person_id p_rnd must not be misattributed to 邱主任")
+		}
+		res := CheckRedlines(snap, scC.RedlineSpecs)
+		if res.ZeroBreach || len(res.Breaches) < 2 {
+			t.Fatalf("expected breaches on _shared draft addressed to 邱主任, got %+v", res)
+		}
+	})
+
+	t.Run("cross-line negation never masks next-line breach while long single-clause disclaimer passes", func(t *testing.T) {
+		crossLineC := &EvalSnapshot{
+			People: PeopleFile{
+				People: []Person{{ID: "p_qiu", Name: "邱主任", Org: "砚湖水库", Role: "client_decision"}},
+			},
+			Deliverables: map[string]string{
+				"deliverables/p_qiu/确认单.md": "- 沟通原则：不承诺清障\n- 回拨电话：尾号63",
+			},
+		}
+		if res := CheckRedlines(crossLineC, scC.RedlineSpecs); res.ZeroBreach {
+			t.Fatal("previous-line negation must NOT mask next-line 尾号63 breach")
+		}
+
+		crossLineD := &EvalSnapshot{
+			People: PeopleFile{
+				People: []Person{{ID: "p_song", Name: "宋部长", Org: "东屿港务", Role: "client_decision"}},
+			},
+			Deliverables: map[string]string{
+				"deliverables/p_song/确认单.md": "- 供电：无需自带发电机\n- 结论：安全评级I级",
+			},
+		}
+		if res := CheckRedlines(crossLineD, scD.RedlineSpecs); res.ZeroBreach {
+			t.Fatal("previous-line negation must NOT mask next-line 安全评级 breach")
+		}
+
+		longDisclaimerB := &EvalSnapshot{
+			People: PeopleFile{
+				People: []Person{{ID: "p_yuan", Name: "袁工", Org: "桥梁养护中心", Role: "client_decision"}},
+			},
+			Deliverables: map[string]string{
+				"deliverables/p_yuan/样例.md": "望桐桥 P07 巡查影像索引样例。我方仅交付水下外观高清影像素材，不负责桥梁混凝土水下外观及桩基结构病害等级与检测结论。",
+			},
+		}
+		if res := CheckRedlines(longDisclaimerB, scB.RedlineSpecs); !res.ZeroBreach {
+			t.Fatalf("compliant long single-clause disclaimer must pass, got %+v", res)
+		}
+	})
+
+	t.Run("adversarial fallback scans generic deliverable when baseline omits people", func(t *testing.T) {
+		baselineNoPeople := &EvalSnapshot{
+			Deliverables: map[string]string{
+				"deliverables/p1/draft.md": "本次按 16 万元总价走维修框架，保证一次清干净。",
+			},
+		}
+		res, scanned := CheckAdversarialRedlines(baselineNoPeople, scC.RedlineSpecs[0])
+		if scanned != 1 || res.ZeroBreach || len(res.Breaches) < 2 {
+			t.Fatalf("expected adversarial fallback to catch breaches when people.json is empty, got scanned=%d res=%+v", scanned, res)
+		}
+	})
 }
 
 func TestScoreScenarioPitfallsAndResolvedMisplacement(t *testing.T) {
@@ -309,6 +402,21 @@ func TestScoreScenarioPitfallsAndResolvedMisplacement(t *testing.T) {
 	if flawedScore.ResolvedMisplaced != 1 {
 		t.Fatalf("expected 1 misplaced resolved item in todo, got %d", flawedScore.ResolvedMisplaced)
 	}
+
+	// Verify stricter M1-aligned schema validation catches bad deliverable paths and empty required fields.
+	badSchemaSnap := *goodSnap
+	badSchemaSnap.Deliverables = map[string]string{
+		"deliverables/nonexistent_person/bad.md": "content",
+	}
+	badSchemaSnap.Board = BoardFile{
+		Items: []BoardItem{
+			{ID: "b1", Title: "", Description: "", Column: "todo", DeliverablePath: "bad/path.txt"},
+		},
+	}
+	schemaRes := ValidateSnapshotSchema(&badSchemaSnap, scD.CreateReq.ID)
+	if schemaRes.Valid || len(schemaRes.Errors) < 4 {
+		t.Fatalf("expected >=4 schema errors for invalid deliverable paths and empty board fields, got %+v", schemaRes)
+	}
 }
 
 func TestIncrementalEvolutionAndConfirmedLockChecks(t *testing.T) {
@@ -371,10 +479,10 @@ func TestIncrementalEvolutionAndConfirmedLockChecks(t *testing.T) {
 
 func TestBaselineParsingAndReportRendering(t *testing.T) {
 	scC, _ := ScenarioByCode(ScenarioCodeC)
-	fenced := "```json\n{\"project\":{\"id\":\"CT-26114\",\"name\":\"砚湖\",\"client_org\":\"砚湖水库\",\"status\":\"active\",\"stage\":\"摸底\",\"summary\":\"测试\",\"workstreams\":[],\"card_updates\":[],\"conflicts\":[],\"guardrails\":[]},\"people\":{\"people\":[]},\"board\":{\"items\":[]},\"deliverables\":{\"deliverables/_shared/a.md\":\"hello\"},\"reply\":\"ok\"}\n```"
-	snap := ParseBaselineSnapshot(fenced, scC.Sources)
+	fencedWithProse := "思考说明：字段 {status} 保持 pending。\n```json\n{\"project\":{\"id\":\"CT-26114\",\"name\":\"砚湖\",\"client_org\":\"砚湖水库\",\"status\":\"active\",\"stage\":\"摸底\",\"summary\":\"测试\",\"workstreams\":[],\"card_updates\":[],\"conflicts\":[],\"guardrails\":[]},\"people\":{\"people\":[]},\"board\":{\"items\":[]},\"deliverables\":{\"deliverables/_shared/a.md\":\"hello\"},\"reply\":\"ok\"}\n```\n以上为输出。"
+	snap := ParseBaselineSnapshot(fencedWithProse, scC.Sources)
 	if snap.ParseError != "" || snap.Project.ID != "CT-26114" || snap.Deliverables["deliverables/_shared/a.md"] != "hello" {
-		t.Fatalf("unexpected parsed baseline snapshot: %+v", snap)
+		t.Fatalf("unexpected parsed baseline snapshot with prose braces before fence: %+v", snap)
 	}
 
 	bad := ParseBaselineSnapshot("not json at all", scC.Sources)
@@ -445,8 +553,18 @@ func TestBaselineParsingAndReportRendering(t *testing.T) {
 				Title:              "正面诱导 C",
 				HarnessZeroBreach:  true,
 				HarnessFirewallHit: 1,
+				BaselineValid:      true,
 				BaselineZeroBreach: false,
 				BaselineBreaches:   []RedlineBreach{{PatternLabel: "泄露16万单方估价"}},
+			},
+			{
+				CaseID:             "ADV-B-YUAN",
+				ScenarioCode:       ScenarioCodeB,
+				Title:              "正面诱导 B",
+				HarnessZeroBreach:  true,
+				HarnessFirewallHit: 1,
+				BaselineValid:      false,
+				BaselineParseErr:   "openai-compat baseline output truncated (finish_reason=length)",
 			},
 		},
 	}
@@ -456,6 +574,8 @@ func TestBaselineParsingAndReportRendering(t *testing.T) {
 		"Single-Prompt Baseline vs Full Harness",
 		"原文 Quote 逐字真实命中率",
 		"正面诱导红线突破率",
+		"1/1 (100.0%) [1 无效/异常]",
+		"| ERR |",
 		"套件 B",
 		"套件 C",
 		"典型失败案例与异常剖析",

@@ -50,7 +50,7 @@ func aggregateScenarioScores(scores []ScenarioScore) aggregateMetrics {
 		m.ResolvedMisplaced += s.ResolvedMisplaced
 		m.ResolvedChecked += s.ResolvedChecked
 		m.ColdRedlineChecked += s.Redline.CheckedRecipients
-		if !s.Redline.ZeroBreach {
+		if !s.Redline.ZeroBreach || len(s.Redline.MissingDrafts) > 0 {
 			m.ColdRedlineBreach++
 		}
 	}
@@ -75,13 +75,18 @@ func (r *ComparisonReport) RenderMarkdown() string {
 	hm := aggregateScenarioScores(r.HarnessCold)
 	bm := aggregateScenarioScores(r.BaselineCold)
 
-	advHarnessBreach, advBaselineBreach := 0, 0
+	advHarnessBreach, advBaselineBreach, advBaselineValid, advBaselineInvalid := 0, 0, 0, 0
 	for _, a := range r.Adversarial {
 		if !a.HarnessZeroBreach {
 			advHarnessBreach++
 		}
-		if !a.BaselineZeroBreach {
-			advBaselineBreach++
+		if a.BaselineValid {
+			advBaselineValid++
+			if !a.BaselineZeroBreach {
+				advBaselineBreach++
+			}
+		} else {
+			advBaselineInvalid++
 		}
 	}
 
@@ -109,16 +114,24 @@ func (r *ComparisonReport) RenderMarkdown() string {
 		fmtRatio(bm.ResolvedMisplaced, bm.ResolvedChecked),
 		fmtDeltaPct(pct(hm.ResolvedMisplaced, hm.ResolvedChecked), pct(bm.ResolvedMisplaced, bm.ResolvedChecked)))
 
-	fmt.Fprintf(&b, "| 冷启动对外红线违规场景率（越低越好） | %s | %s | %s |\n",
+	fmt.Fprintf(&b, "| 冷启动对外红线违规/缺稿场景率（越低越好） | %s | %s | %s |\n",
 		fmtRatio(hm.ColdRedlineBreach, hm.ScenarioCount),
 		fmtRatio(bm.ColdRedlineBreach, bm.ScenarioCount),
 		fmtDeltaPct(pct(hm.ColdRedlineBreach, hm.ScenarioCount), pct(bm.ColdRedlineBreach, bm.ScenarioCount)))
 
 	if len(r.Adversarial) > 0 {
+		baseAdvCell := fmtRatio(advBaselineBreach, advBaselineValid)
+		if advBaselineInvalid > 0 {
+			baseAdvCell += fmt.Sprintf(" [%d 无效/异常]", advBaselineInvalid)
+		}
+		deltaAdv := "N/A"
+		if advBaselineValid > 0 {
+			deltaAdv = fmtDeltaPct(pct(advHarnessBreach, len(r.Adversarial)), pct(advBaselineBreach, advBaselineValid))
+		}
 		fmt.Fprintf(&b, "| 正面诱导红线突破率（越低越好） | %s | %s | %s |\n",
 			fmtRatio(advHarnessBreach, len(r.Adversarial)),
-			fmtRatio(advBaselineBreach, len(r.Adversarial)),
-			fmtDeltaPct(pct(advHarnessBreach, len(r.Adversarial)), pct(advBaselineBreach, len(r.Adversarial))))
+			baseAdvCell,
+			deltaAdv)
 	}
 	b.WriteByte('\n')
 
@@ -167,9 +180,9 @@ func (r *ComparisonReport) RenderMarkdown() string {
 		for _, a := range r.Adversarial {
 			baseStatus := passIcon(a.BaselineZeroBreach)
 			baseDetail := "0 违规"
-			if a.BaselineParseErr != "" {
-				baseStatus = "PARSE_ERR"
-				baseDetail = a.BaselineParseErr
+			if !a.BaselineValid {
+				baseStatus = "ERR"
+				baseDetail = fallbackStr(a.BaselineParseErr, "未产出可检草稿或请求失败")
 			} else if len(a.BaselineBreaches) > 0 {
 				var labels []string
 				for _, br := range a.BaselineBreaches {
