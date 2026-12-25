@@ -1,0 +1,80 @@
+{
+  "records": {
+    "deliverables/person-yuan/望桐桥P07巡查影像索引-样例.md": {
+      "checked_at": "2026-12-18T16:30:00+08:00",
+      "recipient_id": "person-yuan",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "gr-white-label-sample",
+          "rule_summary": "渠道白牌保护（零「沧汀」公司名）且显式标明「样例」",
+          "passed": true,
+          "note": "全文未出现我方及供应商公司名，标题、说明与表格各行均显式标明「样例」及尚未进场实拍提示"
+        },
+        {
+          "rule_id": "rule-yuan-no-conclusion",
+          "rule_summary": "严禁出现病害等级、检测结论或评定结论",
+          "passed": true,
+          "note": "严格限定为水下巡查影像位置与视频时间点客观归档目录，未混入任何病害等级或检测评定结论"
+        },
+        {
+          "rule_id": "rule-yuan-no-equipment-price",
+          "rule_summary": "严禁夹带汐眼 S2 设备价格或代理采购报价",
+          "passed": true,
+          "note": "全文未出现设备型号、购机价格或面向沅砺工程的报价信息"
+        },
+        {
+          "rule_id": "rule-xu-no-expiring-links",
+          "rule_summary": "按许工 7 列脱敏小表呈现原始文件名与视频时间点，不含过期链接",
+          "passed": true,
+          "note": "7 列结构与许工《望桐桥巡查影像索引.xlsx》完全一致，采用本地原始视频命名与起止分秒标注"
+        },
+        {
+          "rule_id": "rule-yuan-no-entry-yet",
+          "rule_summary": "聚焦望桐桥 P07 例会样张，不催进场且不提暂缓的南渡桥",
+          "passed": true,
+          "note": "仅覆盖望桐桥 P07 示意目录，未提及下周二进场或南渡桥"
+        }
+      ]
+    },
+    "deliverables/person-he/贺旭配合跟进沟通草稿.md": {
+      "checked_at": "2026-12-18T16:35:00+08:00",
+      "recipient_id": "person-he",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-he-white-label",
+          "rule_summary": "确认转交袁工的样张已完成白牌去公司名与「样例」标注",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-he-separate-s2-quote",
+          "rule_summary": "明确汐眼 S2 设备报价单独发贺旭且抬头开沅砺工程，待确认配件后定稿",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-he-no-premature-price",
+          "rule_summary": "不口头承诺未经闫姐核定的单桥含差旅服务报价",
+          "passed": true
+        }
+      ]
+    },
+    "deliverables/person-yan/望桐桥单桥含差旅核价请教.md": {
+      "checked_at": "2026-12-18T16:40:00+08:00",
+      "recipient_id": "person-yan",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-yan-clarify-scope-and-travel",
+          "rule_summary": "清晰交代原 6.8 万两桥不含差旅口径、单跑望桐桥范围缩减及差旅单列/含入请示",
+          "passed": true
+        },
+        {
+          "rule_id": "gr-separate-s2-quote",
+          "rule_summary": "同步说明沅砺自购汐眼 S2 设备作为独立商机分线报价",
+          "passed": true
+        }
+      ]
+    }
+  }
+}

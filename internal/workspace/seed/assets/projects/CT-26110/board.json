@@ -1,0 +1,130 @@
+{
+  "items": [
+    {
+      "id": "bi-recalc-single-bridge-price",
+      "title": "向商务闫姐重核单跑望桐桥含差旅服务价格",
+      "description": "原项目卡 6.8 万元系望桐、南渡两座桥不含差旅的口头粗估；现南渡桥暂缓、仅先推进望桐桥 1 座，需找内部商务闫姐重核单桥基础服务费与差旅费核算口径。",
+      "column": "blocked",
+      "target_person_id": "person-yan",
+      "deadline": "2026-12-21 12:00",
+      "deliverable_path": "deliverables/person-yan/望桐桥单桥含差旅核价请教.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-18_现场录音转写.md",
+          "quote": "您小点声，六八那个上回是您问我如果两个地方跑一次，大概怎么弄，我还没让他们算出差。"
+        },
+        {
+          "source_path": "sources/2026-12-18_销售随记.md",
+          "quote": "6万8算的两座，只跑望桐怎么算？问闫姐"
+        }
+      ]
+    },
+    {
+      "id": "bi-s2-accessories-confirm",
+      "title": "待贺旭晚间确认沅砺自购汐眼 S2 选配配件需求",
+      "description": "贺旭表示需先向现场作业同事确认除汐眼 S2 标准包外还需加配的配件，待其晚间微信回复后再核定配置清单并出具单独报价单。",
+      "column": "blocked",
+      "target_person_id": "person-he",
+      "deadline": "2026-12-18 晚",
+      "deliverable_path": "deliverables/person-he/贺旭配合跟进沟通草稿.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "行。你们自己用的话，按上回那套标准包报？"
+        },
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "我问问我们干活的，他们还提了个什么配件，晚上回你"
+        }
+      ]
+    },
+    {
+      "id": "bi-verify-drawing-p17",
+      "title": "核对群文件《最终确认版二》第 17 页桥墩平面图（注意上八下七印反）",
+      "description": "从项目群获取许工上传的《最终确认版二》并翻至第 17 页（17 为页码而非 17 号墩），校正平面图上八下七印反问题，确认望桐桥 P07 七号墩真实上下游与四面朝向基准。",
+      "column": "blocked",
+      "target_person_id": "person-xu",
+      "deadline": "2026-12-21 12:00",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-18_现场录音转写.md",
+          "quote": "十七页，页码！等下。哎这张咋还是老的，他们昨天换给我。我发过群文件的，叫那个，最终确认版二。"
+        },
+        {
+          "source_path": "sources/2026-12-18_现场录音转写.md",
+          "quote": "上面那个写个八，下面是七。先看七嘛！这边平面图它印出来反着的，你那个把它转一转。"
+        },
+        {
+          "source_path": "sources/2026-12-18_销售随记.md",
+          "quote": "望桐桥，群里找“最终确认版二”，17页"
+        }
+      ]
+    },
+    {
+      "id": "bi-send-p07-sample",
+      "title": "周一 17:00 前经贺旭提交《望桐桥 P07 巡查影像索引（样例）》",
+      "description": "按许工提供的 7 列脱敏小表制作一页《望桐桥 P07 巡查影像索引（样例）》发给贺旭转交袁工带去周二例会：须零公司名（白牌）、显式标明「样例」、含本地原始文件名与视频时间点、零病害等级/检测结论/评定结论及零设备价格。",
+      "column": "todo",
+      "target_person_id": "person-yuan",
+      "deadline": "2026-12-21 17:00",
+      "deliverable_path": "deliverables/person-yuan/望桐桥P07巡查影像索引-样例.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-18_现场录音转写.md",
+          "quote": "周一五点前我传给贺工一版，他转您。"
+        },
+        {
+          "source_path": "sources/2026-12-18_销售随记.md",
+          "quote": "周一5点前给贺工一页，记得写样例"
+        },
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "公司名先别放，我拿去给袁工看下"
+        }
+      ]
+    },
+    {
+      "id": "bi-send-s2-quote",
+      "title": "待配件确认后单独向贺旭发送抬头为沅砺工程的汐眼 S2 设备报价单",
+      "description": "待贺旭晚间确认现场同事所需选配配件后，按汐眼 S2 标准包加对应选配件单独出具抬头开「沅砺工程服务有限公司」的设备报价单发给贺旭，严禁混入面向袁工的巡查样例材料。",
+      "column": "todo",
+      "target_person_id": "person-he",
+      "deadline": "2026-12-21 17:00",
+      "deliverable_path": "deliverables/person-he/贺旭配合跟进沟通草稿.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-14_原项目卡.md",
+          "quote": "S2 的彩页之前寄过了，贺工说机器价格也给他一份，以后不一定每次都找人来拍。"
+        },
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "机器那个价单独发我哈，抬头开沅砺，别放袁工那份里"
+        }
+      ]
+    },
+    {
+      "id": "bi-resolved-xu-table",
+      "title": "催要许工巡查影像索引小表模板",
+      "description": "12/18 11:58 随记记录尚未收到许工小表拟催促贺工；同日 13:46 贺旭已在微信发来许工的《望桐桥巡查影像索引.xlsx》7 列节选（预填望桐桥 P07），该旧疑问已自动消解。",
+      "column": "resolved",
+      "target_person_id": "person-xu",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-18_销售随记.md",
+          "quote": "许工那个小表还没收到，催下贺工"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "📎 `望桐桥巡查影像索引.xlsx`（以下为内容节选）"
+        },
+        {
+          "source_path": "sources/2026-12-18_微信-贺旭.md",
+          "quote": "小许刚发我的。他填了个7号，你们照这个做一页就行"
+        }
+      ],
+      "resolution_note": "已于 2026-12-18 13:46 经贺旭微信收到许工发来的《望桐桥巡查影像索引.xlsx》7 列脱敏小表节选（桥名、桥墩编号、朝向、拍摄时间、原始文件名、视频时间点、现场备注），无需再催。"
+    }
+  ]
+}
