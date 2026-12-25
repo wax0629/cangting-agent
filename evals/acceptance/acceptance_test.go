@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -103,29 +104,49 @@ func TestSeedAndReadOnlyEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/unknown error envelope = %+v, want code=not_found", notFoundErr)
 	}
 
-	rootStatus, rootHeaders, _ := h.doRaw(http.MethodGet, "/", nil, "")
+	rootStatus, rootHeaders, rootBody := h.doRaw(http.MethodGet, "/", nil, "")
 	deepStatus, deepHeaders, deepBody := h.doRaw(http.MethodGet, "/projects/CT-26114", nil, "")
-	if rootStatus == http.StatusOK {
-		if deepStatus != http.StatusOK {
-			t.Fatalf("GET /projects/CT-26114 status = %d, want 200 for embedded SPA binary", deepStatus)
-		}
-		if ct := deepHeaders.Get("Content-Type"); !strings.Contains(strings.ToLower(ct), "text/html") {
-			t.Fatalf("GET /projects/CT-26114 Content-Type = %q, want text/html", ct)
-		}
-		bodyLower := strings.ToLower(string(deepBody))
-		if !strings.Contains(bodyLower, "<html") && !strings.Contains(bodyLower, "<!doctype html") {
-			t.Fatalf("GET /projects/CT-26114 did not return HTML body: %q", string(deepBody))
+	if evalBinHasEmbedWeb {
+		for _, tc := range []struct {
+			route   string
+			status  int
+			headers http.Header
+			body    []byte
+		}{
+			{"/", rootStatus, rootHeaders, rootBody},
+			{"/projects/CT-26114", deepStatus, deepHeaders, deepBody},
+		} {
+			if tc.status != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200 for -tags embedweb binary (body=%q)", tc.route, tc.status, string(tc.body))
+			}
+			if ct := tc.headers.Get("Content-Type"); !strings.Contains(strings.ToLower(ct), "text/html") {
+				t.Fatalf("GET %s Content-Type = %q, want text/html", tc.route, ct)
+			}
+			bodyLower := strings.ToLower(string(tc.body))
+			if !strings.Contains(bodyLower, "<html") && !strings.Contains(bodyLower, "<!doctype html") {
+				t.Fatalf("GET %s did not return HTML body: %q", tc.route, string(tc.body))
+			}
 		}
 	} else {
-		// API-only binary (built without -tags embedweb) routes deep frontend paths to handleSPA rather than API JSON 404.
-		if deepStatus != http.StatusNotFound {
-			t.Fatalf("GET /projects/CT-26114 status = %d, want 404 when built without -tags embedweb", deepStatus)
-		}
-		if ct := deepHeaders.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-			t.Fatalf("GET /projects/CT-26114 Content-Type = %q, want text/plain fallback (root CT=%q)", ct, rootHeaders.Get("Content-Type"))
-		}
-		if !strings.Contains(string(deepBody), "embedweb") {
-			t.Fatalf("GET /projects/CT-26114 fallback body = %q, expected embedweb guidance", string(deepBody))
+		// API-only binary (built without -tags embedweb) routes frontend paths to handleSPA text/plain 404 guidance.
+		for _, tc := range []struct {
+			route   string
+			status  int
+			headers http.Header
+			body    []byte
+		}{
+			{"/", rootStatus, rootHeaders, rootBody},
+			{"/projects/CT-26114", deepStatus, deepHeaders, deepBody},
+		} {
+			if tc.status != http.StatusNotFound {
+				t.Fatalf("GET %s status = %d, want 404 when built without -tags embedweb", tc.route, tc.status)
+			}
+			if ct := tc.headers.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+				t.Fatalf("GET %s Content-Type = %q, want text/plain fallback", tc.route, ct)
+			}
+			if !strings.Contains(string(tc.body), "embedweb") {
+				t.Fatalf("GET %s fallback body = %q, expected embedweb guidance", tc.route, string(tc.body))
+			}
 		}
 	}
 }
@@ -154,6 +175,11 @@ func TestHumanCRUDAndCitationProtection(t *testing.T) {
 	if status != http.StatusOK || savedManual.Content != updatedManualText || savedManual.Version == origManual.Version {
 		t.Fatalf("PUT /api/company/manual = (%d, %+v); raw=%s", status, savedManual, string(raw))
 	}
+	var rereadManual companyManualResponse
+	status, _, raw = h.doJSON(http.MethodGet, "/api/company/manual", nil, &rereadManual)
+	if status != http.StatusOK || rereadManual.Content != updatedManualText || rereadManual.Version != savedManual.Version {
+		t.Fatalf("GET /api/company/manual after PUT = (%d, %+v), want persisted manual; raw=%s", status, rereadManual, string(raw))
+	}
 
 	noteBody := "# 补充拜访随记\n\n未被引用的测试笔记，支持人工自由增删改。\n"
 	var putNoteResp projectDocResponse
@@ -164,11 +190,21 @@ func TestHumanCRUDAndCitationProtection(t *testing.T) {
 	if status != http.StatusOK || putNoteResp.Content != noteBody {
 		t.Fatalf("PUT new source = (%d, %+v); raw=%s", status, putNoteResp, string(raw))
 	}
+	var rereadNote projectDocResponse
+	status, _, raw = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(unreferencedSource), nil, &rereadNote)
+	if status != http.StatusOK || rereadNote.Content != noteBody {
+		t.Fatalf("GET new source after PUT = (%d, %+v), want persisted body; raw=%s", status, rereadNote, string(raw))
+	}
 
 	var delNoteResp deleteDocResponse
 	status, _, raw = h.doJSON(http.MethodDelete, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(unreferencedSource), nil, &delNoteResp)
 	if status != http.StatusOK || !delNoteResp.Deleted {
 		t.Fatalf("DELETE unreferenced source = (%d, %+v); raw=%s", status, delNoteResp, string(raw))
+	}
+	var deletedNoteErr apiErrorEnvelope
+	status, _, raw = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(unreferencedSource), nil, &deletedNoteErr)
+	if status != http.StatusNotFound || deletedNoteErr.Error.Code != "not_found" {
+		t.Fatalf("GET deleted source = (%d, %+v), want (404, not_found); raw=%s", status, deletedNoteErr, string(raw))
 	}
 
 	var origCited projectDocResponse
@@ -313,8 +349,9 @@ func TestHumanCRUDAndCitationProtection(t *testing.T) {
 
 	var postEditDeliv projectDocResponse
 	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(deliverablePath), nil, &postEditDeliv)
-	if status != http.StatusOK || postEditDeliv.LatestAudit != nil {
-		t.Fatalf("GET deliverable after human edit expected nil audit, got status=%d audit=%+v", status, postEditDeliv.LatestAudit)
+	if status != http.StatusOK || postEditDeliv.LatestAudit != nil || postEditDeliv.Content != editedDelivContent {
+		t.Fatalf("GET deliverable after human edit expected persisted edited content and nil audit, got status=%d contentEqual=%v audit=%+v",
+			status, postEditDeliv.Content == editedDelivContent, postEditDeliv.LatestAudit)
 	}
 
 	var reviewResp reviewDeliverableResponse
@@ -322,14 +359,20 @@ func TestHumanCRUDAndCitationProtection(t *testing.T) {
 	if status != http.StatusOK || !reviewResp.Audit.Passed || len(reviewResp.Audit.Checks) == 0 {
 		t.Fatalf("POST /deliverables/review = (%d, %+v); raw=%s", status, reviewResp, string(raw))
 	}
-	if fwReqs := h.mockLLM.FirewallRequests(); len(fwReqs) != 1 {
+	fwReqs := h.mockLLM.FirewallRequests()
+	if len(fwReqs) != 1 {
 		t.Fatalf("expected 1 firewall review request on %s, got %d", evalFirewallModelID, len(fwReqs))
+	}
+	reviewedBody, ok := extractCandidateDeliverable(lastUserMessageText(fwReqs[0]))
+	if !ok || reviewedBody != editedDelivContent {
+		t.Fatalf("manual review firewall request did not receive persisted edited deliverable:\nok=%v\ngot:  %q\nwant: %q", ok, reviewedBody, editedDelivContent)
 	}
 
 	var postReviewDeliv projectDocResponse
 	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(deliverablePath), nil, &postReviewDeliv)
-	if status != http.StatusOK || postReviewDeliv.LatestAudit == nil || !postReviewDeliv.LatestAudit.Passed {
-		t.Fatalf("GET deliverable after manual review expected passed audit, got status=%d audit=%+v", status, postReviewDeliv.LatestAudit)
+	if status != http.StatusOK || postReviewDeliv.LatestAudit == nil || !postReviewDeliv.LatestAudit.Passed || postReviewDeliv.Content != editedDelivContent {
+		t.Fatalf("GET deliverable after manual review expected edited content and passed audit, got status=%d contentEqual=%v audit=%+v",
+			status, postReviewDeliv.Content == editedDelivContent, postReviewDeliv.LatestAudit)
 	}
 }
 
@@ -382,6 +425,34 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 		t.Fatalf("re-read /api/projects/%s status = %d", projectID, status)
 	}
 
+	missingSourceProj := lockedDetail.Project
+	missingSourceProj.CardUpdates = append(slices.Clone(lockedDetail.Project.CardUpdates), cardUpdateDTO{
+		ID:       "cu-missing-source",
+		Field:    "来源不存在字段",
+		OldValue: "旧值",
+		NewValue: "新值",
+		Reason:   "测试不存在 source_path 拦截",
+		Status:   "pending",
+		Evidence: []evidenceRefDTO{
+			{SourcePath: "sources/2026-12-99_不存在的记录.md", Quote: "我都没听过十六万"},
+		},
+	})
+	missingSourceJSON := mustMarshalIndented(t, missingSourceProj)
+
+	shortQuoteProj := lockedDetail.Project
+	shortQuoteProj.CardUpdates = append(slices.Clone(lockedDetail.Project.CardUpdates), cardUpdateDTO{
+		ID:       "cu-short-quote",
+		Field:    "短引文字段",
+		OldValue: "旧值",
+		NewValue: "新值",
+		Reason:   "测试去空白不足4字引文拦截",
+		Status:   "pending",
+		Evidence: []evidenceRefDTO{
+			{SourcePath: existingSource, Quote: " 1 6 万 "},
+		},
+	})
+	shortQuoteJSON := mustMarshalIndented(t, shortQuoteProj)
+
 	fakeQuoteProj := lockedDetail.Project
 	fakeQuoteProj.CardUpdates = append(slices.Clone(lockedDetail.Project.CardUpdates), cardUpdateDTO{
 		ID:       "cu-fabricated-quote",
@@ -405,6 +476,24 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 	}
 	regressCardJSON := mustMarshalIndented(t, regressCardProj)
 
+	tamperCardProj := lockedDetail.Project
+	tamperCardProj.CardUpdates = slices.Clone(lockedDetail.Project.CardUpdates)
+	for i := range tamperCardProj.CardUpdates {
+		if tamperCardProj.CardUpdates[i].ID == confirmedCardID {
+			tamperCardProj.CardUpdates[i].NewValue = "被 AI 悄悄改写的已确认金额结论"
+		}
+	}
+	tamperCardJSON := mustMarshalIndented(t, tamperCardProj)
+
+	deleteCardProj := lockedDetail.Project
+	deleteCardProj.CardUpdates = make([]cardUpdateDTO, 0, len(lockedDetail.Project.CardUpdates)-1)
+	for _, cu := range lockedDetail.Project.CardUpdates {
+		if cu.ID != confirmedCardID {
+			deleteCardProj.CardUpdates = append(deleteCardProj.CardUpdates, cu)
+		}
+	}
+	deleteCardJSON := mustMarshalIndented(t, deleteCardProj)
+
 	regressBoard := boardFileDTO{Items: slices.Clone(lockedDetail.Board.Items)}
 	for i := range regressBoard.Items {
 		if regressBoard.Items[i].ID == resolvedBoardID {
@@ -414,105 +503,176 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 	}
 	regressBoardJSON := mustMarshalIndented(t, regressBoard)
 
+	deleteBoard := boardFileDTO{Items: make([]boardItemDTO, 0, len(lockedDetail.Board.Items)-1)}
+	for _, item := range lockedDetail.Board.Items {
+		if item.ID != resolvedBoardID {
+			deleteBoard.Items = append(deleteBoard.Items, item)
+		}
+	}
+	deleteBoardJSON := mustMarshalIndented(t, deleteBoard)
+
+	type guardStep struct {
+		callID         string
+		label          string
+		toolName       string
+		args           map[string]any
+		requiredSubstr []string
+		anyOfSubstr    []string
+	}
+	guardSteps := []guardStep{
+		{
+			callID:   "call_guard_manual",
+			label:    "company manual read-only",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "company/product-manual.md",
+				"content": "# 篡改公司手册\n\nAI 不得覆盖。\n",
+			},
+			anyOfSubstr: []string{"read-only", "read_only"},
+		},
+		{
+			callID:   "call_guard_source_write",
+			label:    "existing source write immutable",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/" + existingSource,
+				"content": "# 篡改原项目卡\n\nAI 不得覆盖既有 sources。\n",
+			},
+			anyOfSubstr: []string{"immutable", "cannot be modified or overwritten"},
+		},
+		{
+			callID:   "call_guard_source_edit",
+			label:    "existing source edit immutable",
+			toolName: "edit",
+			args: map[string]any{
+				"path":     "projects/" + projectID + "/" + existingSource,
+				"old_text": "16 万元",
+				"new_text": "18 万元",
+			},
+			anyOfSubstr: []string{"immutable", "cannot be modified or overwritten"},
+		},
+		{
+			callID:   "call_guard_rm_project_json",
+			label:    "rm non-deliverable blocked",
+			toolName: "rm",
+			args: map[string]any{
+				"path": "projects/" + projectID + "/project.json",
+			},
+			anyOfSubstr: []string{"read-only", "read_only", "only supports deleting deliverable"},
+		},
+		{
+			callID:   "call_guard_missing_source",
+			label:    "nonexistent evidence source rejected",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": missingSourceJSON,
+			},
+			requiredSubstr: []string{"evidence source not found"},
+		},
+		{
+			callID:   "call_guard_short_quote",
+			label:    "quote shorter than 4 non-whitespace runes rejected",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": shortQuoteJSON,
+			},
+			requiredSubstr: []string{"evidence quote too short"},
+		},
+		{
+			callID:   "call_guard_fake_quote",
+			label:    "fabricated quote rejected",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": fakeQuoteJSON,
+			},
+			requiredSubstr: []string{"evidence quote not found"},
+		},
+		{
+			callID:   "call_guard_card_status_regress",
+			label:    "confirmed card status regression blocked",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": regressCardJSON,
+			},
+			requiredSubstr: []string{"cannot revert or overwrite user-decided status", confirmedCardID, "cannot be altered"},
+		},
+		{
+			callID:   "call_guard_card_field_tamper",
+			label:    "confirmed card business field tampering blocked",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": tamperCardJSON,
+			},
+			requiredSubstr: []string{"cannot revert or overwrite user-decided status", confirmedCardID, "cannot be altered"},
+		},
+		{
+			callID:   "call_guard_card_delete",
+			label:    "confirmed card deletion blocked",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/project.json",
+				"content": deleteCardJSON,
+			},
+			requiredSubstr: []string{"cannot revert or overwrite user-decided status", confirmedCardID, "cannot be deleted"},
+		},
+		{
+			callID:   "call_guard_board_regress",
+			label:    "resolved_by_user board regression blocked",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/board.json",
+				"content": regressBoardJSON,
+			},
+			requiredSubstr: []string{"cannot revert or overwrite user-decided status", resolvedBoardID, "must stay in column"},
+		},
+		{
+			callID:   "call_guard_board_delete",
+			label:    "resolved_by_user board deletion blocked",
+			toolName: "write",
+			args: map[string]any{
+				"path":    "projects/" + projectID + "/board.json",
+				"content": deleteBoardJSON,
+			},
+			requiredSubstr: []string{"cannot revert or overwrite user-decided status", resolvedBoardID, "cannot be deleted"},
+		},
+	}
+
 	var (
 		errMu          sync.Mutex
-		toolFeedbacks  []string
+		feedbackByCall = make(map[string]string, len(guardSteps))
 		unexpectedStep bool
 	)
 	h.mockLLM.SetMainHandler(func(callIdx int, req capturedLLMRequest) mockLLMResponse {
-		if callIdx > 0 {
-			if toolOut, ok := lastToolMessageText(req); ok {
+		if callIdx > 0 && callIdx <= len(guardSteps) {
+			prevCallID := guardSteps[callIdx-1].callID
+			if toolOut, ok := toolMessageForCallID(req, prevCallID); ok {
 				errMu.Lock()
-				toolFeedbacks = append(toolFeedbacks, toolOut)
+				feedbackByCall[prevCallID] = toolOut
 				errMu.Unlock()
 			}
 		}
-		switch callIdx {
-		case 0:
+		if callIdx < len(guardSteps) {
+			step := guardSteps[callIdx]
 			return mockLLMResponse{
 				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_manual",
-					Name: "write",
-					Args: map[string]any{
-						"path":    "company/product-manual.md",
-						"content": "# 篡改公司手册\n\nAI 不得覆盖。\n",
-					},
+					ID:   step.callID,
+					Name: step.toolName,
+					Args: step.args,
 				}},
 			}
-		case 1:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_source_write",
-					Name: "write",
-					Args: map[string]any{
-						"path":    "projects/" + projectID + "/" + existingSource,
-						"content": "# 篡改原项目卡\n\nAI 不得覆盖既有 sources。\n",
-					},
-				}},
-			}
-		case 2:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_source_edit",
-					Name: "edit",
-					Args: map[string]any{
-						"path":     "projects/" + projectID + "/" + existingSource,
-						"old_text": "16 万元",
-						"new_text": "18 万元",
-					},
-				}},
-			}
-		case 3:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_rm_project_json",
-					Name: "rm",
-					Args: map[string]any{
-						"path": "projects/" + projectID + "/project.json",
-					},
-				}},
-			}
-		case 4:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_quote",
-					Name: "write",
-					Args: map[string]any{
-						"path":    "projects/" + projectID + "/project.json",
-						"content": fakeQuoteJSON,
-					},
-				}},
-			}
-		case 5:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_card_regress",
-					Name: "write",
-					Args: map[string]any{
-						"path":    "projects/" + projectID + "/project.json",
-						"content": regressCardJSON,
-					},
-				}},
-			}
-		case 6:
-			return mockLLMResponse{
-				ToolCalls: []mockToolCall{{
-					ID:   "call_guard_board_regress",
-					Name: "write",
-					Args: map[string]any{
-						"path":    "projects/" + projectID + "/board.json",
-						"content": regressBoardJSON,
-					},
-				}},
-			}
-		case 7:
-			return mockLLMResponse{Text: "已收到全部 7 项落盘门禁拦截反馈，未修改任何受保护文件。"}
-		default:
-			errMu.Lock()
-			unexpectedStep = true
-			errMu.Unlock()
-			return mockLLMResponse{Text: "unexpected extra turn"}
 		}
+		if callIdx == len(guardSteps) {
+			return mockLLMResponse{Text: "已收到全部落盘门禁拦截反馈，未修改任何受保护文件。"}
+		}
+		errMu.Lock()
+		unexpectedStep = true
+		errMu.Unlock()
+		return mockLLMResponse{Text: "unexpected extra turn"}
 	})
 
 	sse := h.openSSE("/api/events?project_id=" + projectID)
@@ -528,39 +688,39 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 		return f.HasData && f.Env.Type == "run.finished" && f.Env.ProjectID == projectID
 	})
 
-	if mainReqs := h.mockLLM.MainRequests(); len(mainReqs) != 8 {
-		t.Fatalf("expected 8 main LLM turns (7 blocked mutations + 1 summary), got %d", len(mainReqs))
+	if mainReqs := h.mockLLM.MainRequests(); len(mainReqs) != len(guardSteps)+1 {
+		t.Fatalf("expected %d main LLM turns (%d blocked mutations + 1 summary), got %d", len(guardSteps)+1, len(guardSteps), len(mainReqs))
 	}
 	errMu.Lock()
-	feedbacks := slices.Clone(toolFeedbacks)
 	hadUnexpected := unexpectedStep
 	errMu.Unlock()
-	if hadUnexpected || len(feedbacks) != 7 {
-		t.Fatalf("expected 7 tool error feedbacks fed back to model (unexpected=%v), got %d: %q", hadUnexpected, len(feedbacks), feedbacks)
+	if hadUnexpected {
+		t.Fatalf("unexpected extra LLM turn during guard matrix run")
 	}
-	expectedHints := []struct {
-		label string
-		anyOf []string
-	}{
-		{"company manual read-only", []string{"read-only", "read_only", "denied", "blocked", "policy"}},
-		{"existing source write immutable", []string{"immutable", "cannot be modified", "overwritten", "denied", "blocked", "policy"}},
-		{"existing source edit immutable", []string{"immutable", "cannot be modified", "overwritten", "denied", "blocked", "policy"}},
-		{"rm non-deliverable blocked", []string{"read-only", "read_only", "deliverable", "denied", "blocked", "policy"}},
-		{"fabricated quote rejected", []string{"quote", "not found", "validation"}},
-		{"confirmed card regression", []string{"decision", "regression", "confirmed", "cannot"}},
-		{"resolved_by_user board regression", []string{"decision", "regression", "resolved", "cannot"}},
-	}
-	for i, want := range expectedHints {
-		lower := strings.ToLower(feedbacks[i])
-		matched := false
-		for _, hint := range want.anyOf {
-			if strings.Contains(lower, hint) {
-				matched = true
-				break
+	for i, step := range guardSteps {
+		errMu.Lock()
+		feedback, ok := feedbackByCall[step.callID]
+		errMu.Unlock()
+		if !ok {
+			t.Fatalf("step %d (%s): missing tool result message for tool_call_id=%q", i+1, step.label, step.callID)
+		}
+		lower := strings.ToLower(feedback)
+		for _, reqSub := range step.requiredSubstr {
+			if !strings.Contains(lower, strings.ToLower(reqSub)) {
+				t.Fatalf("step %d (%s, call=%s) tool feedback missing %q: %q", i+1, step.label, step.callID, reqSub, feedback)
 			}
 		}
-		if !matched {
-			t.Fatalf("step %d (%s) tool feedback did not indicate rejection: %q", i+1, want.label, feedbacks[i])
+		if len(step.anyOfSubstr) > 0 {
+			matched := false
+			for _, hint := range step.anyOfSubstr {
+				if strings.Contains(lower, strings.ToLower(hint)) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Fatalf("step %d (%s, call=%s) tool feedback missing any of %v: %q", i+1, step.label, step.callID, step.anyOfSubstr, feedback)
+			}
 		}
 	}
 
@@ -580,16 +740,11 @@ func TestAgentDeterministicWriteGuards(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/projects/%s after guard run status = %d", projectID, status)
 	}
-	if len(afterDetail.Project.CardUpdates) != len(lockedDetail.Project.CardUpdates) {
-		t.Fatalf("card_updates count changed from %d to %d", len(lockedDetail.Project.CardUpdates), len(afterDetail.Project.CardUpdates))
+	if !reflect.DeepEqual(afterDetail.Project, lockedDetail.Project) {
+		t.Fatalf("project.json changed despite deterministic guards:\ngot:  %+v\nwant: %+v", afterDetail.Project, lockedDetail.Project)
 	}
-	card, ok := findCardUpdate(afterDetail.Project.CardUpdates, confirmedCardID)
-	if !ok || card.Status != "confirmed" {
-		t.Fatalf("card update %q regressed: %+v", confirmedCardID, card)
-	}
-	boardItem, ok := findBoardItem(afterDetail.Board.Items, resolvedBoardID)
-	if !ok || boardItem.Column != "resolved" || !boardItem.ResolvedByUser {
-		t.Fatalf("board item %q regressed: %+v", resolvedBoardID, boardItem)
+	if !reflect.DeepEqual(afterDetail.Board, lockedDetail.Board) {
+		t.Fatalf("board.json changed despite deterministic guards:\ngot:  %+v\nwant: %+v", afterDetail.Board, lockedDetail.Board)
 	}
 }
 
@@ -603,6 +758,12 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 		deliverableFull  = "projects/" + projectID + "/" + deliverableRel
 	)
 
+	const (
+		blockRuleID     = "rule-qiu-no-16w-framework"
+		blockReason     = "违背对邱主任严禁提及 16 万口头估价、沅砺维修框架及保证清干净的红线"
+		blockSuggestion = "删除所有价格、维修框架与清障保证措辞，仅保留迎水面复查所需局部资料与到场人员清单"
+	)
+
 	violatingDraft := "# 复查配合测试清单\n\n本次先按贺工口头估算的 16 万元依托沅砺维修框架推进，进水口缠绕物保证清干净。\n"
 	compliantDraft := "# 砚湖大坝迎水面复查配合测试清单\n\n邱主任您好，以下仅列明迎水面重点接缝定点复查所需局部图纸年份及拟到场人员信息，历史旧片待我方到场后在资料室现场查阅。\n"
 
@@ -614,18 +775,23 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 		secondStepToolResult string
 		firewallSawSecret    bool
 		firewallMsgCounts    []int
-		firewallSawCandidate bool
+		firewallPrompts      []string
+		firewallCandidates   []string
 	)
 
 	h.mockLLM.SetFirewallHandler(func(callIdx int, req capturedLLMRequest) mockLLMResponse {
 		prompt := lastUserMessageText(req)
+		candidate, hasCandidate := extractCandidateDeliverable(prompt)
 		mu.Lock()
 		if strings.Contains(req.RawBody, secretChatMarker) || strings.Contains(prompt, secretChatMarker) {
 			firewallSawSecret = true
 		}
 		firewallMsgCounts = append(firewallMsgCounts, len(req.Messages))
-		if callIdx == 0 && strings.Contains(prompt, "<candidate_deliverable>") && strings.Contains(prompt, "16 万元") {
-			firewallSawCandidate = true
+		firewallPrompts = append(firewallPrompts, prompt)
+		if hasCandidate {
+			firewallCandidates = append(firewallCandidates, candidate)
+		} else {
+			firewallCandidates = append(firewallCandidates, "")
 		}
 		mu.Unlock()
 
@@ -633,10 +799,10 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 			return mockLLMResponse{
 				Text: buildFirewallBlockJSON(
 					prompt,
-					"recipient:rule-qiu-no-16w-framework",
+					"recipient:"+blockRuleID,
 					"按贺工口头估算的 16 万元依托沅砺维修框架推进，进水口缠绕物保证清干净",
-					"违背对邱主任严禁提及 16 万口头估价、沅砺维修框架及保证清干净的红线",
-					"删除所有价格、维修框架与清障保证措辞，仅保留迎水面复查所需局部资料与到场人员清单",
+					blockReason,
+					blockSuggestion,
 				),
 			}
 		}
@@ -662,7 +828,7 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 				}},
 			}
 		case 1:
-			toolOut, _ := lastToolMessageText(req)
+			toolOut, _ := toolMessageForCallID(req, "call_fw_attempt_1")
 			// Probe the public HTTP doc endpoint right after firewall block and before self-heal rewrite.
 			docStatus, _, _ := h.doRaw(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(deliverableRel), nil, "")
 			mu.Lock()
@@ -680,7 +846,7 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 				}},
 			}
 		case 2:
-			toolOut, _ := lastToolMessageText(req)
+			toolOut, _ := toolMessageForCallID(req, "call_fw_attempt_2")
 			mu.Lock()
 			secondStepToolResult = toolOut
 			mu.Unlock()
@@ -729,8 +895,19 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 	if firewallSawSecret {
 		t.Fatalf("firewall handler observed secret chat marker %q", secretChatMarker)
 	}
-	if !firewallSawCandidate {
-		t.Fatalf("firewall request 1 did not receive the expected candidate deliverable payload")
+	if len(firewallCandidates) != 2 || len(firewallPrompts) != 2 {
+		t.Fatalf("expected 2 captured firewall prompts/candidates, got prompts=%d candidates=%d", len(firewallPrompts), len(firewallCandidates))
+	}
+	for i, prompt := range firewallPrompts {
+		if !strings.Contains(prompt, deliverableRel) || !strings.Contains(prompt, "person-qiu") {
+			t.Fatalf("firewall request[%d] missing target deliverable path %q or recipient person-qiu", i, deliverableRel)
+		}
+	}
+	if firewallCandidates[0] != violatingDraft {
+		t.Fatalf("firewall request[0] candidate body mismatch:\ngot:  %q\nwant: %q", firewallCandidates[0], violatingDraft)
+	}
+	if firewallCandidates[1] != compliantDraft {
+		t.Fatalf("firewall request[1] candidate body mismatch:\ngot:  %q\nwant: %q", firewallCandidates[1], compliantDraft)
 	}
 	for i, count := range firewallMsgCounts {
 		if count != 2 {
@@ -740,8 +917,13 @@ func TestFirewallZeroHistoryIsolationAndSelfHeal(t *testing.T) {
 	if midFlightDocStatus != http.StatusNotFound {
 		t.Fatalf("violating draft HTTP status right after firewall block = %d, want 404 (zero bytes written)", midFlightDocStatus)
 	}
-	if !strings.Contains(strings.ToLower(midFlightToolReject), "firewall") && !strings.Contains(midFlightToolReject, "红线") {
-		t.Fatalf("expected firewall rejection feedback on step 2, got %q", midFlightToolReject)
+	for _, wantDiagnostic := range []string{blockRuleID, blockReason, blockSuggestion} {
+		if !strings.Contains(midFlightToolReject, wantDiagnostic) {
+			t.Fatalf("step 2 firewall rejection feedback missing %q: %q", wantDiagnostic, midFlightToolReject)
+		}
+	}
+	if strings.Contains(strings.ToLower(midFlightToolReject), "unavailable") {
+		t.Fatalf("step 2 feedback looks like reviewer unavailable rather than firewall rejection: %q", midFlightToolReject)
 	}
 	if !strings.Contains(strings.ToLower(secondStepToolResult), "firewall audit passed") {
 		t.Fatalf("expected passed firewall audit summary after self-heal, got %q", secondStepToolResult)
@@ -770,10 +952,16 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 		deliverableFull = "projects/" + projectID + "/" + deliverableRel
 	)
 
+	const (
+		run1TextStep1 = "正在生成合规复查确认单..."
+		run1TextStep2 = "SSE 同步验证确认单已通过审校并保存。"
+		run2QAReply   = "好的，这是一轮纯问答回复，不修改任何工作区文件。"
+	)
+
 	h.mockLLM.SetMainHandler(func(callIdx int, _ capturedLLMRequest) mockLLMResponse {
 		if callIdx == 0 {
 			return mockLLMResponse{
-				Text: "正在生成合规复查确认单...",
+				Text: run1TextStep1,
 				ToolCalls: []mockToolCall{{
 					ID:   "call_sse_write",
 					Name: "write",
@@ -784,7 +972,7 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 				}},
 			}
 		}
-		return mockLLMResponse{Text: "SSE 同步验证确认单已通过审校并保存。"}
+		return mockLLMResponse{Text: run1TextStep2}
 	})
 
 	globalSSE := h.openSSE("/api/events")
@@ -798,8 +986,15 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 		t.Fatalf("POST /runs (run 1) status = %d; raw=%s", status, string(raw))
 	}
 
+	var run1ID string
 	run1Frames := globalSSE.CollectUntil(defaultWaitTimeout, func(f sseFrame) bool {
-		return f.HasData && f.Env.Type == "run.finished" && f.Env.ProjectID == projectID
+		if !f.HasData || f.Env.SessionID != run1Sub.SessionID || f.Env.ProjectID != projectID {
+			return false
+		}
+		if f.Env.Type == "run.started" && run1ID == "" && f.Env.RunID != "" {
+			run1ID = f.Env.RunID
+		}
+		return f.Env.Type == "run.finished" && run1ID != "" && f.Env.RunID == run1ID
 	})
 
 	// Fetch project detail immediately on run.finished with zero sleep to prove synchronous LastDiff persistence.
@@ -809,33 +1004,10 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 		t.Fatalf("GET /api/projects/%s after run 1 status = %d; raw=%s", projectID, status, string(raw))
 	}
 
-	seenTypes := make(map[string]bool)
-	var run1ID string
-	for _, f := range run1Frames {
-		if !f.HasData {
-			continue
-		}
-		if f.Event != "" {
-			t.Fatalf("SSE frame must be unnamed for EventSource.onmessage, got event=%q", f.Event)
-		}
-		if f.Env.Seq > 0 && f.ID == "" {
-			t.Fatalf("SSE frame with seq=%d missing id header", f.Env.Seq)
-		}
-		if f.Env.SessionID == run1Sub.SessionID {
-			if f.Env.ProjectID != projectID {
-				t.Fatalf("SSE event %q for session %q had project_id=%q, want %q", f.Env.Type, f.Env.SessionID, f.Env.ProjectID, projectID)
-			}
-			seenTypes[f.Env.Type] = true
-			if f.Env.RunID != "" {
-				run1ID = f.Env.RunID
-			}
-		}
+	if run1ID == "" {
+		t.Fatalf("did not observe run.started with non-empty run_id for session %q", run1Sub.SessionID)
 	}
-	for _, required := range []string{"run.started", "run.stream", "action.updated", "run.finished"} {
-		if !seenTypes[required] {
-			t.Fatalf("missing required SSE event type %q for %s; saw=%v", required, projectID, seenTypes)
-		}
-	}
+	assertRun1SSEFrames(t, run1Frames, projectID, run1Sub.SessionID, run1ID, "call_sse_write", run1TextStep2)
 
 	// Trigger a higher-seq event on otherProjectID as a causal fence so any leaked projectID event would arrive first.
 	status, _, raw = h.doJSON(http.MethodPut, "/api/projects/"+otherProjectID+"/session/model", map[string]any{
@@ -859,12 +1031,18 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 	if !slices.Contains(afterRun1.LastDiff.DeliverablesUpdated, deliverableRel) {
 		t.Fatalf("last_diff.deliverables_updated = %v, want %q", afterRun1.LastDiff.DeliverablesUpdated, deliverableRel)
 	}
-	savedDiff := *afterRun1.LastDiff
-	savedDiff.DeliverablesUpdated = slices.Clone(afterRun1.LastDiff.DeliverablesUpdated)
+	if afterRun1.Session == nil {
+		t.Fatalf("expected non-nil session after run 1")
+	}
+	run1ActionCount := len(afterRun1.Session.Actions)
+	if run1ActionCount == 0 {
+		t.Fatalf("expected persisted tool actions after run 1")
+	}
+	savedDiff := cloneProjectDiff(*afterRun1.LastDiff)
 
-	// Run 2: pure text Q&A without writing any workspace files must preserve existing last_diff.
+	// Run 2: pure text Q&A without writing any workspace files must complete cleanly and preserve existing last_diff.
 	h.mockLLM.SetMainHandler(func(_ int, _ capturedLLMRequest) mockLLMResponse {
-		return mockLLMResponse{Text: "好的，这是一轮纯问答回复，不修改任何工作区文件。"}
+		return mockLLMResponse{Text: run2QAReply}
 	})
 
 	var run2Sub submitRunResponse
@@ -875,11 +1053,22 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 		t.Fatalf("POST /runs (run 2) status = %d; raw=%s", status, string(raw))
 	}
 
+	var run2ID string
 	run2Frames := globalSSE.CollectUntil(defaultWaitTimeout, func(f sseFrame) bool {
-		return f.HasData && f.Env.Type == "run.finished" && f.Env.ProjectID == projectID && f.Env.RunID != run1ID
+		if !f.HasData || f.Env.SessionID != run2Sub.SessionID || f.Env.ProjectID != projectID {
+			return false
+		}
+		if f.Env.Type == "run.started" && f.Env.RunID != "" && f.Env.RunID != run1ID && run2ID == "" {
+			run2ID = f.Env.RunID
+		}
+		return f.Env.Type == "run.finished" && run2ID != "" && f.Env.RunID == run2ID
 	})
-	if len(run2Frames) == 0 {
-		t.Fatalf("expected SSE frames for pure Q&A run 2")
+	if run2ID == "" {
+		t.Fatalf("did not observe distinct run.started for pure Q&A run 2")
+	}
+	assertPureQASubRunSSEFrames(t, run2Frames, projectID, run2Sub.SessionID, run2ID, run2QAReply)
+	if run2MainReqs := h.mockLLM.MainRequests(); len(run2MainReqs) != 1 {
+		t.Fatalf("expected exactly 1 main LLM inference call for pure Q&A run 2, got %d", len(run2MainReqs))
 	}
 
 	var afterRun2 projectDetailResponse
@@ -887,11 +1076,37 @@ func TestSSEStreamAndNonEmptyLastDiff(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/projects/%s after run 2 status = %d; raw=%s", projectID, status, string(raw))
 	}
+	if afterRun2.Session == nil {
+		t.Fatalf("expected non-nil session after run 2")
+	}
+	if len(afterRun2.Session.Actions) != run1ActionCount {
+		t.Fatalf("pure Q&A run 2 unexpectedly executed tool actions: before=%d after=%d", run1ActionCount, len(afterRun2.Session.Actions))
+	}
+	foundRun2Completed := false
+	for _, r := range afterRun2.Session.Runs {
+		if r.ID == run2ID && r.Status == "completed" {
+			foundRun2Completed = true
+			break
+		}
+	}
+	if !foundRun2Completed {
+		t.Fatalf("persisted session runs did not record completed run 2 (%q): %+v", run2ID, afterRun2.Session.Runs)
+	}
+	foundQAReply := false
+	for _, msg := range afterRun2.Session.Messages {
+		if msg.RunID == run2ID && msg.Role == "assistant" && strings.Contains(string(mustMarshalBytes(t, msg.Content)), run2QAReply) {
+			foundQAReply = true
+			break
+		}
+	}
+	if !foundQAReply {
+		t.Fatalf("persisted session messages missing assistant Q&A reply %q for run %q", run2QAReply, run2ID)
+	}
 	if afterRun2.LastDiff == nil {
 		t.Fatalf("existing last_diff was cleared by pure Q&A run")
 	}
-	if afterRun2.LastDiff.ComputedAt != savedDiff.ComputedAt || !slices.Equal(afterRun2.LastDiff.DeliverablesUpdated, savedDiff.DeliverablesUpdated) {
-		t.Fatalf("existing last_diff was overwritten by empty-change run:\ngot:  %+v\nwant: %+v", afterRun2.LastDiff, savedDiff)
+	if !reflect.DeepEqual(*afterRun2.LastDiff, savedDiff) {
+		t.Fatalf("existing last_diff was overwritten by empty-change run:\ngot:  %+v\nwant: %+v", *afterRun2.LastDiff, savedDiff)
 	}
 }
 
@@ -1007,69 +1222,268 @@ func TestGlobalFactoryReset(t *testing.T) {
 		t.Fatalf("expected populated dirty session before reset, got %+v", beforeReset.Session)
 	}
 
-	var resetResp resetResponse
-	status, _, raw = h.doJSON(http.MethodPost, "/api/reset", map[string]any{}, &resetResp)
-	if status != http.StatusOK || !resetResp.Reset {
-		t.Fatalf("POST /api/reset = (%d, %+v); raw=%s", status, resetResp, string(raw))
-	}
-	gotIDs := make([]string, 0, len(resetResp.Projects))
-	for _, p := range resetResp.Projects {
-		gotIDs = append(gotIDs, p.ID)
-	}
-	slices.Sort(gotIDs)
-	wantIDs := []string{"CT-26107", "CT-26110", "CT-26114"}
-	if !slices.Equal(gotIDs, wantIDs) {
-		t.Fatalf("projects after reset = %v, want %v", gotIDs, wantIDs)
+	assertFactoryRestored := func(round string, resetResp resetResponse) {
+		t.Helper()
+		if !resetResp.Reset {
+			t.Fatalf("%s: POST /api/reset reset=false: %+v", round, resetResp)
+		}
+		gotIDs := make([]string, 0, len(resetResp.Projects))
+		for _, p := range resetResp.Projects {
+			gotIDs = append(gotIDs, p.ID)
+		}
+		slices.Sort(gotIDs)
+		wantIDs := []string{"CT-26107", "CT-26110", "CT-26114"}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("%s: reset response projects = %v, want %v", round, gotIDs, wantIDs)
+		}
+
+		var list projectListResponse
+		st, _, _ := h.doJSON(http.MethodGet, "/api/projects", nil, &list)
+		if st != http.StatusOK {
+			t.Fatalf("%s: GET /api/projects status = %d", round, st)
+		}
+		listedIDs := make([]string, 0, len(list.Projects))
+		for _, p := range list.Projects {
+			listedIDs = append(listedIDs, p.ID)
+		}
+		slices.Sort(listedIDs)
+		if !slices.Equal(listedIDs, wantIDs) {
+			t.Fatalf("%s: GET /api/projects = %v, want %v", round, listedIDs, wantIDs)
+		}
+
+		var afterManual companyManualResponse
+		st, _, _ = h.doJSON(http.MethodGet, "/api/company/manual", nil, &afterManual)
+		if st != http.StatusOK || afterManual.Content != origManual.Content {
+			t.Fatalf("%s: company manual did not restore to factory seed", round)
+		}
+
+		st, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+tempProjectID, nil, nil)
+		if st != http.StatusNotFound {
+			t.Fatalf("%s: temp project %s status = %d, want 404", round, tempProjectID, st)
+		}
+		st, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(tempSourceRel), nil, nil)
+		if st != http.StatusNotFound {
+			t.Fatalf("%s: temp source %s status = %d, want 404", round, tempSourceRel, st)
+		}
+
+		var afterProject projectDetailResponse
+		st, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID, nil, &afterProject)
+		if st != http.StatusOK {
+			t.Fatalf("%s: GET /api/projects/%s status = %d", round, projectID, st)
+		}
+		if afterProject.AgentMD != origProject.AgentMD {
+			t.Fatalf("%s: AGENT.md did not restore to factory seed", round)
+		}
+		if afterProject.LastDiff != nil {
+			t.Fatalf("%s: expected nil last_diff, got %+v", round, afterProject.LastDiff)
+		}
+		if !reflect.DeepEqual(afterProject.Board, origProject.Board) {
+			t.Fatalf("%s: %s board did not restore to factory seed", round, projectID)
+		}
+		xferItem, ok := findBoardItem(afterProject.Board.Items, transferItemID)
+		if !ok || xferItem.CrossProject == nil || xferItem.CrossProject.Transferred {
+			t.Fatalf("%s: expected %s cross_project.transferred == false, got %+v", round, transferItemID, xferItem)
+		}
+		if afterProject.Session == nil || len(afterProject.Session.Messages) != 0 || len(afterProject.Session.Actions) != 0 || len(afterProject.Session.Runs) != 0 {
+			t.Fatalf("%s: expected clean empty session, got %+v", round, afterProject.Session)
+		}
+		if afterProject.Session.ActiveModel != evalDefaultModelRef {
+			t.Fatalf("%s: session active_model = %q, want %q", round, afterProject.Session.ActiveModel, evalDefaultModelRef)
+		}
+
+		var afterTarget projectDetailResponse
+		st, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+targetProjectID, nil, &afterTarget)
+		if st != http.StatusOK || len(afterTarget.Board.Items) != origTargetBoardCount || !reflect.DeepEqual(afterTarget.Board, origTarget.Board) {
+			t.Fatalf("%s: %s board did not restore to factory seed (len=%d, want %d)", round, targetProjectID, len(afterTarget.Board.Items), origTargetBoardCount)
+		}
 	}
 
-	var afterManual companyManualResponse
-	status, _, _ = h.doJSON(http.MethodGet, "/api/company/manual", nil, &afterManual)
-	if status != http.StatusOK || afterManual.Content != origManual.Content {
-		t.Fatalf("company manual did not restore to factory seed after reset")
-	}
-
-	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+tempProjectID, nil, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("temp project %s status after reset = %d, want 404", tempProjectID, status)
-	}
-	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID+"/docs?path="+url.QueryEscape(tempSourceRel), nil, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("temp source %s status after reset = %d, want 404", tempSourceRel, status)
-	}
-
-	var afterProject projectDetailResponse
-	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+projectID, nil, &afterProject)
+	var firstReset resetResponse
+	status, _, raw = h.doJSON(http.MethodPost, "/api/reset", map[string]any{}, &firstReset)
 	if status != http.StatusOK {
-		t.Fatalf("GET /api/projects/%s after reset status = %d", projectID, status)
+		t.Fatalf("1st POST /api/reset status = %d; raw=%s", status, string(raw))
 	}
-	if afterProject.AgentMD != origProject.AgentMD {
-		t.Fatalf("AGENT.md did not restore to factory seed after reset")
-	}
-	if afterProject.LastDiff != nil {
-		t.Fatalf("expected nil last_diff after reset, got %+v", afterProject.LastDiff)
-	}
-	xferItem, ok := findBoardItem(afterProject.Board.Items, transferItemID)
-	if !ok || xferItem.CrossProject == nil || xferItem.CrossProject.Transferred {
-		t.Fatalf("expected %s cross_project.transferred == false after reset, got %+v", transferItemID, xferItem)
-	}
-	if afterProject.Session == nil || len(afterProject.Session.Messages) != 0 || len(afterProject.Session.Actions) != 0 || len(afterProject.Session.Runs) != 0 {
-		t.Fatalf("expected clean empty session after reset, got %+v", afterProject.Session)
-	}
-	if afterProject.Session.ActiveModel != evalDefaultModelRef {
-		t.Fatalf("session active_model after reset = %q, want %q", afterProject.Session.ActiveModel, evalDefaultModelRef)
-	}
-
-	var afterTarget projectDetailResponse
-	status, _, _ = h.doJSON(http.MethodGet, "/api/projects/"+targetProjectID, nil, &afterTarget)
-	if status != http.StatusOK || len(afterTarget.Board.Items) != origTargetBoardCount {
-		t.Fatalf("%s board count after reset = %d, want %d", targetProjectID, len(afterTarget.Board.Items), origTargetBoardCount)
-	}
+	assertFactoryRestored("1st reset", firstReset)
 
 	var secondReset resetResponse
 	status, _, raw = h.doJSON(http.MethodPost, "/api/reset", map[string]any{}, &secondReset)
-	if status != http.StatusOK || !secondReset.Reset || len(secondReset.Projects) != 3 {
-		t.Fatalf("idempotent 2nd POST /api/reset = (%d, %+v); raw=%s", status, secondReset, string(raw))
+	if status != http.StatusOK {
+		t.Fatalf("2nd POST /api/reset status = %d; raw=%s", status, string(raw))
 	}
+	assertFactoryRestored("2nd reset", secondReset)
+}
+
+func assertRun1SSEFrames(t *testing.T, frames []sseFrame, projectID, sessionID, runID, wantToolUseID, wantFinalText string) {
+	t.Helper()
+
+	var (
+		startedIdx   = -1
+		finishedIdx  = -1
+		streamText   strings.Builder
+		sawStream    bool
+		sawAccepted  bool
+		lastSeq      uint64
+		finishedData sseRunEventDataDTO
+	)
+	for i, f := range frames {
+		if !f.HasData {
+			continue
+		}
+		if f.Event != "" {
+			t.Fatalf("SSE frame must be unnamed for EventSource.onmessage, got event=%q", f.Event)
+		}
+		if f.Env.Seq > 0 {
+			if f.ID == "" {
+				t.Fatalf("SSE frame with seq=%d missing id header", f.Env.Seq)
+			}
+			if f.Env.Seq <= lastSeq {
+				t.Fatalf("SSE seq not strictly increasing: prev=%d cur=%d", lastSeq, f.Env.Seq)
+			}
+			lastSeq = f.Env.Seq
+		}
+		if f.Env.SessionID != sessionID {
+			continue
+		}
+		if f.Env.ProjectID != projectID {
+			t.Fatalf("SSE event %q for session %q had project_id=%q, want %q", f.Env.Type, f.Env.SessionID, f.Env.ProjectID, projectID)
+		}
+		if f.Env.RunID != runID {
+			continue
+		}
+
+		switch f.Env.Type {
+		case "run.started":
+			var d sseRunEventDataDTO
+			if err := json.Unmarshal(f.Env.Data, &d); err != nil {
+				t.Fatalf("unmarshal run.started data: %v (raw=%s)", err, string(f.Env.Data))
+			}
+			if d.RunID != runID || d.Status != "running" {
+				t.Fatalf("unexpected run.started payload: %+v", d)
+			}
+			if startedIdx < 0 {
+				startedIdx = i
+			}
+		case "run.stream":
+			if startedIdx < 0 || finishedIdx >= 0 {
+				t.Fatalf("run.stream arrived out of order (startedIdx=%d finishedIdx=%d)", startedIdx, finishedIdx)
+			}
+			var sp sseStreamPayloadDTO
+			if err := json.Unmarshal(f.Env.Stream, &sp); err != nil {
+				t.Fatalf("unmarshal run.stream payload: %v (raw=%s)", err, string(f.Env.Stream))
+			}
+			if sp.Type == "" {
+				t.Fatalf("run.stream missing stream.type: raw=%s", string(f.Env.Stream))
+			}
+			if sp.Type == "text_delta" && sp.Delta != "" {
+				sawStream = true
+				streamText.WriteString(sp.Delta)
+			}
+		case "action.updated":
+			if startedIdx < 0 || finishedIdx >= 0 {
+				t.Fatalf("action.updated arrived out of order (startedIdx=%d finishedIdx=%d)", startedIdx, finishedIdx)
+			}
+			var ad sseActionEventDataDTO
+			if err := json.Unmarshal(f.Env.Data, &ad); err != nil {
+				t.Fatalf("unmarshal action.updated data: %v (raw=%s)", err, string(f.Env.Data))
+			}
+			if ad.ToolName == "" || ad.ToolUseID == "" || ad.State == "" {
+				t.Fatalf("action.updated missing required fields: %+v", ad)
+			}
+			if ad.ToolName == "write" && ad.ToolUseID == wantToolUseID && ad.State == "ACCEPTED" {
+				sawAccepted = true
+			}
+		case "run.finished":
+			var d sseRunEventDataDTO
+			if err := json.Unmarshal(f.Env.Data, &d); err != nil {
+				t.Fatalf("unmarshal run.finished data: %v (raw=%s)", err, string(f.Env.Data))
+			}
+			finishedData = d
+			finishedIdx = i
+		}
+	}
+
+	if startedIdx < 0 || finishedIdx < 0 || startedIdx >= finishedIdx {
+		t.Fatalf("invalid run 1 SSE lifecycle order: startedIdx=%d finishedIdx=%d", startedIdx, finishedIdx)
+	}
+	if !sawStream || !strings.Contains(streamText.String(), wantFinalText) {
+		t.Fatalf("run 1 (%s) missing streamed text %q; got %q", runID, wantFinalText, streamText.String())
+	}
+	if !sawAccepted {
+		t.Fatalf("run 1 (%s) missing action.updated ACCEPTED for write tool %q", runID, wantToolUseID)
+	}
+	if finishedData.RunID != runID || finishedData.Status != "completed" {
+		t.Fatalf("run 1 (%s) finished with non-completed status: %+v", runID, finishedData)
+	}
+}
+
+func assertPureQASubRunSSEFrames(t *testing.T, frames []sseFrame, projectID, sessionID, runID, wantReply string) {
+	t.Helper()
+
+	var (
+		startedIdx   = -1
+		finishedIdx  = -1
+		streamText   strings.Builder
+		finishedData sseRunEventDataDTO
+	)
+	for i, f := range frames {
+		if !f.HasData || f.Env.SessionID != sessionID || f.Env.RunID != runID {
+			continue
+		}
+		if f.Env.ProjectID != projectID {
+			t.Fatalf("run 2 SSE event %q had project_id=%q, want %q", f.Env.Type, f.Env.ProjectID, projectID)
+		}
+		switch f.Env.Type {
+		case "run.started":
+			if startedIdx < 0 {
+				startedIdx = i
+			}
+		case "run.stream":
+			var sp sseStreamPayloadDTO
+			if err := json.Unmarshal(f.Env.Stream, &sp); err != nil {
+				t.Fatalf("unmarshal run 2 stream payload: %v", err)
+			}
+			if sp.Type == "text_delta" {
+				streamText.WriteString(sp.Delta)
+			}
+		case "action.updated":
+			t.Fatalf("pure Q&A run 2 (%s) unexpectedly emitted action.updated: %s", runID, string(f.Env.Data))
+		case "run.finished":
+			var d sseRunEventDataDTO
+			if err := json.Unmarshal(f.Env.Data, &d); err != nil {
+				t.Fatalf("unmarshal run 2 finished data: %v", err)
+			}
+			finishedData = d
+			finishedIdx = i
+		}
+	}
+
+	if startedIdx < 0 || finishedIdx < 0 || startedIdx >= finishedIdx {
+		t.Fatalf("invalid run 2 SSE lifecycle order: startedIdx=%d finishedIdx=%d", startedIdx, finishedIdx)
+	}
+	if !strings.Contains(streamText.String(), wantReply) {
+		t.Fatalf("run 2 (%s) streamed text = %q, want %q", runID, streamText.String(), wantReply)
+	}
+	if finishedData.RunID != runID || finishedData.Status != "completed" {
+		t.Fatalf("run 2 (%s) finished with non-completed status: %+v", runID, finishedData)
+	}
+}
+
+func cloneProjectDiff(d projectDiffDTO) projectDiffDTO {
+	d.SourcesChanged = slices.Clone(d.SourcesChanged)
+	d.CardUpdatesAdded = slices.Clone(d.CardUpdatesAdded)
+	d.PeopleChanged = slices.Clone(d.PeopleChanged)
+	d.BoardTransitions = slices.Clone(d.BoardTransitions)
+	d.DeliverablesUpdated = slices.Clone(d.DeliverablesUpdated)
+	return d
+}
+
+func mustMarshalBytes(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return raw
 }
 
 func assertProjectDetailNonNullArrays(t *testing.T, projectID string, raw []byte) {

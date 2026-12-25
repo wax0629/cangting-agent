@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,12 +35,15 @@ const (
 	evalFirewallModelID   = "deepseek-reasoner"
 	serverStartupTimeout  = 15 * time.Second
 	serverShutdownTimeout = 5 * time.Second
+	sseHandshakeTimeout   = 5 * time.Second
 	defaultWaitTimeout    = 15 * time.Second
 )
 
 var (
-	evalBinPath string
-	ruleIDRe    = regexp.MustCompile(`\[id=([^\s|\]]+)\s*\|\s*level=([^\s|\]]+)\]`)
+	evalBinPath        string
+	evalBinHasEmbedWeb bool
+	ruleIDRe           = regexp.MustCompile(`\[id=([^\s|\]]+)\s*\|\s*level=([^\s|\]]+)\]`)
+	listeningAddrRe    = regexp.MustCompile(`listening on ((?:127\.0\.0\.1|\[::1\]):\d+)`)
 )
 
 func TestMain(m *testing.M) {
@@ -53,8 +57,34 @@ func runTestMain(m *testing.M) int {
 		return 1
 	}
 	defer cleanup()
+
+	hasEmbedWeb, err := binaryHasBuildTag(bin, "embedweb")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "eval/acceptance inspect build tags failed: %v\n", err)
+		return 1
+	}
 	evalBinPath = bin
+	evalBinHasEmbedWeb = hasEmbedWeb
 	return m.Run()
+}
+
+func binaryHasBuildTag(binPath, tag string) (bool, error) {
+	info, err := buildinfo.ReadFile(binPath)
+	if err != nil {
+		return false, fmt.Errorf("read Go buildinfo from %s: %w", binPath, err)
+	}
+	for _, setting := range info.Settings {
+		if setting.Key != "-tags" {
+			continue
+		}
+		tags := strings.FieldsFunc(setting.Value, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		})
+		if slices.Contains(tags, tag) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func resolveOrBuildEvalBinary() (string, func(), error) {
@@ -150,6 +180,52 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// addrWatchingWriter records all child output while detecting the bound TCP address logged by cangting.
+type addrWatchingWriter struct {
+	buf    *lockedBuffer
+	mu     sync.Mutex
+	line   bytes.Buffer
+	found  bool
+	addrCh chan string
+}
+
+func newAddrWatchingWriter(buf *lockedBuffer) *addrWatchingWriter {
+	return &addrWatchingWriter{
+		buf:    buf,
+		addrCh: make(chan string, 1),
+	}
+}
+
+func (w *addrWatchingWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.found {
+		w.line.Write(p)
+		for {
+			data := w.line.Bytes()
+			idx := bytes.IndexByte(data, '\n')
+			if idx < 0 {
+				break
+			}
+			lineStr := string(data[:idx])
+			w.line.Next(idx + 1)
+			if m := listeningAddrRe.FindStringSubmatch(lineStr); len(m) == 2 {
+				w.found = true
+				w.addrCh <- m[1]
+				break
+			}
+		}
+		if !w.found {
+			if m := listeningAddrRe.FindStringSubmatch(w.line.String()); len(m) == 2 {
+				w.found = true
+				w.addrCh <- m[1]
+			}
+		}
+	}
+	return n, err
 }
 
 type capturedMessage struct {
@@ -435,13 +511,29 @@ func lastUserMessageText(req capturedLLMRequest) string {
 	return ""
 }
 
-func lastToolMessageText(req capturedLLMRequest) (string, bool) {
+func toolMessageForCallID(req capturedLLMRequest, toolCallID string) (string, bool) {
 	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role == "tool" {
+		if req.Messages[i].Role == "tool" && req.Messages[i].ToolCallID == toolCallID {
 			return req.Messages[i].ContentText(), true
 		}
 	}
 	return "", false
+}
+
+func extractCandidateDeliverable(prompt string) (string, bool) {
+	const (
+		openTag  = "<candidate_deliverable>\n"
+		closeTag = "</candidate_deliverable>"
+	)
+	_, afterOpen, ok := strings.Cut(prompt, openTag)
+	if !ok {
+		return "", false
+	}
+	body, _, ok := strings.Cut(afterOpen, closeTag)
+	if !ok {
+		return "", false
+	}
+	return body, true
 }
 
 type parsedPromptRule struct {
@@ -552,49 +644,29 @@ func startEvalHarness(t *testing.T) *evalHarness {
 	mockLLM := newMockOpenAIServer(t)
 	dataDir := t.TempDir()
 
-	// Retry ephemeral port allocation in case another process grabs the port between Listen/Close and child bind.
-	var lastErr error
-	for range 3 {
-		addr, err := allocateFreeAddr()
-		if err != nil {
-			t.Fatalf("allocate free port: %v", err)
-		}
-		h, err := launchServerOnAddr(t, addr, dataDir, mockLLM)
-		if err == nil {
-			return h
-		}
-		lastErr = err
-	}
-	t.Fatalf("failed to start cangting eval binary after retries: %v", lastErr)
-	return nil
-}
-
-func allocateFreeAddr() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// Bind 127.0.0.1:0 directly in the child process so no other service can steal our port between allocation and bind.
+	h, err := launchServerOnEphemeralAddr(t, dataDir, mockLLM)
 	if err != nil {
-		return "", err
+		t.Fatalf("failed to start cangting eval binary: %v", err)
 	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		return "", err
-	}
-	return addr, nil
+	return h
 }
 
-func launchServerOnAddr(t *testing.T, addr, dataDir string, mockLLM *mockOpenAIServer) (*evalHarness, error) {
+func launchServerOnEphemeralAddr(t *testing.T, dataDir string, mockLLM *mockOpenAIServer) (*evalHarness, error) {
 	t.Helper()
 
 	logs := &lockedBuffer{}
-	cmd := exec.Command(evalBinPath, "--addr", addr, "--data-dir", dataDir)
+	watcher := newAddrWatchingWriter(logs)
+	cmd := exec.Command(evalBinPath, "--addr", "127.0.0.1:0", "--data-dir", dataDir)
 	cmd.Env = buildIsolatedChildEnv(mockLLM.URL())
-	cmd.Stdout = logs
-	cmd.Stderr = logs
+	cmd.Stdout = watcher
+	cmd.Stderr = watcher
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", evalBinPath, err)
 	}
 
-	// waitErr is written strictly before close(doneCh), allowing waitForHealthz and repeated stopChild calls to observe exit idempotently.
+	// waitErr is written strictly before close(doneCh), allowing waitForReady and repeated stopChild calls to observe exit idempotently.
 	doneCh := make(chan struct{})
 	var waitErr error
 	go func() {
@@ -620,7 +692,23 @@ func launchServerOnAddr(t *testing.T, addr, dataDir string, mockLLM *mockOpenAIS
 		}
 	}
 
-	baseURL := "http://" + addr
+	startupTimer := time.NewTimer(serverStartupTimeout)
+	var boundAddr string
+	select {
+	case boundAddr = <-watcher.addrCh:
+		startupTimer.Stop()
+	case <-doneCh:
+		startupTimer.Stop()
+		if waitErr != nil {
+			return nil, fmt.Errorf("child exited before logging bound address: %w\nlogs:\n%s", waitErr, logs.String())
+		}
+		return nil, fmt.Errorf("child exited with status 0 before logging bound address\nlogs:\n%s", logs.String())
+	case <-startupTimer.C:
+		stopChild()
+		return nil, fmt.Errorf("timed out waiting for child listening address\nlogs:\n%s", logs.String())
+	}
+
+	baseURL := "http://" + boundAddr
 	client := &http.Client{Timeout: 10 * time.Second}
 	if err := waitForHealthz(client, baseURL+"/healthz", doneCh, func() error { return waitErr }, logs); err != nil {
 		stopChild()
@@ -696,7 +784,16 @@ func waitForHealthz(client *http.Client, url string, doneCh <-chan struct{}, exi
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return nil
+				// Confirm our own child process is still alive before accepting /healthz.
+				select {
+				case <-doneCh:
+					if werr := exitErr(); werr != nil {
+						return fmt.Errorf("child exited before /healthz completed: %w\nlogs:\n%s", werr, logs.String())
+					}
+					return fmt.Errorf("child exited with status 0 before /healthz completed\nlogs:\n%s", logs.String())
+				default:
+					return nil
+				}
 			}
 		}
 
@@ -787,6 +884,7 @@ type sseFrame struct {
 type sseClient struct {
 	t         *testing.T
 	resp      *http.Response
+	transport *http.Transport
 	cancel    context.CancelFunc
 	ch        chan sseFrame
 	doneCh    chan struct{}
@@ -803,31 +901,43 @@ func (h *evalHarness) openSSE(path string) *sseClient {
 		cancel()
 		h.t.Fatalf("new SSE request %s: %v", path, err)
 	}
-	streamClient := &http.Client{}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: sseHandshakeTimeout,
+		}).DialContext,
+		ResponseHeaderTimeout: sseHandshakeTimeout,
+	}
+	streamClient := &http.Client{Transport: transport}
 	//nolint:bodyclose // Streaming SSE response body stays open until sseClient.Close in t.Cleanup.
 	resp, err := streamClient.Do(req)
 	if err != nil {
+		transport.CloseIdleConnections()
 		cancel()
 		h.t.Fatalf("GET %s: %v", path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		errTimer := time.AfterFunc(sseHandshakeTimeout, cancel)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		errTimer.Stop()
 		_ = resp.Body.Close()
+		transport.CloseIdleConnections()
 		cancel()
 		h.t.Fatalf("GET %s status = %d, want 200; body=%s", path, resp.StatusCode, string(body))
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		_ = resp.Body.Close()
+		transport.CloseIdleConnections()
 		cancel()
 		h.t.Fatalf("GET %s Content-Type = %q, want text/event-stream", path, ct)
 	}
 
 	c := &sseClient{
-		t:      h.t,
-		resp:   resp,
-		cancel: cancel,
-		ch:     make(chan sseFrame, 512),
-		doneCh: make(chan struct{}),
+		t:         h.t,
+		resp:      resp,
+		transport: transport,
+		cancel:    cancel,
+		ch:        make(chan sseFrame, 512),
+		doneCh:    make(chan struct{}),
 	}
 
 	go func() {
@@ -895,6 +1005,9 @@ func (c *sseClient) Close() {
 		c.cancel()
 		if c.resp != nil && c.resp.Body != nil {
 			_ = c.resp.Body.Close()
+		}
+		if c.transport != nil {
+			c.transport.CloseIdleConnections()
 		}
 		<-c.doneCh
 		if c.scanErr != nil {
@@ -1191,6 +1304,32 @@ type submitRunResponse struct {
 	SessionID    string `json:"session_id"`
 	EventID      string `json:"event_id"`
 	Deduplicated bool   `json:"deduplicated"`
+}
+
+type sseStreamPayloadDTO struct {
+	Type       string `json:"type"`
+	Delta      string `json:"delta,omitempty"`
+	ToolUseID  string `json:"tool_use_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	StopReason string `json:"stop_reason,omitempty"`
+}
+
+type sseRunEventDataDTO struct {
+	RunID        string `json:"run_id"`
+	SessionID    string `json:"session_id"`
+	Status       string `json:"status"`
+	StopReason   string `json:"stop_reason,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}
+
+type sseActionEventDataDTO struct {
+	ActionID       string `json:"action_id"`
+	ToolUseID      string `json:"tool_use_id"`
+	ToolName       string `json:"tool_name"`
+	ResolvedTarget string `json:"resolved_target,omitempty"`
+	State          string `json:"state"`
+	ResultSummary  string `json:"result_summary,omitempty"`
+	ErrorMessage   string `json:"error_message,omitempty"`
 }
 
 type resetResponse struct {
