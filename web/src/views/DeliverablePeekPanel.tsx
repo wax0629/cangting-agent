@@ -9,6 +9,7 @@ export interface DeliverablePeekPanelProps {
 export function DeliverablePeekPanel({ projectId, path }: DeliverablePeekPanelProps) {
   return (
     <DeliverableAuditEditor
+      key={`${projectId}::${path}`}
       projectId={projectId}
       path={path}
       compact

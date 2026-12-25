@@ -107,6 +107,8 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
       setLoadError(null);
       setActionError(null);
       setEditing(false);
+      setSaving(false);
+      setDeleting(false);
       setConfirmDelete(false);
       setStaleNotice(false);
     }
@@ -401,11 +403,17 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
  * inline Markdown preview/source editor, shared firewall review header, and 409 anti-broken-link alerts.
  */
 export function DocsView() {
-  const { projectDetail, setAddSourceModalOpen, saveProjectDoc, pushToast } = useWorkbench();
+  const {
+    projectDetail,
+    sidePeek,
+    closeSidePeek,
+    setAddSourceModalOpen,
+    saveProjectDoc,
+    pushToast,
+  } = useWorkbench();
 
   const [selected, setSelected] = React.useState<SelectedDoc | null>(null);
 
-  // Optional New Deliverable modal
   const [newDelivOpen, setNewDelivOpen] = React.useState(false);
   const [newDelivBucket, setNewDelivBucket] = React.useState('_shared');
   const [newDelivName, setNewDelivName] = React.useState('');
@@ -457,14 +465,29 @@ export function DocsView() {
     return a.localeCompare(b);
   });
 
+  const handleDocDeleted = (relPath: string) => {
+    setSelected(null);
+    if (
+      (sidePeek?.kind === 'evidence' && sidePeek.sourcePath === relPath) ||
+      (sidePeek?.kind === 'deliverable' && sidePeek.path === relPath)
+    ) {
+      closeSidePeek();
+    }
+  };
+
   const handleCreateDeliverable = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newDelivName
       .trim()
       .replace(/[\\/]/g, '-')
-      .replace(/\.md$/i, '');
+      .replace(/\.md$/i, '')
+      .trim();
     if (!cleaned) {
       setCreateDelivError('请填写草稿文件名');
+      return;
+    }
+    if (cleaned.startsWith('.') || cleaned.includes('..')) {
+      setCreateDelivError('草稿文件名不能以小数点开头或包含连续点号');
       return;
     }
     if (!newDelivContent.trim()) {
@@ -472,6 +495,15 @@ export function DocsView() {
       return;
     }
     const relPath = `deliverables/${newDelivBucket}/${cleaned}.md`;
+    const existing = projectDetail.deliverables.find(
+      (entry) => entry.rel_path.toLowerCase() === relPath.toLowerCase()
+    );
+    if (existing) {
+      setCreateDelivError(
+        `该目录下已存在同名草稿 ${existing.rel_path}，请更换文件名，或直接在左侧文档树打开原草稿编辑。`
+      );
+      return;
+    }
     setCreatingDeliv(true);
     setCreateDelivError(null);
     try {
@@ -653,17 +685,19 @@ export function DocsView() {
           </div>
         ) : selected.kind === 'source' ? (
           <SourceDocEditor
+            key={`${projectDetail.project.id}::${selected.path}`}
             projectId={projectDetail.project.id}
             path={selected.path}
             entry={selectedSourceEntry}
-            onDeleted={() => setSelected(null)}
+            onDeleted={handleDocDeleted}
           />
         ) : (
           <DeliverableAuditEditor
+            key={`${projectDetail.project.id}::${selected.path}`}
             projectId={projectDetail.project.id}
             path={selected.path}
             allowDelete
-            onDeleted={() => setSelected(null)}
+            onDeleted={handleDocDeleted}
             testId="docs-deliverable-editor"
           />
         )}

@@ -127,7 +127,7 @@ export function normalizePersonId(raw: string): string {
     .trim()
     .replace(/[\s/\\]+/g, '-')
     .replace(/\.{2,}/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^[.-]+|[.-]+$/g, '');
 }
 
 /** Formats API 409/validation errors into a human-friendly headline + backend detail pair. */
@@ -297,6 +297,14 @@ export function DeliverableAuditEditor({
       setLoadError(null);
       setActionError(null);
       setEditing(false);
+      setSaving(false);
+      setReviewing(false);
+      setDeleting(false);
+      setCopied(false);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       setConfirmDelete(false);
       setEditedPendingReview(false);
       setStaleNotice(false);

@@ -47,9 +47,19 @@ function extractDeadlineSortKey(deadline?: string): string | null {
     const [, y, m, d, hh = '23', mm = '59'] = isoMatch;
     return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-${hh.padStart(2, '0')}:${mm}`;
   }
+  const zhFullMatch = trimmed.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (zhFullMatch) {
+    const [, y, m, d] = zhFullMatch;
+    return `0-${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}-23:59`;
+  }
   const mdMatch = trimmed.match(/(\d{1,2})[-/](\d{1,2})/);
   if (mdMatch) {
     const [, m, d] = mdMatch;
+    return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  const zhMdMatch = trimmed.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (zhMdMatch) {
+    const [, m, d] = zhMdMatch;
     return `1-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
   return `2-${trimmed}`;
@@ -122,10 +132,21 @@ export function BoardView() {
   const [createError, setCreateError] = React.useState<string | null>(null);
 
   const projectId = projectDetail?.project.id ?? null;
+  const boardItems = projectDetail?.board.items;
   React.useEffect(() => {
     setPersonFilter('all');
     setBoardError(null);
   }, [projectId]);
+
+  React.useEffect(() => {
+    if (
+      personFilter !== 'all' &&
+      boardItems &&
+      !boardItems.some((item) => item.target_person_id === personFilter)
+    ) {
+      setPersonFilter('all');
+    }
+  }, [boardItems, personFilter]);
 
   if (!projectDetail) return null;
 
@@ -133,10 +154,16 @@ export function BoardView() {
   const projectsById = new Map(projects.map((p) => [p.id, p]));
   const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
 
+  const effectivePersonFilter =
+    personFilter !== 'all' &&
+    projectDetail.board.items.some((item) => item.target_person_id === personFilter)
+      ? personFilter
+      : 'all';
+
   const filteredItems =
-    personFilter === 'all'
+    effectivePersonFilter === 'all'
       ? projectDetail.board.items
-      : projectDetail.board.items.filter((item) => item.target_person_id === personFilter);
+      : projectDetail.board.items.filter((item) => item.target_person_id === effectivePersonFilter);
 
   const itemsByCol: Record<BoardColumn, BoardItem[]> = {
     blocked: [],
@@ -281,7 +308,7 @@ export function BoardView() {
             onClick={() => setPersonFilter('all')}
             className={cn(
               'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              personFilter === 'all'
+              effectivePersonFilter === 'all'
                 ? 'bg-primary text-primary-foreground'
                 : 'bg-muted text-muted-foreground hover:text-foreground'
             )}
@@ -300,7 +327,7 @@ export function BoardView() {
                 onClick={() => setPersonFilter(person.id)}
                 className={cn(
                   'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                  personFilter === person.id
+                  effectivePersonFilter === person.id
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground hover:text-foreground'
                 )}

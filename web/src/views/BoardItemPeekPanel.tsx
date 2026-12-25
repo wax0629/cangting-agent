@@ -68,12 +68,16 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
   const {
     projects,
     projectDetail,
+    sidePeek,
     openSidePeek,
     closeSidePeek,
     saveBoard,
     transferBoardItem,
     pushToast,
   } = useWorkbench();
+
+  const sidePeekRef = React.useRef(sidePeek);
+  sidePeekRef.current = sidePeek;
 
   const item = projectDetail?.board.items.find((entry) => entry.id === itemId);
 
@@ -230,15 +234,22 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
   };
 
   const handleDelete = async () => {
+    const deletedId = item.id;
     setSaving(true);
     setError(null);
     try {
-      const nextItems = projectDetail.board.items.filter((entry) => entry.id !== item.id);
+      const nextItems = projectDetail.board.items.filter((entry) => entry.id !== deletedId);
       await saveBoard(nextItems);
       pushToast({ tone: 'success', title: '已删除看板事项', description: item.title });
-      closeSidePeek();
+      if (
+        sidePeekRef.current?.kind === 'board_item' &&
+        sidePeekRef.current.itemId === deletedId
+      ) {
+        closeSidePeek();
+      }
     } catch (err) {
       setError(formatErrorMessage(err));
+    } finally {
       setSaving(false);
     }
   };

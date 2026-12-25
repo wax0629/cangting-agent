@@ -116,6 +116,7 @@ export function PeopleView() {
   const [formError, setFormError] = React.useState<string | null>(null);
 
   const projectId = projectDetail?.project.id ?? null;
+  const peopleList = projectDetail?.people.people;
   React.useEffect(() => {
     setRoleFilter('all');
     setConfirmDeleteId(null);
@@ -124,11 +125,19 @@ export function PeopleView() {
     setDialogOpen(false);
   }, [projectId]);
 
+  React.useEffect(() => {
+    if (roleFilter !== 'all' && peopleList && !peopleList.some((p) => p.role === roleFilter)) {
+      setRoleFilter('all');
+    }
+  }, [peopleList, roleFilter]);
+
   if (!projectDetail) return null;
 
   const { people } = projectDetail.people;
+  const effectiveRoleFilter =
+    roleFilter !== 'all' && people.some((p) => p.role === roleFilter) ? roleFilter : 'all';
   const visiblePeople =
-    roleFilter === 'all' ? people : people.filter((p) => p.role === roleFilter);
+    effectiveRoleFilter === 'all' ? people : people.filter((p) => p.role === effectiveRoleFilter);
 
   const openCreateDialog = () => {
     setForm(emptyPersonForm());
@@ -157,15 +166,25 @@ export function PeopleView() {
 
     let personId = form.id;
     if (form.mode === 'create') {
-      const normalized = normalizePersonId(form.id);
+      const rawId = form.id.trim();
+      const normalized = normalizePersonId(rawId);
+      if (rawId && !normalized) {
+        setFormError('人物 ID 不能仅包含点号或符号，请使用字母、数字或短横线');
+        return;
+      }
       personId =
         normalized ||
         createUniqueId(
           'person',
           people.map((p) => p.id)
         );
-      if (personId === '_shared' || personId === '.' || personId === '..') {
-        setFormError('人物 ID 不能使用保留名 _shared 或非法路径符号');
+      if (
+        personId === '_shared' ||
+        personId.startsWith('.') ||
+        personId === '.' ||
+        personId === '..'
+      ) {
+        setFormError('人物 ID 不能使用保留名 _shared 或以小数点开头');
         return;
       }
       if (people.some((p) => p.id.toLowerCase() === personId.toLowerCase())) {
@@ -292,7 +311,7 @@ export function PeopleView() {
             onClick={() => setRoleFilter('all')}
             className={cn(
               'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              roleFilter === 'all'
+              effectiveRoleFilter === 'all'
                 ? 'bg-primary text-primary-foreground'
                 : 'bg-muted text-muted-foreground hover:text-foreground'
             )}
@@ -309,7 +328,7 @@ export function PeopleView() {
                 onClick={() => setRoleFilter(role)}
                 className={cn(
                   'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                  roleFilter === role
+                  effectiveRoleFilter === role
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground hover:text-foreground'
                 )}

@@ -14,6 +14,7 @@ import {
 } from '../components/ui';
 import { cn } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { describeApiConflict } from './viewShared';
 
 function toSourceRelPath(rawName: string): string {
   const cleaned = rawName
@@ -52,6 +53,7 @@ export function AddSourceModal() {
     addSourceModalOpen,
     setAddSourceModalOpen,
     selectedProjectId,
+    workspaceResetVersion,
     projectDetail,
     saveProjectDoc,
     submitPrompt,
@@ -66,8 +68,10 @@ export function AddSourceModal() {
     null
   );
   const [submitting, setSubmitting] = React.useState<'save' | 'sync' | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<{ title?: string; detail: string } | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const submittingRef = React.useRef<'save' | 'sync' | null>(submitting);
+  submittingRef.current = submitting;
 
   const activeDetail =
     projectDetail && projectDetail.project.id === selectedProjectId ? projectDetail : null;
@@ -81,25 +85,31 @@ export function AddSourceModal() {
   );
   const overwriteConfirmed = Boolean(duplicateSource && overwriteConfirmedPath === relPath);
 
-  const resetForm = () => {
+  const resetForm = React.useCallback(() => {
     setFilename('');
     setContent('');
     setLoadedFileName(null);
     setIsDragging(false);
     setOverwriteConfirmedPath(null);
     setError(null);
-  };
+  }, []);
+
+  React.useEffect(() => {
+    if (submittingRef.current === null) {
+      resetForm();
+    }
+  }, [selectedProjectId, workspaceResetVersion, resetForm]);
 
   const handleImportFile = async (file: File | null | undefined) => {
     if (!file) return;
     if (!isSupportedTextFile(file)) {
-      setError('仅支持导入 .md 或 .txt 纯文本文件');
+      setError({ detail: '仅支持导入 .md 或 .txt 纯文本文件' });
       return;
     }
     try {
       const text = await readTextFile(file);
       if (!text.trim()) {
-        setError(`文件 ${file.name} 内容为空`);
+        setError({ detail: `文件 ${file.name} 内容为空` });
         return;
       }
       const normalizedTitle = file.name.toLowerCase().endsWith('.txt')
@@ -111,27 +121,27 @@ export function AddSourceModal() {
       setOverwriteConfirmedPath(null);
       setError(null);
     } catch (err) {
-      setError(formatErrorMessage(err));
+      setError({ detail: formatErrorMessage(err) });
     }
   };
 
   const handleAction = async (mode: 'save' | 'sync') => {
     if (!activeDetail) {
-      setError('当前项目尚未加载完成，请稍后重试');
+      setError({ detail: '当前项目尚未加载完成，请稍后重试' });
       return;
     }
     if (!relPath) {
-      setError('请填写资料文件名（例如：2026-04-12-微信补充.md）');
+      setError({ detail: '请填写资料文件名（例如：2026-04-12-微信补充.md）' });
       return;
     }
     if (!content.trim()) {
-      setError('请填写资料正文内容');
+      setError({ detail: '请填写资料正文内容' });
       return;
     }
     if (duplicateSource && !overwriteConfirmed) {
-      setError(
-        `已存在同名资料 ${relPath}，请更换文件名，或勾选下方「确认覆盖已有资料」后再提交。`
-      );
+      setError({
+        detail: `已存在同名资料 ${relPath}，请更换文件名，或勾选下方「确认覆盖已有资料」后再提交。`,
+      });
       return;
     }
 
@@ -147,7 +157,7 @@ export function AddSourceModal() {
         projectId: targetProjectId,
       });
     } catch (err) {
-      setError(formatErrorMessage(err));
+      setError(describeApiConflict(err, '保存资料失败'));
       setSubmitting(null);
       return;
     }
@@ -204,7 +214,14 @@ export function AddSourceModal() {
           </DialogDescription>
         </DialogHeader>
 
-        {error && <Banner tone="error" description={error} />}
+        {error && (
+          <Banner
+            tone="error"
+            title={error.title}
+            description={error.detail}
+            data-testid="add-source-error-banner"
+          />
+        )}
 
         {duplicateSource && (
           <Banner
@@ -237,7 +254,9 @@ export function AddSourceModal() {
             }}
             onDragLeave={(e) => {
               e.preventDefault();
-              setIsDragging(false);
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDragging(false);
+              }
             }}
             onDrop={(e) => {
               e.preventDefault();

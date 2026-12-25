@@ -276,6 +276,12 @@ function createInitialDetail(): ProjectDetailResponse {
         lines: 6,
         updated_at: '2026-12-22T18:30:00Z',
       },
+      {
+        rel_path: 'deliverables/person-he/分项粗估回复.md',
+        size_bytes: 140,
+        lines: 4,
+        updated_at: '2026-12-22T18:35:00Z',
+      },
     ],
     session: {
       project_id: 'CT-26114',
@@ -343,6 +349,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       'sources/2026-12-22_现场录音转写.md':
         '邱主任：\n  我都没听过\u3000十六万，\n\t检查是检查，清是清。\n结束。',
       'deliverables/person-qiu/复查配合清单.md': '# 复查配合清单\n\n邱主任您好，附上资料清单。',
+      'deliverables/person-he/分项粗估回复.md': '# 分项粗估回复\n\n贺工您好，先对齐排查范围。',
     };
     nextReviewAudit = {
       checked_at: '2026-12-23T09:00:00Z',
@@ -371,6 +378,28 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       }
       if (url === '/api/projects/CT-26114' && method === 'GET') {
         return jsonResponse(structuredClone(state));
+      }
+      if (url === '/api/projects/CT-26110' && method === 'GET') {
+        const base = createInitialDetail();
+        return jsonResponse({
+          ...base,
+          project: {
+            ...base.project,
+            id: 'CT-26110',
+            name: '北洄河桥梁巡查',
+            client_org: '北洄河道处',
+            partner_org: undefined,
+            stage: '样片确认',
+            summary: '望桐桥 7 号墩冲刷评估。',
+          },
+          sources: [],
+          deliverables: [],
+          session: {
+            ...base.session!,
+            project_id: 'CT-26110',
+            session_id: 'sess-26110',
+          },
+        });
       }
       if (url === '/api/projects/CT-26114' && method === 'PATCH') {
         const patch = JSON.parse(String(init?.body ?? '{}')) as PatchProjectRequest;
@@ -507,6 +536,9 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
           );
         }
         delete docs[docPath];
+        state.sources = state.sources.filter((entry) => entry.rel_path !== docPath);
+        state.deliverables = state.deliverables.filter((entry) => entry.rel_path !== docPath);
+        delete state.audits.records[docPath];
         return jsonResponse({ deleted: true, path: docPath });
       }
       if (url === '/api/projects/CT-26114/deliverables/review' && method === 'POST') {
@@ -550,13 +582,11 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     });
     await flushUi(40);
 
-    // 1. All 3 columns rendered; todo items sorted by DDL (12-23 before 12-25)
     const todoCol = container.querySelector('[data-testid="board-column-todo"]')!;
     const todoCards = Array.from(todoCol.querySelectorAll('[data-testid^="board-card-"]'));
     expect(todoCards[0].getAttribute('data-testid')).toBe('board-card-bi-todo-early');
     expect(todoCards[1].getAttribute('data-testid')).toBe('board-card-bi-todo-late');
 
-    // 2. Click evidence trigger -> SidePeek highlights cross-line quote verbatim
     const quoteBtn = container.querySelector(
       '[data-testid="evidence-quote-trigger"]'
     ) as HTMLButtonElement;
@@ -567,7 +597,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     const mark = container.querySelector('[data-testid="quote-highlight-mark"]');
     expect(mark?.textContent).toBe('我都没听过\u3000十六万，\n\t检查是检查，清是清');
 
-    // 3. One-click cross-project transfer
     const transferBtn = container.querySelector(
       '[data-testid="transfer-item-bi-cross"]'
     ) as HTMLButtonElement;
@@ -579,7 +608,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       container.querySelector('[data-testid="cross-project-box-bi-cross"]')?.textContent
     ).toContain('已转入');
 
-    // 4. Quick resolve marks item resolved_by_user [人工锁定]
     const resolveBtn = container.querySelector(
       '[data-testid="resolve-item-bi-todo-early"]'
     ) as HTMLButtonElement;
@@ -592,7 +620,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     ).toContain('直发邱主任复查资料清单');
     expect(container.querySelector('[data-testid="user-locked-bi-todo-early"]')).not.toBeNull();
 
-    // 5. Open board item in SidePeek, edit title and save
     const itemTitleBtn = Array.from(
       container.querySelectorAll('[data-testid="board-card-bi-blocked"] button')
     ).find((b) => b.textContent?.includes('核实进水口真实水深')) as HTMLButtonElement;
@@ -624,7 +651,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     );
   });
 
-  it('decides project card updates (confirm/dismiss lock) and adds a new REDLINE guardrail', async () => {
+  it('decides project card updates, validates stage/summary rune limits, and adds a new REDLINE guardrail', async () => {
     await act(async () => {
       root.render(<App />);
     });
@@ -633,7 +660,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     await clickNavTab(container, '项目卡');
     expect(container.querySelector('[data-testid="project-card-view"]')).not.toBeNull();
 
-    // Confirm cu-budget -> locked
     const confirmBtn = container.querySelector(
       '[data-testid="confirm-update-cu-budget"]'
     ) as HTMLButtonElement;
@@ -646,7 +672,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(cuBudget?.textContent).toContain('已采纳 · 人工已锁定');
     expect(container.querySelector('[data-testid="confirm-update-cu-budget"]')).toBeNull();
 
-    // Dismiss cu-scope -> locked
     const dismissBtn = container.querySelector(
       '[data-testid="dismiss-update-cu-scope"]'
     ) as HTMLButtonElement;
@@ -658,7 +683,48 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(cuScope?.getAttribute('data-update-status')).toBe('dismissed');
     expect(cuScope?.textContent).toContain('已忽略 · 人工已锁定');
 
-    // Add a new REDLINE guardrail
+    const editMetaBtn = container.querySelector(
+      '[data-testid="edit-project-basics-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      editMetaBtn.click();
+    });
+    const stageInput = document.getElementById('proj-edit-stage') as HTMLInputElement;
+    const summaryInput = document.getElementById('proj-edit-summary') as HTMLTextAreaElement;
+    const saveMetaBtn = Array.from(
+      container.querySelectorAll('[data-testid="project-basics-section"] button')
+    ).find((b) => b.textContent?.includes('保存基础信息')) as HTMLButtonElement;
+
+    const patchCallsBefore = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114' && (init?.method ?? 'GET').toUpperCase() === 'PATCH'
+    ).length;
+
+    await act(async () => {
+      setInputValue(stageInput, '一二三四五六七八九十十一十二十三十四十五十六');
+    });
+    await act(async () => {
+      saveMetaBtn.click();
+    });
+    await flushUi(20);
+    expect(container.textContent).toContain('当前阶段需为 1–15 个字符');
+
+    await act(async () => {
+      setInputValue(stageInput, '需求对齐');
+      setInputValue(summaryInput, '摘'.repeat(161));
+    });
+    await act(async () => {
+      saveMetaBtn.click();
+    });
+    await flushUi(20);
+    expect(container.textContent).toContain('项目摘要需为 1–160 个字符');
+
+    const patchCallsAfter = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114' && (init?.method ?? 'GET').toUpperCase() === 'PATCH'
+    ).length;
+    expect(patchCallsAfter).toBe(patchCallsBefore);
+
     const addRuleBtn = container.querySelector(
       '[data-testid="add-guardrail-btn"]'
     ) as HTMLButtonElement;
@@ -683,7 +749,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     );
   });
 
-  it('displays 409 conflict banner when deleting a referenced person and allows creating a new person', async () => {
+  it('displays 409 conflict banner when deleting a referenced person and normalizes leading-dot custom person IDs', async () => {
     await act(async () => {
       root.render(<App />);
     });
@@ -693,7 +759,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(container.querySelector('[data-testid="people-view"]')).not.toBeNull();
     expect(container.textContent).toContain('角色通用沟通提示');
 
-    // Deleting referenced person-qiu triggers 409 conflict banner
     const delBtn = container.querySelector(
       '[data-testid="delete-person-person-qiu"]'
     ) as HTMLButtonElement;
@@ -713,7 +778,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(conflictBanner?.textContent).toContain('409');
     expect(conflictBanner?.textContent).toContain('bi-todo-early');
 
-    // Create a new person
     const addPersonBtn = container.querySelector(
       '[data-testid="add-person-btn"]'
     ) as HTMLButtonElement;
@@ -721,9 +785,11 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       addPersonBtn.click();
     });
     await flushUi(20);
+    const idInput = document.getElementById('person-form-id') as HTMLInputElement;
     const nameInput = document.getElementById('person-form-name') as HTMLInputElement;
     const orgInput = document.getElementById('person-form-org') as HTMLInputElement;
     await act(async () => {
+      setInputValue(idInput, '.lv-shifu');
       setInputValue(nameInput, '吕师傅');
       setInputValue(orgInput, '砚湖水库运行中心');
     });
@@ -735,6 +801,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     });
     await flushUi(40);
     expect(container.querySelector('[data-testid="people-view"]')?.textContent).toContain('吕师傅');
+    expect(state.people.people.find((p) => p.name === '吕师傅')?.id).toBe('lv-shifu');
   });
 
   it('copies pure Markdown, edits & re-reviews deliverable with violation breakdown, and surfaces 409 errors on deleting referenced docs', async () => {
@@ -754,7 +821,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       await clickNavTab(container, '资料');
       expect(container.querySelector('[data-testid="docs-view"]')).not.toBeNull();
 
-      // Default selected is deliverable -> copy pure Markdown
       const copyBtn = container.querySelector(
         '[data-testid="copy-deliverable-btn"]'
       ) as HTMLButtonElement;
@@ -763,7 +829,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       });
       expect(writeTextMock).toHaveBeenCalledWith('# 复查配合清单\n\n邱主任您好，附上资料清单。');
 
-      // Edit deliverable -> save invalidates previous audit -> pending review notice shown
       const editBtn = container.querySelector(
         '[data-testid="edit-deliverable-btn"]'
       ) as HTMLButtonElement;
@@ -787,7 +852,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
         container.querySelector('[data-testid="deliverable-pending-review-notice"]')?.textContent
       ).toContain('重新过审');
 
-      // Trigger manual re-review -> displays red block status & violation detail
       const reviewBtn = container.querySelector(
         '[data-testid="review-deliverable-btn"]'
       ) as HTMLButtonElement;
@@ -799,7 +863,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       expect(checksList?.textContent).toContain('gr-no-16w');
       expect(checksList?.textContent).toContain('删除金额表述');
 
-      // Deleting referenced deliverable returns 409 deliverable_referenced
       const delDelivBtn = container.querySelector(
         '[data-testid="delete-deliverable-btn"]'
       ) as HTMLButtonElement;
@@ -816,7 +879,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       expect(container.textContent).toContain('无法删除草稿：仍被看板事项引用（409）');
       expect(container.textContent).toContain('bi-todo-early');
 
-      // Switch to source doc and attempt delete -> 409 evidence_broken friendly alert
       const sourceTreeBtn = container.querySelector(
         '[data-testid="doc-tree-item-sources/2026-12-22_现场录音转写.md"]'
       ) as HTMLButtonElement;
@@ -851,22 +913,173 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     }
   });
 
-  it('imports local .txt file via AddSourceModal and triggers save + Copilot sync with right panel open', async () => {
+  it('keeps actions unlocked when switching deliverables mid-review, blocks duplicate deliverable creation, and closes stale SidePeek on doc deletion', async () => {
+    let resolvePendingReview: ((res: Response) => void) | null = null;
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114/deliverables/review' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { path: string };
+        return new Promise<Response>((resolve) => {
+          resolvePendingReview = (res) => {
+            state.audits.records[body.path] = structuredClone(nextReviewAudit);
+            resolve(res);
+          };
+        });
+      }
+      return baseImpl(input, init);
+    });
+
     await act(async () => {
       root.render(<App />);
     });
     await flushUi(40);
 
-    // Collapse right copilot first to verify Save+Sync re-opens it
-    const collapseRightBtn = container.querySelector(
-      'button[aria-label="收起 AI 助手"]'
+    await clickNavTab(container, '资料');
+
+    const reviewBtnA = container.querySelector(
+      '[data-testid="review-deliverable-btn"]'
     ) as HTMLButtonElement;
     await act(async () => {
-      collapseRightBtn.click();
+      reviewBtnA.click();
     });
-    expect(container.querySelector('[data-testid="right-copilot-shell"]')).toBeNull();
+    await flushUi(15);
+    expect(resolvePendingReview).not.toBeNull();
 
-    // Open AddSourceModal
+    const docBTreeBtn = container.querySelector(
+      '[data-testid="doc-tree-item-deliverables/person-he/分项粗估回复.md"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      docBTreeBtn.click();
+    });
+    await flushUi(40);
+
+    const editBtnB = container.querySelector(
+      '[data-testid="edit-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    const reviewBtnB = container.querySelector(
+      '[data-testid="review-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    expect(editBtnB.disabled).toBe(false);
+    expect(reviewBtnB.disabled).toBe(false);
+
+    await act(async () => {
+      resolvePendingReview!(jsonResponse({ audit: structuredClone(nextReviewAudit) }));
+    });
+    await flushUi(30);
+    expect(
+      (container.querySelector('[data-testid="edit-deliverable-btn"]') as HTMLButtonElement)
+        .disabled
+    ).toBe(false);
+    expect(
+      (container.querySelector('[data-testid="review-deliverable-btn"]') as HTMLButtonElement)
+        .disabled
+    ).toBe(false);
+
+    const newDelivBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '新建'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      newDelivBtn.click();
+    });
+    await flushUi(20);
+    const nameInput = document.getElementById('new-deliv-name') as HTMLInputElement;
+    const contentInput = document.getElementById('new-deliv-content') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(nameInput, '复查配合清单.md');
+      setInputValue(contentInput, '# 试图覆盖同名草稿');
+    });
+    const putCountBefore = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/docs' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    const submitNewDelivBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+      (b) => b.textContent?.includes('保存草稿')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitNewDelivBtn.click();
+    });
+    await flushUi(20);
+    expect(document.body.textContent).toContain('已存在同名草稿');
+    const putCountAfter = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/docs' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    expect(putCountAfter).toBe(putCountBefore);
+
+    const cancelNewBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) =>
+      b.textContent?.includes('取消')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cancelNewBtn.click();
+    });
+    await flushUi(20);
+
+    await clickNavTab(container, '人物');
+    const delivPeekBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('分项粗估回复.md')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      delivPeekBtn.click();
+    });
+    await flushUi(40);
+    expect(container.querySelector('[data-testid="deliverable-peek-panel"]')).not.toBeNull();
+
+    await clickNavTab(container, '资料');
+    const docBBtn2 = container.querySelector(
+      '[data-testid="doc-tree-item-deliverables/person-he/分项粗估回复.md"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      docBBtn2.click();
+    });
+    await flushUi(40);
+
+    const delDocBBtn = container.querySelector(
+      '[data-testid="docs-deliverable-editor"] [data-testid="delete-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      delDocBBtn.click();
+    });
+    const confirmDelDocBBtn = container.querySelector(
+      '[data-testid="docs-deliverable-editor"] [data-testid="confirm-delete-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmDelDocBBtn.click();
+    });
+    await flushUi(40);
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).toBeNull();
+  });
+
+  it('imports local .txt file via AddSourceModal, resets unfinished draft across project switch, and formats 409 overwrite conflicts', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects/CT-26114/docs' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { path: string; content: string };
+        if (body.path === 'sources/2026-12-22_现场录音转写.md') {
+          return jsonResponse(
+            {
+              error: {
+                code: 'evidence_broken',
+                message: 'quote "我都没听过十六万" no longer found in source',
+              },
+            },
+            409
+          );
+        }
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
     const addSourceBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('添加资料')
     ) as HTMLButtonElement;
@@ -875,7 +1088,75 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     });
     await flushUi(20);
 
-    // Drop a .txt file onto the dropzone
+    const filenameInput0 = document.getElementById('add-source-filename') as HTMLInputElement;
+    const contentInput0 = document.getElementById('add-source-content') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(filenameInput0, '2026-12-22_现场录音转写.md');
+      setInputValue(contentInput0, '篡改后的正文');
+    });
+    const overwriteBox = document.querySelector(
+      '[data-testid="confirm-overwrite-source"]'
+    ) as HTMLInputElement;
+    await act(async () => {
+      overwriteBox.click();
+    });
+    const overwriteSaveBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认覆盖并保存')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      overwriteSaveBtn.click();
+    });
+    await flushUi(30);
+    expect(document.querySelector('[data-testid="add-source-error-banner"]')?.textContent).toContain(
+      '会破坏现有原文证据引用（409）'
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flushUi(20);
+
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+    expect((document.getElementById('add-source-filename') as HTMLInputElement).value).toBe('');
+    expect((document.getElementById('add-source-content') as HTMLTextAreaElement).value).toBe('');
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flushUi(20);
+
+    const proj1Btn = container.querySelector(
+      'button[data-project-id="CT-26114"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj1Btn.click();
+    });
+    await flushUi(40);
+
+    const collapseRightBtn = container.querySelector(
+      'button[aria-label="收起 AI 助手"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      collapseRightBtn.click();
+    });
+    expect(container.querySelector('[data-testid="right-copilot-shell"]')).toBeNull();
+
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
     const dropzone = document.querySelector('[data-testid="add-source-dropzone"]')!;
     const txtFile = new File(['客户微信补充：水深实测为 11 米。'], '2026-12-23_微信补充.txt', {
       type: 'text/plain',
@@ -894,7 +1175,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(filenameInput.value).toBe('2026-12-23_微信补充.md');
     expect(contentInput.value).toContain('水深实测为 11 米');
 
-    // Click Save & Sync
     const syncBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('保存并让助手同步项目')
     ) as HTMLButtonElement;

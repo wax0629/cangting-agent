@@ -71,7 +71,6 @@ export function ProjectCardView() {
   const [decidingId, setDecidingId] = React.useState<string | null>(null);
   const [pageError, setPageError] = React.useState<string | null>(null);
 
-  // Project basics editing
   const [editingMeta, setEditingMeta] = React.useState(false);
   const [metaDraft, setMetaDraft] = React.useState({
     name: '',
@@ -83,7 +82,6 @@ export function ProjectCardView() {
   });
   const [savingMeta, setSavingMeta] = React.useState(false);
 
-  // Workstreams editing
   const [editingWsId, setEditingWsId] = React.useState<string | null>(null);
   const [wsDraft, setWsDraft] = React.useState<{
     title: string;
@@ -93,7 +91,6 @@ export function ProjectCardView() {
   const [addingWs, setAddingWs] = React.useState(false);
   const [savingWs, setSavingWs] = React.useState(false);
 
-  // Conflicts editing
   const [editingConflictId, setEditingConflictId] = React.useState<string | null>(null);
   const [addingConflict, setAddingConflict] = React.useState(false);
   const [conflictDraft, setConflictDraft] = React.useState<{
@@ -102,7 +99,6 @@ export function ProjectCardView() {
   }>({ topic: '', sides: [] });
   const [savingConflict, setSavingConflict] = React.useState(false);
 
-  // Guardrails editing
   const [editingRuleId, setEditingRuleId] = React.useState<string | null>(null);
   const [addingRule, setAddingRule] = React.useState(false);
   const [ruleDraft, setRuleDraft] = React.useState<{ level: RuleLevel; content: string }>({
@@ -521,7 +517,7 @@ export function ProjectCardView() {
                           variant="outline"
                           size="xs"
                           data-testid={`dismiss-update-${cu.id}`}
-                          disabled={isDeciding}
+                          disabled={decidingId !== null}
                           onClick={() => void handleDecision(cu, 'dismissed')}
                         >
                           <X className="size-3.5" />
@@ -531,7 +527,7 @@ export function ProjectCardView() {
                           variant="brand"
                           size="xs"
                           data-testid={`confirm-update-${cu.id}`}
-                          disabled={isDeciding}
+                          disabled={decidingId !== null}
                           onClick={() => void handleDecision(cu, 'confirmed')}
                         >
                           {isDeciding ? (
@@ -584,7 +580,6 @@ export function ProjectCardView() {
         </CardContent>
       </Card>
 
-      {/* Section 2: Project Basics */}
       <Card data-testid="project-basics-section">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <div>
