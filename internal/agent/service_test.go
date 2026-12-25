@@ -247,7 +247,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	// Verify exact 6 controlled tools are mounted and bash is absent.
 	toolDefs := svc.Runtime().Tools().Definitions()
 	toolNames := make([]string, 0, len(toolDefs))
 	for _, d := range toolDefs {
@@ -281,7 +280,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		return ev.Type == core.EventRunFinished && ev.SessionID == sub1.SessionID
 	})
 
-	// Immediately upon receiving EventRunFinished (no sleep), .last_diff.json must already be on disk.
 	diff1, err := svc.Workspace().ReadLastDiff("CT-26114")
 	if err != nil {
 		t.Fatalf("ReadLastDiff immediately after EventRunFinished: %v", err)
@@ -303,7 +301,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("BoardTransitions = %+v, missing bi-qiu-post-holiday-roster -> todo", diff1.BoardTransitions)
 	}
 
-	// Verify deliverable file and firewall audit record were persisted.
 	gotBody, err := svc.Workspace().ReadProjectMarkdown("CT-26114", deliverableProjectRel)
 	if err != nil {
 		t.Fatalf("ReadProjectMarkdown deliverable: %v", err)
@@ -320,7 +317,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("unexpected audit record for %s: %+v (exists=%t)", deliverableProjectRel, rec, ok)
 	}
 
-	// Verify firewall received zero bytes of main chat history via both ReplayProvider and WireObserver.
 	fwCalls := fwObserved.calls()
 	if len(fwCalls) != 1 {
 		t.Fatalf("firewall call count = %d, want 1", len(fwCalls))
@@ -347,7 +343,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("expected WireObserver to observe firewall_review request")
 	}
 
-	// Verify session view and session->project lookup.
 	view1, err := svc.GetProjectSessionView(ctx, "CT-26114")
 	if err != nil {
 		t.Fatalf("GetProjectSessionView: %v", err)
@@ -362,7 +357,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("ResolveSessionProjectID(%s) = (%q, %t), want (CT-26114, true)", sub1.SessionID, gotProj, ok)
 	}
 
-	// Round 2: pure chat (no mutations) must NOT overwrite .last_diff.json.
 	clockMu.Lock()
 	clockNow = clockNow.Add(5 * time.Minute)
 	clockMu.Unlock()
@@ -390,7 +384,6 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		t.Fatalf("pure chat overwrote .last_diff.json: before=%+v after=%+v", diff1, diff2)
 	}
 
-	// Ensure watcher cleaned up run snapshot memory without leaking.
 	deadline := time.Now().Add(2 * time.Second)
 	for len(svc.diffTracker.svcTrackedRunIDs()) > 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -451,7 +444,6 @@ func TestServiceAbortFallbackSavesPartialDiffAndCleansSnapshots(t *testing.T) {
 		t.Fatalf("SubmitPrompt: %v", err)
 	}
 
-	// Wait until step 2 begins (step 1 edit already committed to disk).
 	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
 		return ev.Type == core.EventRunStepStarted && ev.SessionID == submitted.SessionID && ev.StepNo == 2
 	})
@@ -475,7 +467,6 @@ func TestServiceAbortFallbackSavesPartialDiffAndCleansSnapshots(t *testing.T) {
 		t.Fatalf("run status = %s, want aborted", runData.Status)
 	}
 
-	// Wait for the EventRunFinished watcher goroutine to persist the fallback diff and evict the snapshot.
 	deadline := time.Now().Add(3 * time.Second)
 	var diff workspace.ProjectDiff
 	for time.Now().Before(deadline) {
@@ -539,7 +530,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			t.Fatalf("expected non-nil firewall reviewer when model provider is configured")
 		}
 
-		// Ensure zero credentials leak in serialized ListModels output.
 		rawJSON, err := json.Marshal(models)
 		if err != nil {
 			t.Fatalf("marshal models: %v", err)
@@ -550,7 +540,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			}
 		}
 
-		// Switch project model to DeepSeek Reasoner and verify persistence.
 		updated, err := svc.SetProjectModel(ctx, "CT-26114", "deepseek/deepseek-reasoner")
 		if err != nil {
 			t.Fatalf("SetProjectModel: %v", err)
@@ -566,7 +555,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			t.Fatalf("view ActiveModel = %q, want deepseek/deepseek-reasoner", view.ActiveModel)
 		}
 
-		// Reject unknown and deprecated models cleanly.
 		for _, badRef := range []string{"", "gemini/gemini-2.5-pro", "openai/gpt-4o"} {
 			if _, err := svc.SetProjectModel(ctx, "CT-26114", badRef); !errors.Is(err, ErrInvalidModel) {
 				t.Fatalf("SetProjectModel(%q) err = %v, want ErrInvalidModel", badRef, err)
@@ -629,7 +617,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			t.Fatalf("expected nil reviewer when no provider configured")
 		}
 
-		// Browsing/reading session views must work without keys.
 		view, err := svc.GetProjectSessionView(ctx, "CT-26114")
 		if err != nil {
 			t.Fatalf("GetProjectSessionView without keys: %v", err)
@@ -638,7 +625,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			t.Fatalf("unexpected session view: %+v", view)
 		}
 
-		// Invoking inference or deliverable firewall review must fail clearly.
 		if _, err := svc.SubmitPrompt(ctx, PromptRequest{ProjectID: "CT-26114", Prompt: "hello"}); !errors.Is(err, ErrModelUnavailable) {
 			t.Fatalf("SubmitPrompt without keys err = %v, want ErrModelUnavailable", err)
 		}
@@ -709,7 +695,6 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			t.Fatalf("models.json overlay missing expected models: %+v", svc.ListModels())
 		}
 
-		// Verify user's read-only models.json was not modified.
 		afterBytes, err := os.ReadFile(modelsPath)
 		if err != nil {
 			t.Fatalf("read models.json: %v", err)
@@ -795,14 +780,12 @@ func TestServiceGlobalReset(t *testing.T) {
 	oldBoardTail, newBoardTail := svcTestNewBoardEditPayload(t, dir)
 
 	mainReplay := model.NewReplayProvider([]model.ReplayTurn{
-		// Run 1 on CT-26114: edit board.json + finish.
 		svcTestToolUseTurn("tc_reset_edit", "edit", map[string]any{
 			"path":     "projects/CT-26114/board.json",
 			"old_text": oldBoardTail,
 			"new_text": newBoardTail,
 		}),
 		svcTestTextTurn("已完成看板更新。"),
-		// Run 2 on CT-26107: slow in-flight turn that Reset must abort and drain.
 		{
 			InitialDelay: 5 * time.Second,
 			Events: []model.StreamEvent{
@@ -810,7 +793,6 @@ func TestServiceGlobalReset(t *testing.T) {
 				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
 			},
 		},
-		// Run 3 after Reset: verify workers still process new runs cleanly.
 		svcTestTextTurn("重置后的全新会话运行正常。"),
 	}, model.WithReplayName("gemini"))
 
@@ -837,7 +819,6 @@ func TestServiceGlobalReset(t *testing.T) {
 	}
 	defer func() { _ = sub.Close() }()
 
-	// Create an extra ad-hoc project that Reset must remove.
 	if _, err := svc.Workspace().CreateProject(workspace.CreateProjectInput{
 		ID:        "CT-99999",
 		Name:      "临时测试项目",
@@ -848,7 +829,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		t.Fatalf("CreateProject: %v", err)
 	}
 
-	// Execute Run 1 on CT-26114 to create messages, actions, modified board.json, and .last_diff.json.
 	sub1, err := svc.SubmitPrompt(ctx, PromptRequest{
 		ProjectID:      "CT-26114",
 		Prompt:         "请新增一条待办",
@@ -861,7 +841,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		return ev.Type == core.EventRunFinished && ev.SessionID == sub1.SessionID
 	})
 
-	// Launch an active slow Run on CT-26107 so Reset must abort and drain it.
 	sub2, err := svc.SubmitPrompt(ctx, PromptRequest{
 		ProjectID:      "CT-26107",
 		Prompt:         "开始长耗时分析",
@@ -880,7 +859,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		t.Fatalf("Reset: %v", err)
 	}
 
-	// Extra project must be gone and only the 3 factory seed projects remain.
 	if _, err := svc.Workspace().ReadProject("CT-99999"); !errors.Is(err, workspace.ErrNotFound) {
 		t.Fatalf("expected CT-99999 removed after Reset, got err=%v", err)
 	}
@@ -892,7 +870,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		t.Fatalf("project count after Reset = %d, want 3", len(projects))
 	}
 
-	// CT-26114 board.json and .last_diff.json must be restored to factory state.
 	board, err := svc.Workspace().ReadBoard("CT-26114")
 	if err != nil {
 		t.Fatalf("ReadBoard after Reset: %v", err)
@@ -906,7 +883,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		t.Fatalf("expected .last_diff.json absent after Reset, got err=%v", err)
 	}
 
-	// Verify all 6 SQLite runtime tables are completely empty before re-creating any session.
 	for _, table := range []string{"projects", "sessions", "runs", "messages", "actions", "event_inbox"} {
 		var count int
 		if err := svc.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil {
@@ -917,7 +893,6 @@ func TestServiceGlobalReset(t *testing.T) {
 		}
 	}
 
-	// Verify a fresh session is created cleanly and accepts new Runs after Reset.
 	viewAfter, err := svc.GetProjectSessionView(ctx, "CT-26114")
 	if err != nil {
 		t.Fatalf("GetProjectSessionView after Reset: %v", err)
@@ -966,7 +941,6 @@ func TestServiceSessionIdempotencyAndErrors(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	// Unknown project checks.
 	if _, err := svc.EnsureProjectSession(ctx, "CT-MISSING"); !errors.Is(err, workspace.ErrNotFound) {
 		t.Fatalf("EnsureProjectSession missing err = %v, want ErrNotFound", err)
 	}
@@ -983,12 +957,10 @@ func TestServiceSessionIdempotencyAndErrors(t *testing.T) {
 		t.Fatalf("GetProjectSessionView missing err = %v, want ErrNotFound", err)
 	}
 
-	// Blank prompt rejected.
 	if _, err := svc.SubmitPrompt(ctx, PromptRequest{ProjectID: "CT-26114", Prompt: "   \n\t "}); !errors.Is(err, ErrEmptyPrompt) {
 		t.Fatalf("SubmitPrompt blank err = %v, want ErrEmptyPrompt", err)
 	}
 
-	// Concurrent EnsureProjectSession calls must converge on a single persistent session ID.
 	const callers = 8
 	ids := make([]string, callers)
 	errs := make([]error, callers)
@@ -1012,7 +984,6 @@ func TestServiceSessionIdempotencyAndErrors(t *testing.T) {
 		}
 	}
 
-	// Idempotent prompt submission deduplication.
 	first, err := svc.SubmitPrompt(ctx, PromptRequest{
 		ProjectID:      "CT-26114",
 		Prompt:         "幂等测试消息",
@@ -1033,13 +1004,15 @@ func TestServiceSessionIdempotencyAndErrors(t *testing.T) {
 		t.Fatalf("unexpected deduplication result: first=%+v second=%+v", first, second)
 	}
 
-	// Idle abort returns false, nil.
 	aborted, err := svc.AbortProject(ctx, "CT-26114")
-	if err != nil || aborted {
-		t.Fatalf("AbortProject idle = (%t, %v), want (false, nil)", aborted, err)
+	if err != nil || !aborted {
+		t.Fatalf("AbortProject with pending inbox = (%t, %v), want (true, nil)", aborted, err)
+	}
+	abortedAgain, err := svc.AbortProject(ctx, "CT-26114")
+	if err != nil || abortedAgain {
+		t.Fatalf("AbortProject idle = (%t, %v), want (false, nil)", abortedAgain, err)
 	}
 
-	// Close is idempotent and subsequent operations return ErrServiceClosed.
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close first: %v", err)
 	}
@@ -1052,6 +1025,361 @@ func TestServiceSessionIdempotencyAndErrors(t *testing.T) {
 	if err := svc.Reset(ctx); !errors.Is(err, ErrServiceClosed) {
 		t.Fatalf("Reset after Close err = %v, want ErrServiceClosed", err)
 	}
+}
+
+type svcTestGatedProvider struct {
+	mu      sync.Mutex
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (p *svcTestGatedProvider) Name() string { return ProviderIDGemini }
+
+func (p *svcTestGatedProvider) Stream(_ context.Context, _ *model.GenerateRequest) (<-chan model.StreamEvent, error) {
+	p.mu.Lock()
+	p.calls++
+	callNo := p.calls
+	p.mu.Unlock()
+
+	if callNo == 1 {
+		close(p.started)
+		<-p.release
+		return nil, context.Canceled
+	}
+	ch := make(chan model.StreamEvent, 2)
+	ch <- model.StreamEvent{Type: model.StreamEventTextDelta, Delta: "reset rollback recovered"}
+	ch <- model.StreamEvent{Type: model.StreamEventDone, StopReason: model.StopReasonStop}
+	close(ch)
+	return ch, nil
+}
+
+func TestServiceWatcherResubscribesAfterSlowConsumerEviction(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	oldBoardTail, newBoardTail := svcTestNewBoardEditPayload(t, dir)
+
+	mainReplay := model.NewReplayProvider([]model.ReplayTurn{
+		svcTestToolUseTurn("tc_evict_edit", "edit", map[string]any{
+			"path":     "projects/CT-26114/board.json",
+			"old_text": oldBoardTail,
+			"new_text": newBoardTail,
+		}),
+		{
+			InitialDelay: 5 * time.Second,
+			Events: []model.StreamEvent{
+				{Type: model.StreamEventTextDelta, Delta: "aborted after resubscribe"},
+				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
+			},
+		},
+	}, model.WithReplayName(ProviderIDGemini))
+
+	ctx := context.Background()
+	svc, err := NewService(ctx, Config{
+		DataDir:      dir,
+		DisableEnv:   true,
+		DefaultModel: DefaultGeminiModelRef,
+		Providers:    map[string]model.Provider{ProviderIDGemini: mainReplay},
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Block the watcher inside svcHandleRunFinished while overflowing its bounded EventBus buffer (> 256).
+	svc.diffTracker.mu.Lock()
+	_, _ = svc.Events().Publish(core.Event{Type: core.EventRunFinished, RunID: "run_force_watcher_block"})
+	time.Sleep(25 * time.Millisecond)
+	for range svcEventWatchBuffer + 64 {
+		_, _ = svc.Events().Publish(core.Event{
+			Type: core.EventStreamEvent,
+			Stream: &model.StreamEvent{
+				Type:  model.StreamEventTextDelta,
+				Delta: "x",
+			},
+		})
+	}
+	svc.diffTracker.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+
+	sub, err := svc.Events().Subscribe(ctx, core.SubscribeOptions{BufferSize: 128})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	submitted, err := svc.SubmitPrompt(ctx, PromptRequest{
+		ProjectID:      "CT-26114",
+		Prompt:         "驱逐重连后测试中止兜底",
+		IdempotencyKey: "after-eviction-abort",
+	})
+	if err != nil {
+		t.Fatalf("SubmitPrompt: %v", err)
+	}
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunStepStarted && ev.SessionID == submitted.SessionID && ev.StepNo == 2
+	})
+
+	if _, err := svc.AbortProject(ctx, "CT-26114"); err != nil {
+		t.Fatalf("AbortProject: %v", err)
+	}
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunFinished && ev.SessionID == submitted.SessionID
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	var diff workspace.ProjectDiff
+	for time.Now().Before(deadline) {
+		var rerr error
+		diff, rerr = svc.Workspace().ReadLastDiff("CT-26114")
+		if rerr == nil && !svcDiffIsEmpty(diff) && len(svc.diffTracker.svcTrackedRunIDs()) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if svcDiffIsEmpty(diff) {
+		t.Fatalf("expected re-subscribed watcher to persist fallback diff after eviction")
+	}
+	if leaked := svc.diffTracker.svcTrackedRunIDs(); len(leaked) != 0 {
+		t.Fatalf("expected 0 leaked snapshots after re-subscribed watcher run, got %v", leaked)
+	}
+}
+
+func TestServiceResetTimeoutResumesPausedSessions(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	gated := &svcTestGatedProvider{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+
+	ctx := context.Background()
+	svc, err := NewService(ctx, Config{
+		DataDir:      dir,
+		DisableEnv:   true,
+		DefaultModel: DefaultGeminiModelRef,
+		Providers:    map[string]model.Provider{ProviderIDGemini: gated},
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	sub, err := svc.Events().Subscribe(ctx, core.SubscribeOptions{BufferSize: 128})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	sub1, err := svc.SubmitPrompt(ctx, PromptRequest{
+		ProjectID:      "CT-26114",
+		Prompt:         "先启动一个阻塞中的任务",
+		IdempotencyKey: "gated-run-1",
+	})
+	if err != nil {
+		t.Fatalf("SubmitPrompt 1: %v", err)
+	}
+	<-gated.started
+
+	shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	if err := svc.Reset(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Reset with short timeout err = %v, want DeadlineExceeded", err)
+	}
+
+	close(gated.release)
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunFinished && ev.SessionID == sub1.SessionID
+	})
+
+	sub2, err := svc.SubmitPrompt(ctx, PromptRequest{
+		ProjectID:      "CT-26114",
+		Prompt:         "重置失败回滚后继续对话",
+		IdempotencyKey: "post-timeout-run-2",
+	})
+	if err != nil {
+		t.Fatalf("SubmitPrompt 2 after failed Reset: %v", err)
+	}
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunFinished && ev.SessionID == sub2.SessionID
+	})
+
+	view, err := svc.GetProjectSessionView(ctx, "CT-26114")
+	if err != nil {
+		t.Fatalf("GetProjectSessionView: %v", err)
+	}
+	if view.Status != SessionStatusIdle || len(view.Runs) < 2 {
+		t.Fatalf("expected resumed session to complete run 2, got view=%+v", view)
+	}
+}
+
+func TestServiceRestartSwappedProviderFallsBackModel(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	ctx := context.Background()
+
+	svc1, err := NewService(ctx, Config{
+		DataDir:      dir,
+		DisableEnv:   true,
+		GeminiAPIKey: "fake-gemini-key",
+	})
+	if err != nil {
+		t.Fatalf("NewService 1: %v", err)
+	}
+	sess1, err := svc1.EnsureProjectSession(ctx, "CT-26114")
+	if err != nil {
+		t.Fatalf("EnsureProjectSession 1: %v", err)
+	}
+	if sess1.ActiveModel != DefaultGeminiModelRef {
+		t.Fatalf("initial ActiveModel = %q, want %q", sess1.ActiveModel, DefaultGeminiModelRef)
+	}
+	if err := svc1.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+
+	dsReplay := model.NewReplayProvider([]model.ReplayTurn{
+		svcTestTextTurn("DeepSeek 自动回退接管成功。"),
+	}, model.WithReplayName(ProviderIDDeepSeek))
+
+	svc2, err := NewService(ctx, Config{
+		DataDir:      dir,
+		DisableEnv:   true,
+		Providers:    map[string]model.Provider{ProviderIDDeepSeek: dsReplay},
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService 2: %v", err)
+	}
+	if err := svc2.Start(ctx); err != nil {
+		t.Fatalf("Start 2: %v", err)
+	}
+
+	view2, err := svc2.GetProjectSessionView(ctx, "CT-26114")
+	if err != nil {
+		t.Fatalf("GetProjectSessionView 2: %v", err)
+	}
+	if view2.ActiveModel != DefaultDeepSeekModelRef {
+		t.Fatalf("fallback ActiveModel = %q, want %q", view2.ActiveModel, DefaultDeepSeekModelRef)
+	}
+
+	sub, err := svc2.Events().Subscribe(ctx, core.SubscribeOptions{BufferSize: 64})
+	if err != nil {
+		t.Fatalf("Subscribe 2: %v", err)
+	}
+	submitted, err := svc2.SubmitPrompt(ctx, PromptRequest{
+		ProjectID:      "CT-26114",
+		Prompt:         "换 Key 重启后发消息",
+		IdempotencyKey: "after-key-swap",
+	})
+	if err != nil {
+		t.Fatalf("SubmitPrompt 2: %v", err)
+	}
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunFinished && ev.SessionID == submitted.SessionID
+	})
+	_ = sub.Close()
+	if err := svc2.Close(); err != nil {
+		t.Fatalf("Close 2: %v", err)
+	}
+
+	svc3, err := NewService(ctx, Config{
+		DataDir:    dir,
+		DisableEnv: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService 3: %v", err)
+	}
+	defer func() { _ = svc3.Close() }()
+
+	view3, err := svc3.GetProjectSessionView(ctx, "CT-26114")
+	if err != nil {
+		t.Fatalf("GetProjectSessionView 3: %v", err)
+	}
+	if view3.ActiveModel != "" {
+		t.Fatalf("expected empty ActiveModel in no-key mode, got %q", view3.ActiveModel)
+	}
+}
+
+func TestServiceQueuedStatusAndModelsFileHardening(t *testing.T) {
+	t.Run("queued_inbox_shows_running_until_aborted", func(t *testing.T) {
+		dir := svcTestInitSeedDir(t)
+		ctx := context.Background()
+		replay := model.NewReplayProvider([]model.ReplayTurn{
+			svcTestTextTurn("should never run"),
+		}, model.WithReplayName(ProviderIDGemini))
+
+		svc, err := NewService(ctx, Config{
+			DataDir:      dir,
+			DisableEnv:   true,
+			DefaultModel: DefaultGeminiModelRef,
+			Providers:    map[string]model.Provider{ProviderIDGemini: replay},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		defer func() { _ = svc.Close() }()
+
+		if _, err := svc.SubmitPrompt(ctx, PromptRequest{
+			ProjectID:      "CT-26114",
+			Prompt:         "排队中的消息",
+			IdempotencyKey: "queued-only-1",
+		}); err != nil {
+			t.Fatalf("SubmitPrompt: %v", err)
+		}
+
+		queuedView, err := svc.GetProjectSessionView(ctx, "CT-26114")
+		if err != nil {
+			t.Fatalf("GetProjectSessionView queued: %v", err)
+		}
+		if queuedView.Status != SessionStatusRunning {
+			t.Fatalf("queued Status = %q, want %q", queuedView.Status, SessionStatusRunning)
+		}
+
+		aborted, err := svc.AbortProject(ctx, "CT-26114")
+		if err != nil || !aborted {
+			t.Fatalf("AbortProject queued = (%t, %v), want (true, nil)", aborted, err)
+		}
+
+		idleView, err := svc.GetProjectSessionView(ctx, "CT-26114")
+		if err != nil {
+			t.Fatalf("GetProjectSessionView after abort: %v", err)
+		}
+		if idleView.Status != SessionStatusIdle {
+			t.Fatalf("Status after canceling queued prompt = %q, want %q", idleView.Status, SessionStatusIdle)
+		}
+	})
+
+	t.Run("default_models_json_symlink_rejected_and_missing_not_created", func(t *testing.T) {
+		dir := svcTestInitSeedDir(t)
+		ctx := context.Background()
+
+		svc, err := NewService(ctx, Config{DataDir: dir, DisableEnv: true})
+		if err != nil {
+			t.Fatalf("NewService without models.json: %v", err)
+		}
+		_ = svc.Close()
+		if _, err := os.Lstat(filepath.Join(dir, "models.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected missing models.json not to be created, stat err=%v", err)
+		}
+
+		outside := filepath.Join(t.TempDir(), "outside-models.json")
+		if err := os.WriteFile(outside, []byte(`{"version":1,"providers":{}}`), 0o600); err != nil {
+			t.Fatalf("write outside file: %v", err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "models.json")); err != nil {
+			t.Fatalf("symlink models.json: %v", err)
+		}
+		if _, err := NewService(ctx, Config{DataDir: dir, DisableEnv: true}); err == nil {
+			t.Fatalf("expected symlink default models.json to be rejected")
+		}
+	})
 }
 
 func svcTestMustMarshalJSON(t *testing.T, v any) string {

@@ -32,6 +32,7 @@ const (
 	svcEriDirPerm          = 0o700
 	svcEventWatchBuffer    = 256
 	svcResetPollInterval   = 10 * time.Millisecond
+	svcResetResumeTimeout  = 5 * time.Second
 	svcMaxSessionRetries   = 4
 	svcDiffHookSource      = "cangting_diff_hook"
 	svcProjectIDHashPrefix = "cangting-workspace-project:"
@@ -210,8 +211,8 @@ type Service struct {
 	sessionProjMu sync.RWMutex
 	sessionProjs  map[string]string
 
+	watchCtx    context.Context
 	watchCancel context.CancelFunc
-	watchSub    *core.Subscription
 	watchWG     sync.WaitGroup
 
 	closed    atomic.Bool
@@ -382,8 +383,8 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 		modelInfos:    assembled.modelInfos,
 		diffTracker:   tracker,
 		sessionProjs:  make(map[string]string),
+		watchCtx:      watchCtx,
 		watchCancel:   watchCancel,
-		watchSub:      sub,
 	}
 
 	svc.watchWG.Add(1)
@@ -420,9 +421,6 @@ func (s *Service) Close() error {
 		}
 		if s.watchCancel != nil {
 			s.watchCancel()
-		}
-		if s.watchSub != nil {
-			_ = s.watchSub.Close()
 		}
 		s.watchWG.Wait()
 		if s.store != nil {
@@ -565,26 +563,10 @@ func (s *Service) SetProjectModel(ctx context.Context, projectID, modelRef strin
 		return sess, nil
 	}
 
-	var updated store.Session
-	for attempt := range svcMaxSessionRetries {
-		sess.ActiveModel = canonicalRef
-		updated, err = s.store.UpdateSession(ctx, sess)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, store.ErrConflict) || attempt+1 >= svcMaxSessionRetries {
-			return store.Session{}, err
-		}
-		sess, err = s.store.GetSession(ctx, sess.ID)
-		if err != nil {
-			return store.Session{}, err
-		}
-		if sess.ActiveModel == canonicalRef {
-			return sess, nil
-		}
+	updated, err := s.svcUpdateSessionModel(ctx, sess, canonicalRef)
+	if err != nil {
+		return store.Session{}, err
 	}
-
-	s.svcPublishSessionUpdated("model_changed", updated)
 	return updated, nil
 }
 
@@ -676,6 +658,22 @@ func (s *Service) AbortProject(ctx context.Context, projectID string) (bool, err
 		if ok {
 			aborted = true
 		}
+		pending, err := s.store.ListPendingEvents(ctx, sess.ID)
+		if err != nil {
+			return aborted, err
+		}
+		for _, ev := range pending {
+			_, canceled, err := s.rt.CancelInboxEvent(ctx, ev.ID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidTransition) {
+					continue
+				}
+				return aborted, err
+			}
+			if canceled {
+				aborted = true
+			}
+		}
 	}
 	return aborted, nil
 }
@@ -705,7 +703,7 @@ func (s *Service) GetProjectSessionView(ctx context.Context, projectID string) (
 	if err != nil {
 		return ProjectSessionView{}, err
 	}
-	activeRuns, err := s.store.ListActiveRunsBySession(ctx, sess.ID)
+	pendingEvents, err := s.store.ListPendingEvents(ctx, sess.ID)
 	if err != nil {
 		return ProjectSessionView{}, err
 	}
@@ -780,15 +778,30 @@ func (s *Service) GetProjectSessionView(ctx context.Context, projectID string) (
 
 	status := SessionStatusIdle
 	activeRunID := ""
-	if len(activeRuns) > 0 {
+	for i := len(runs) - 1; i >= 0; i-- {
+		if !runs[i].Status.IsTerminal() {
+			status = SessionStatusRunning
+			activeRunID = runs[i].ID
+			if runs[i].Status == store.RunStatusRunning {
+				break
+			}
+		}
+	}
+	if status == SessionStatusIdle && len(pendingEvents) > 0 {
 		status = SessionStatusRunning
-		activeRunID = activeRuns[0].ID
+	}
+
+	activeModel := cmp.Or(strings.TrimSpace(sess.ActiveModel), s.defaultModel)
+	if activeModel != "" {
+		if _, err := s.svcValidateModelRef(activeModel); err != nil {
+			activeModel = s.defaultModel
+		}
 	}
 
 	return ProjectSessionView{
 		ProjectID:   ResolveWorkspaceProjectID(sess),
 		SessionID:   sess.ID,
-		ActiveModel: cmp.Or(strings.TrimSpace(sess.ActiveModel), s.defaultModel),
+		ActiveModel: activeModel,
 		Status:      status,
 		ActiveRunID: activeRunID,
 		Messages:    msgViews,
@@ -814,7 +827,23 @@ func (s *Service) Reset(ctx context.Context) error {
 	s.diffTracker.svcBeginReset()
 	defer s.diffTracker.svcEndReset()
 
-	if err := s.svcAbortAndDrainAllRuns(ctx); err != nil {
+	var pausedSessionIDs []string
+	cleared := false
+	defer func() {
+		if cleared || len(pausedSessionIDs) == 0 {
+			return
+		}
+		// Roll back paused sessions when Reset fails or times out before wiping SQLite so they never freeze permanently.
+		resumeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), svcResetResumeTimeout)
+		defer cancel()
+		for _, sid := range pausedSessionIDs {
+			_, _ = s.rt.ResumeSession(resumeCtx, sid)
+		}
+	}()
+
+	var err error
+	pausedSessionIDs, err = s.svcAbortAndDrainAllRuns(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -825,6 +854,7 @@ func (s *Service) Reset(ctx context.Context) error {
 	if err := s.svcClearStoreTables(ctx); err != nil {
 		return fmt.Errorf("agent: clear runtime store: %w", err)
 	}
+	cleared = true
 
 	_ = os.RemoveAll(filepath.Join(s.eriHomeDir, "blobs"))
 
@@ -889,6 +919,22 @@ func (s *Service) svcEnsureProjectSessionLocked(ctx context.Context, projectID s
 			return strings.Compare(a.ID, b.ID)
 		})
 		sess := sessions[0]
+		if sess.Paused {
+			if resumed, rerr := s.rt.ResumeSession(ctx, sess.ID); rerr == nil {
+				sess = resumed
+			}
+		}
+		if s.defaultModel != "" {
+			if strings.TrimSpace(sess.ActiveModel) == "" {
+				if updated, uerr := s.svcUpdateSessionModel(ctx, sess, s.defaultModel); uerr == nil {
+					sess = updated
+				}
+			} else if _, verr := s.svcValidateModelRef(sess.ActiveModel); verr != nil {
+				if updated, uerr := s.svcUpdateSessionModel(ctx, sess, s.defaultModel); uerr == nil {
+					sess = updated
+				}
+			}
+		}
 		s.svcRememberSessionProject(sess.ID, proj.ID)
 		return sess, nil
 	}
@@ -904,6 +950,37 @@ func (s *Service) svcEnsureProjectSessionLocked(ctx context.Context, projectID s
 	}
 	s.svcRememberSessionProject(created.ID, proj.ID)
 	return created, nil
+}
+
+func (s *Service) svcUpdateSessionModel(ctx context.Context, sess store.Session, canonicalRef string) (store.Session, error) {
+	if sess.ActiveModel == canonicalRef {
+		return sess, nil
+	}
+
+	var (
+		updated store.Session
+		err     error
+	)
+	for attempt := range svcMaxSessionRetries {
+		sess.ActiveModel = canonicalRef
+		updated, err = s.store.UpdateSession(ctx, sess)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, store.ErrConflict) || attempt+1 >= svcMaxSessionRetries {
+			return store.Session{}, err
+		}
+		sess, err = s.store.GetSession(ctx, sess.ID)
+		if err != nil {
+			return store.Session{}, err
+		}
+		if sess.ActiveModel == canonicalRef {
+			return sess, nil
+		}
+	}
+
+	s.svcPublishSessionUpdated("model_changed", updated)
+	return updated, nil
 }
 
 func (s *Service) svcValidateModelRef(raw string) (string, error) {
@@ -959,30 +1036,35 @@ func (s *Service) svcPublishSessionUpdated(action string, sess store.Session) {
 	})
 }
 
-func (s *Service) svcAbortAndDrainAllRuns(ctx context.Context) error {
+func (s *Service) svcAbortAndDrainAllRuns(ctx context.Context) ([]string, error) {
 	sessions, err := s.store.ListSessions(ctx, store.ListSessionsFilter{IncludeArchived: true})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Pause sessions and cancel queued inbox events first so idle workers cannot claim new Runs during drain.
+	pausedIDs := make([]string, 0, len(sessions))
+	// Pause sessions first, then abort active runs before canceling queued inbox events to avoid claim races.
 	for _, sess := range sessions {
 		if !sess.Paused {
 			if _, err := s.rt.PauseSession(ctx, sess.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
+				return pausedIDs, err
 			}
+			pausedIDs = append(pausedIDs, sess.ID)
+		}
+		if _, err := s.rt.AbortSession(ctx, sess.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return pausedIDs, err
 		}
 		pending, err := s.store.ListPendingEvents(ctx, sess.ID)
 		if err != nil {
-			return err
+			return pausedIDs, err
 		}
 		for _, ev := range pending {
-			if _, _, err := s.rt.CancelInboxEvent(ctx, ev.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
+			if _, _, err := s.rt.CancelInboxEvent(ctx, ev.ID); err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidTransition) {
+					continue
+				}
+				return pausedIDs, err
 			}
-		}
-		if _, err := s.rt.AbortSession(ctx, sess.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
 		}
 	}
 
@@ -992,10 +1074,10 @@ func (s *Service) svcAbortAndDrainAllRuns(ctx context.Context) error {
 	for {
 		activeRuns, err := s.store.ListActiveRuns(ctx)
 		if err != nil {
-			return err
+			return pausedIDs, err
 		}
 		if len(activeRuns) == 0 {
-			return nil
+			return pausedIDs, nil
 		}
 		for _, run := range activeRuns {
 			_, _ = s.rt.AbortRun(ctx, run.ID)
@@ -1003,7 +1085,7 @@ func (s *Service) svcAbortAndDrainAllRuns(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return pausedIDs, ctx.Err()
 		case <-ticker.C:
 		}
 	}
@@ -1027,17 +1109,29 @@ func (s *Service) svcClearStoreTables(ctx context.Context) error {
 	})
 }
 
-func (s *Service) svcWatchRunFinished(sub *core.Subscription) {
+func (s *Service) svcWatchRunFinished(initialSub *core.Subscription) {
 	defer s.watchWG.Done()
-	for ev := range sub.Events() {
-		switch ev.Type {
-		case core.EventRunFinished:
-			if ev.RunID != "" {
+	sub := initialSub
+	for {
+		for ev := range sub.Events() {
+			if ev.Type == core.EventRunFinished && ev.RunID != "" {
 				s.diffTracker.svcHandleRunFinished(ev.RunID)
 			}
-		case core.EventResyncRequired:
-			s.svcSweepFinishedSnapshots()
 		}
+		_ = sub.Close()
+		if s.watchCtx.Err() != nil || s.closed.Load() || s.rt.IsClosed() {
+			return
+		}
+		nextSub, err := s.rt.Events().Subscribe(s.watchCtx, core.SubscribeOptions{
+			BufferSize: svcEventWatchBuffer,
+		})
+		if err != nil {
+			s.svcSweepFinishedSnapshots()
+			return
+		}
+		sub = nextSub
+		// Sweep after re-subscribing so runs that finished during eviction are finalized without missing new ones.
+		s.svcSweepFinishedSnapshots()
 	}
 }
 
@@ -1065,14 +1159,13 @@ func (h *svcDiffLoopHook) BeforeStep(ctx context.Context, info core.StepHookCont
 	if projectID == "" || info.Run.ID == "" {
 		return core.ProceedDecision().WithSource(svcDiffHookSource), nil
 	}
-	if info.StepNo == 1 {
-		if err := h.tracker.svcCaptureBefore(info.Run.ID, projectID); err != nil {
-			if !errors.Is(err, workspace.ErrNotFound) {
-				return core.LoopDecision{}, err
-			}
-		}
-	} else {
+	if info.StepNo > 1 {
 		h.tracker.svcMarkStepEntered(info.Run.ID)
+	}
+	if err := h.tracker.svcCaptureBefore(info.Run.ID, projectID); err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			return core.LoopDecision{}, err
+		}
 	}
 	return core.ProceedDecision().WithSource(svcDiffHookSource), nil
 }

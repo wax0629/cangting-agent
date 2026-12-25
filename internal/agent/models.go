@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -46,6 +49,7 @@ const (
 	//nolint:gosec // HTTP header name constant, not a credential value.
 	mdlHeaderGoogAPIKey    = "x-goog-api-key"
 	mdlModelsFileName      = "models.json"
+	mdlMaxModelsFileBytes  = 4 << 20
 	mdlFallbackFirewallID  = "firewall/reviewer"
 	mdlGeminiContextWindow = 1048576
 	mdlGeminiMaxOutput     = 65536
@@ -229,23 +233,89 @@ func mdlLoadOptionalModelsFile(explicitPath, dataDir string) (model.ModelsConfig
 		modelsPath = filepath.Join(dataDir, mdlModelsFileName)
 	}
 
-	info, err := os.Stat(modelsPath)
+	linfo, err := os.Lstat(modelsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !explicit {
 			return model.ModelsConfig{}, false, nil
 		}
 		return model.ModelsConfig{}, false, fmt.Errorf("agent: stat models file %s: %w", modelsPath, err)
 	}
-	if info.IsDir() {
+	if !explicit && linfo.Mode()&os.ModeSymlink != 0 {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: default models file %s must not be a symlink", modelsPath)
+	}
+	if linfo.IsDir() {
 		return model.ModelsConfig{}, false, fmt.Errorf("agent: models path %s is a directory", modelsPath)
 	}
-
-	// OpenModelRegistry reads and validates existing models.json without mutating it.
-	reg, err := model.OpenModelRegistry(modelsPath)
-	if err != nil {
-		return model.ModelsConfig{}, false, fmt.Errorf("agent: load models file %s: %w", modelsPath, err)
+	if linfo.Mode()&os.ModeSymlink == 0 && !linfo.Mode().IsRegular() {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: models path %s is not a regular file", modelsPath)
 	}
-	return reg.Config(), true, nil
+
+	//nolint:gosec // modelsPath is server-configured or confined to dataDir/models.json with symlink/regular checks.
+	f, err := os.Open(modelsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !explicit {
+			return model.ModelsConfig{}, false, nil
+		}
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: open models file %s: %w", modelsPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: stat open models file %s: %w", modelsPath, err)
+	}
+	if !finfo.Mode().IsRegular() {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: models path %s is not a regular file", modelsPath)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, mdlMaxModelsFileBytes+1))
+	if err != nil {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: read models file %s: %w", modelsPath, err)
+	}
+	if len(raw) > mdlMaxModelsFileBytes {
+		return model.ModelsConfig{}, false, fmt.Errorf("agent: models file %s exceeds %d byte limit", modelsPath, mdlMaxModelsFileBytes)
+	}
+
+	cfg, err := mdlParseModelsConfig(raw, modelsPath)
+	if err != nil {
+		return model.ModelsConfig{}, false, err
+	}
+	return cfg, true, nil
+}
+
+func mdlParseModelsConfig(raw []byte, path string) (model.ModelsConfig, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return model.ModelsConfig{}, fmt.Errorf("agent: parse %s: expected JSON object", path)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var cfg model.ModelsConfig
+	if err := dec.Decode(&cfg); err != nil {
+		return model.ModelsConfig{}, fmt.Errorf("agent: parse %s: %w", path, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return model.ModelsConfig{}, fmt.Errorf("agent: parse %s: trailing data after JSON object", path)
+	}
+	if cfg.Version == 0 {
+		cfg.Version = model.CurrentModelsConfigVersion
+	}
+	if cfg.Favorites == nil {
+		cfg.Favorites = []string{}
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]model.ProviderConfig)
+	}
+	for id, prov := range cfg.Providers {
+		if prov.Models == nil {
+			prov.Models = []model.ModelConfig{}
+			cfg.Providers[id] = prov
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return model.ModelsConfig{}, fmt.Errorf("agent: validate %s: %w", path, err)
+	}
+	return cfg, nil
 }
 
 func mdlCloneProviderOverrides(src map[string]model.Provider) (map[string]model.Provider, error) {
