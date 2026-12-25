@@ -1,3 +1,4 @@
+// Command cangting starts the Cangting AI sales workbench server.
 package main
 
 import (

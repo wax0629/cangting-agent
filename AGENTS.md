@@ -16,7 +16,7 @@
 | Slice M1（`internal/workspace`）权威数据模型与种子契约 | [#4 Slice M1: 项目工作区、数据模型与初始种子资产](https://github.com/wax0629/cangting-agent/issues/4) |
 | 具体开发子任务与局部验收条件 | 对应 Slice 下的开发 Sub-Issue |
 
-## 架构分层与硬边界（Slices M1–M5 + Eval）
+## 架构分层与硬边界（由 `task check:deps` 门禁强制执行）
 
 系统从上到下严格分为 4 层（外加外部独立裁判 `evals/`），依赖只能自上而下，禁止反向或跨界耦合：
 
@@ -25,11 +25,15 @@
 3. **第 2 层-B · Slice M3 `internal/agent`**：基于 `eri/pkg/core` 与 `pkg/tools` 装配沧汀业务上下文注入（`ContextHook`）、文件工具集（禁挂 `bash`）与 `guard` 落盘钩子。不依赖 `internal/server`。
 4. **第 3 层 · Slice M4 `internal/server`**：全局单工作区与 `Eri Runtime` 托管、业务 REST 接口、一键重置初始演示数据、`Eri` 单连接 SSE 事件流与前端静态产物嵌入。模型凭证仅由服务端环境变量只读注入，严禁暴露改 Key、命令执行或宿主机目录浏览接口。
 5. **第 4 层 · Slice M5 `web/`**：三栏销售工作台前端（左项目导航 / 中四视图业务画布 / 右 Copilot 对话与轨迹），仅通过公开 HTTP REST + SSE 通信。
-6. **外部裁判 `evals/`**：**严禁导入 `internal/*`**，仅通过公开 HTTP/SSE 或编译产物进程做黑盒验收与业务暗坑评测。开发任务 PR 不得通过弱化 `evals/` 断言来刷绿测试。
+6. **外部裁判 `evals/`**：**严禁导入 `internal/*`、`cmd/*` 或 `scripts/*`**，仅通过公开 HTTP/SSE 或编译产物进程做黑盒验收与业务暗坑评测。开发任务 PR 不得通过弱化 `evals/` 断言来刷绿测试。
 
-## 并行开发与交付约定
+## 工作树隔离与 PR 交付规范
 
 - **禁止硬编码与 Mock**：严禁针对特定拜访场景写死分支或假返回；所有业务材料必须经真实工作区读写与真实 Agent 循环处理。
-- **分支与工作树隔离**：`main` 保持干净可运行。并行任务会话按认领的 Sub-Issue 在独立分支或 `.worktrees/<issue>-<slug>` 中开发，通过小步清晰的 PR 合入（常开基线 `#1`/`#2`/`#3` 与 Slice 父单只用 `Refs` 引用，具体执行 Sub-Issue 用 `Closes` 关联）。
-- **代码与测试风格**：Go 构建保持 `CGO_ENABLED=0`。测试使用 `t.TempDir()` 真文件目录与 `ReplayProvider`（离线 `$0` 验证），默认测试不调外网付费 API。不写复述代码行为的废话注释，仅保留导出符号简明说明与非显而易见的不变量/暗坑注释。
-- **提交前自检**：合入前须在本工作树通过 `task check`（或对应层构建、类型检查、Lint 与单测）和 `git diff --check`，并在汇报中如实说明已验证项与未验证项。
+- **工作树生命周期**：主仓保持在干净的 `main`，不在 `main` 直接开发功能。每个执行子 Issue 在独占工作树 `.worktrees/wip-<slug>`（对应 `feat/<slug>` 等分支）上编码测试；推送并创建 PR 拿到编号 `<N>` 后，使用 `git worktree move` 重命名为 `.worktrees/pr<N>-<slug>`。严禁触碰其他并行工作树，也不要自行合入 PR（留待主理人审查合并）。
+- **禁止顺手改无关文件**：并行开发 PR 中严禁顺手修改 `README.md` 或超出本 Issue 范围的文件，避免无谓合并冲突。
+- **代码与默认禁注释原则**：Go 构建保持 `CGO_ENABLED=0`。测试使用 `t.TempDir()` 真文件目录与 `ReplayProvider`（离线 `$0` 验证）。函数与测试内默认不写复述行为或步骤编号的废话注释（用清晰命名与表驱动 `t.Run` 表达意图），仅保留导出符号一句话说明与非显而易见的不变量/暗坑注释。
+- **提交前门禁与 PR 正文规范**：
+  - 开 PR 前在本工作树通过 `task check`（涉及 `web/` 时加跑 `task web:check` 与 `task build`）和 `git diff --check`。
+  - PR 顶部注明关联：常开基线（`#1`/`#2`/`#3`）与 Slice 父单只用 `Refs #<N>`，完整解决的具体执行 Sub-Issue 用 `Closes #<N>`。
+  - PR 正文与对话收工汇报遵守「三不报」（不列改动文件与行数流水账、不列函数增删清单、门禁全绿不贴大段原始日志），PR 正文采用正式四段结构（`## 变更摘要` / `## 核心设计与取舍`（含 Review 重点）/ `## 验证方式与结果` / `## 文档与后续`）。

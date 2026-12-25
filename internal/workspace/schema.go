@@ -11,6 +11,7 @@ type EvidenceRef struct {
 // RuleLevel classifies whether a rule is a hard firewall redline or a communication guideline.
 type RuleLevel string
 
+// Supported RuleLevel values.
 const (
 	RuleLevelRedline   RuleLevel = "redline"
 	RuleLevelGuideline RuleLevel = "guideline"
@@ -32,6 +33,7 @@ type RuleItem struct {
 // ProjectStatus tracks the high-level lifecycle state of a sales project.
 type ProjectStatus string
 
+// Supported ProjectStatus values.
 const (
 	ProjectStatusActive ProjectStatus = "active"
 	ProjectStatusOnHold ProjectStatus = "on_hold"
@@ -46,6 +48,7 @@ func (s ProjectStatus) IsValid() bool {
 // WorkstreamStatus tracks the commitment readiness of an individual sub-scope within a project.
 type WorkstreamStatus string
 
+// Supported WorkstreamStatus values.
 const (
 	WorkstreamStatusActive    WorkstreamStatus = "active"
 	WorkstreamStatusNeedsEval WorkstreamStatus = "needs_eval"
@@ -72,6 +75,7 @@ type Workstream struct {
 // CardUpdateStatus tracks salesperson review of a proposed project card update.
 type CardUpdateStatus string
 
+// Supported CardUpdateStatus values.
 const (
 	CardUpdateStatusPending   CardUpdateStatus = "pending"
 	CardUpdateStatusConfirmed CardUpdateStatus = "confirmed"
@@ -128,6 +132,7 @@ type Project struct {
 // PersonRole categorizes a stakeholder's functional role in the deal.
 type PersonRole string
 
+// Supported PersonRole values.
 const (
 	PersonRoleClientDecision PersonRole = "client_decision"
 	PersonRoleClientTech     PersonRole = "client_tech"
@@ -193,6 +198,7 @@ type PeopleFile struct {
 // BoardColumn represents the three Kanban states on the project board.
 type BoardColumn string
 
+// Supported BoardColumn values.
 const (
 	BoardColumnBlocked  BoardColumn = "blocked"
 	BoardColumnTodo     BoardColumn = "todo"

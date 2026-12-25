@@ -6,6 +6,27 @@ tasks:
     cmds:
       - task --list
 
+  check:deps:
+    desc: Enforce four-layer architectural import boundaries (#1)
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go run ./scripts/checkdeps
+
+  vet:
+    desc: Run go vet across all Go packages
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Run golangci-lint across Go packages
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - golangci-lint run ./...
+
   build:api:
     desc: Build zero-CGO backend binary without embedded web assets
     env:
@@ -14,29 +35,52 @@ tasks:
       - go build -o ./bin/cangting ./cmd/cangting
 
   test:
-    desc: Run all Go unit and package tests (zero CGO)
+    desc: Run Go unit and package tests (zero CGO)
     env:
       CGO_ENABLED: '0'
     cmds:
-      - go test ./internal/... ./cmd/...
+      - go test ./internal/... ./cmd/... ./scripts/...
 
   test:race:
     desc: Run Go tests with race detector enabled
     env:
       CGO_ENABLED: '1'
     cmds:
-      - go test -race ./internal/... ./cmd/...
+      - go test -race ./internal/... ./cmd/... ./scripts/...
 
-  vet:
-    desc: Run go vet across all packages
+  web:install:
+    desc: Install frontend dependencies
+    dir: web
+    cmds:
+      - npm install
+
+  web:check:
+    desc: Run frontend typecheck, lint, and unit tests
+    dir: web
+    cmds:
+      - npm run typecheck
+      - npm run lint
+      - npm run test
+
+  web:build:
+    desc: Build frontend bundle into internal/webui/dist
+    dir: web
+    cmds:
+      - npm run build
+
+  build:
+    desc: Build full single-binary server with embedded web assets
+    deps: [web:build]
     env:
       CGO_ENABLED: '0'
     cmds:
-      - go vet ./...
+      - go build -tags embedweb -o ./bin/cangting ./cmd/cangting
 
   check:
-    desc: Pre-PR verification gate (vet + build + race tests)
+    desc: Pre-PR verification gate for backend & architecture boundaries
     cmds:
+      - task: check:deps
       - task: vet
+      - task: lint
       - task: build:api
       - task: test:race
