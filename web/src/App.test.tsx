@@ -35,6 +35,16 @@ class MockEventSource {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(payload) }));
   }
 
+  emitOpen() {
+    this.readyState = MockEventSource.OPEN;
+    this.onopen?.(new Event('open'));
+  }
+
+  emitError(nextReadyState = MockEventSource.CONNECTING) {
+    this.readyState = nextReadyState;
+    this.onerror?.(new Event('error'));
+  }
+
   close() {
     this.readyState = MockEventSource.CLOSED;
   }
@@ -254,6 +264,16 @@ async function flushUi(ms = 20) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for UI condition');
+    }
+    await flushUi(20);
+  }
 }
 
 describe('Workbench shell integration', () => {
@@ -533,7 +553,13 @@ describe('Workbench shell integration', () => {
     await act(async () => {
       manualBtn!.click();
     });
-    await flushUi(30);
+    await waitForCondition(() =>
+      Boolean(
+        container
+          .querySelector('[data-testid="side-peek-drawer"]')
+          ?.textContent?.includes('蓝鲸-600')
+      )
+    );
 
     const drawer = container.querySelector('[data-testid="side-peek-drawer"]');
     expect(drawer?.getAttribute('data-peek-kind')).toBe('company_manual');
@@ -729,5 +755,727 @@ describe('Workbench shell integration', () => {
     );
 
     await expect(apiClient.getHealth()).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('clears stale project detail on switch failure, disables actions, and allows retrying initial project list errors', async () => {
+    let failInitialList = true;
+    let failBridgeDetail = true;
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects' && method === 'GET' && failInitialList) {
+        failInitialList = false;
+        return jsonResponse({ error: { code: 'internal_error', message: 'list unavailable' } }, 500);
+      }
+      if (url === '/api/projects/CT-26110' && method === 'GET' && failBridgeDetail) {
+        failBridgeDetail = false;
+        return jsonResponse({ error: { code: 'internal_error', message: 'bridge detail failed' } }, 500);
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(30);
+
+    // Initial GET /api/projects failed -> error banner + retry triggers GET /api/projects again.
+    expect(container.textContent).toContain('加载项目列表失败');
+    const retryListBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重试')
+    );
+    expect(retryListBtn).toBeDefined();
+    await act(async () => {
+      retryListBtn!.click();
+    });
+    await flushUi(40);
+    expect(container.textContent).toContain('砚湖大坝检查');
+
+    // Switch to CT-26110 while its GET fails -> stale CT-26114 view is cleared and Add Source is disabled.
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(30);
+
+    const centerShell = container.querySelector('[data-testid="center-workspace-shell"]')!;
+    expect(centerShell.textContent).toContain('加载项目详情失败');
+    expect(centerShell.textContent).not.toContain('核实大坝水深基准');
+    const addSourceBtn = Array.from(centerShell.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('添加资料')
+    ) as HTMLButtonElement;
+    expect(addSourceBtn.disabled).toBe(true);
+
+    // Retry loads CT-26110 cleanly.
+    const retryDetailBtn = Array.from(centerShell.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重试')
+    );
+    await act(async () => {
+      retryDetailBtn!.click();
+    });
+    await flushUi(30);
+    expect(centerShell.textContent).toContain('北洄河桥梁巡查');
+  });
+
+  it('guards duplicate source overwrites and binds save+sync strictly to the originating project across project switches', async () => {
+    let resolvePutDoc: ((res: Response) => void) | null = null;
+    const putUrls: string[] = [];
+    const runUrls: string[] = [];
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/docs') && method === 'PUT') {
+        putUrls.push(url);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { path: string; content: string };
+        return new Promise<Response>((resolve) => {
+          resolvePutDoc = resolve;
+          if (body.path === 'sources/2026-04-10-visit.md') {
+            resolve(
+              jsonResponse({
+                path: body.path,
+                content: body.content,
+                version: 'sha256:ov',
+                latest_audit: null,
+              })
+            );
+            resolvePutDoc = null;
+          }
+        });
+      }
+      if (url.endsWith('/runs') && method === 'POST') {
+        runUrls.push(url);
+        return jsonResponse(
+          {
+            project_id: url.includes('CT-26114') ? 'CT-26114' : 'CT-26110',
+            session_id: 'sess-26114',
+            event_id: 'ev-1',
+            deduplicated: false,
+          },
+          202
+        );
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(30);
+
+    // Open AddSourceModal on CT-26114
+    const addSourceBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('添加资料')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
+    const nameInput = document.getElementById('add-source-filename') as HTMLInputElement;
+    const contentInput = document.getElementById('add-source-content') as HTMLTextAreaElement;
+    const setNativeValue = (el: HTMLInputElement | HTMLTextAreaElement, val: string) => {
+      const proto = el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      setter?.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    // 1. Duplicate source filename without .md extension must be blocked until overwrite checkbox is checked.
+    await act(async () => {
+      setNativeValue(nameInput, '2026-04-10-visit');
+      setNativeValue(contentInput, '新内容尝试覆盖');
+    });
+    const saveOnlyBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('仅保存资料')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveOnlyBtn.click();
+    });
+    expect(putUrls).toHaveLength(0);
+
+    const overwriteCheckbox = document.querySelector(
+      '[data-testid="confirm-overwrite-source"]'
+    ) as HTMLInputElement;
+    expect(overwriteCheckbox).not.toBeNull();
+    await act(async () => {
+      overwriteCheckbox.click();
+    });
+    const confirmOverwriteBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认覆盖并保存')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmOverwriteBtn.click();
+    });
+    await flushUi(20);
+    expect(putUrls).toEqual(['/api/projects/CT-26114/docs']);
+
+    // 2. Save+Sync on CT-26114, switch to CT-26110 while PUT is in flight -> POST /runs must still target CT-26114,
+    //    and CT-26110 stays rendered without its detail fetch being aborted.
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+    const nameInput2 = document.getElementById('add-source-filename') as HTMLInputElement;
+    const contentInput2 = document.getElementById('add-source-content') as HTMLTextAreaElement;
+    await act(async () => {
+      setNativeValue(nameInput2, '2026-04-12-new-note');
+      setNativeValue(contentInput2, '最新客户微信');
+    });
+    const saveAndSyncBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保存并让助手同步项目')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveAndSyncBtn.click();
+    });
+    await flushUi(10);
+    expect(resolvePutDoc).not.toBeNull();
+
+    // Switch to CT-26110 while CT-26114's PUT is still pending.
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="center-workspace-shell"]')?.textContent).toContain(
+      '北洄河桥梁巡查'
+    );
+
+    // Resolve CT-26114's PUT now.
+    await act(async () => {
+      resolvePutDoc!(
+        jsonResponse({
+          path: 'sources/2026-04-12-new-note.md',
+          content: '最新客户微信',
+          version: 'sha256:new',
+          latest_audit: null,
+        })
+      );
+    });
+    await flushUi(30);
+
+    expect(runUrls).toEqual(['/api/projects/CT-26114/runs']);
+    expect(container.querySelector('[data-testid="center-workspace-shell"]')?.textContent).toContain(
+      '北洄河桥梁巡查'
+    );
+  });
+
+  it('keeps streaming draft on native SSE cursor-preserved reconnect, ignores late 202 after run.finished, and reconciles remote reset', async () => {
+    let resolvePromptPost: ((res: Response) => void) | null = null;
+    let projectsPayload: ProjectListResponse = {
+      projects: [
+        {
+          id: 'CT-26115',
+          name: '新建临时项目',
+          client_org: '临时业主',
+          status: 'active',
+          stage: '初谈',
+          summary: '测试重置清除',
+        },
+        ...PROJECTS_LIST.projects,
+      ],
+    };
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/projects' && method === 'GET') {
+        return jsonResponse(projectsPayload);
+      }
+      if (url === '/api/projects/CT-26115' && method === 'GET') {
+        if (!projectsPayload.projects.some((p) => p.id === 'CT-26115')) {
+          return jsonResponse({ error: { code: 'not_found', message: 'deleted' } }, 404);
+        }
+        const detail = makeProjectDetail('CT-26114');
+        return jsonResponse({
+          ...detail,
+          project: { ...detail.project, id: 'CT-26115', name: '新建临时项目' },
+          session: { ...detail.session!, project_id: 'CT-26115', session_id: 'sess-26115' },
+        });
+      }
+      if (url === '/api/projects/CT-26115/runs' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolvePromptPost = resolve;
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(30);
+
+    const sse = MockEventSource.instances[0];
+    expect(container.textContent).toContain('新建临时项目');
+
+    // 1. Native SSE reconnect with cursor preserved must keep streaming draft intact.
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26115',
+        seq: 30,
+        type: 'run.stream',
+        timestamp: '2026-04-12T10:02:00Z',
+        session_id: 'sess-26115',
+        run_id: 'run-resume',
+        step_no: 1,
+        stream: { type: 'text_delta', delta: '中断前' },
+      });
+    });
+    expect(container.querySelector('[data-testid="copilot-stream-draft"]')?.textContent).toBe('中断前');
+
+    await act(async () => {
+      sse.emitError(MockEventSource.CONNECTING);
+      sse.emitOpen();
+      sse.emit({
+        project_id: 'CT-26115',
+        seq: 31,
+        type: 'run.stream',
+        timestamp: '2026-04-12T10:02:01Z',
+        session_id: 'sess-26115',
+        run_id: 'run-resume',
+        step_no: 1,
+        stream: { type: 'text_delta', delta: '中断后' },
+      });
+    });
+    expect(container.querySelector('[data-testid="copilot-stream-draft"]')?.textContent).toBe(
+      '中断前中断后'
+    );
+
+    // 2. Late 202 Accepted arriving after SSE run.finished must NOT regress status back to running.
+    const promptTextarea = container.querySelector(
+      '[data-testid="copilot-panel"] textarea'
+    ) as HTMLTextAreaElement;
+    const textareaSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      textareaSetter?.call(promptTextarea, '请快速同步');
+      promptTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const sendBtn = Array.from(
+      container.querySelectorAll('[data-testid="copilot-panel"] button')
+    ).find((b) => b.textContent?.includes('发送')) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi(10);
+    expect(resolvePromptPost).not.toBeNull();
+
+    // SSE delivers run.started and run.finished BEFORE HTTP 202 arrives.
+    const emptyUsage = {
+      tokens: {
+        uncached_input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+      },
+      cost: { status: 'unknown' as const, cost_usd: null },
+      known_cost_usd: 0,
+      unknown_cost_count: 0,
+      main_cache_read_tokens: 0,
+      main_cache_input_tokens: 0,
+      main_cache_hit_rate: null,
+      call_count: 0,
+    };
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26115',
+        seq: 32,
+        type: 'run.started',
+        timestamp: '2026-04-12T10:02:02Z',
+        session_id: 'sess-26115',
+        run_id: 'run-fast',
+        data: {
+          run_id: 'run-fast',
+          session_id: 'sess-26115',
+          status: 'running',
+          current_step: 1,
+          epoch: 1,
+          usage_total: emptyUsage,
+        },
+      });
+      sse.emit({
+        project_id: 'CT-26115',
+        seq: 33,
+        type: 'run.finished',
+        timestamp: '2026-04-12T10:02:03Z',
+        session_id: 'sess-26115',
+        run_id: 'run-fast',
+        data: {
+          run_id: 'run-fast',
+          session_id: 'sess-26115',
+          status: 'completed',
+          current_step: 1,
+          epoch: 1,
+          stop_reason: 'stop',
+          usage_total: emptyUsage,
+        },
+      });
+    });
+
+    // Late 202 arrives now; status must remain idle.
+    await act(async () => {
+      resolvePromptPost!(
+        jsonResponse(
+          {
+            project_id: 'CT-26115',
+            session_id: 'sess-26115',
+            event_id: 'ev-fast',
+            deduplicated: false,
+          },
+          202
+        )
+      );
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="copilot-panel"]')?.textContent).not.toContain(
+      '运行中'
+    );
+
+    // 3. Remote /api/reset deletes CT-26115 and broadcasts resync_required -> UI reconciles selection to CT-26114.
+    projectsPayload = PROJECTS_LIST;
+    await act(async () => {
+      sse.emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-04-12T10:03:00Z',
+        resync: {
+          reason: 'server_restarted',
+          requested_after_seq: 33,
+          latest_seq: 0,
+          oldest_buffered_seq: 0,
+        },
+      });
+    });
+    await flushUi(250);
+    expect(container.querySelector('[data-testid="center-workspace-shell"]')?.textContent).toContain(
+      '砚湖大坝检查'
+    );
+  });
+
+  it('preserves company manual edits across project switches, keeps SidePeek open when top modal consumes Escape, and reports unavailable clipboard', async () => {
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: undefined,
+      configurable: true,
+    });
+
+    try {
+      await act(async () => {
+        root.render(<App />);
+      });
+      await flushUi(30);
+
+      // 1. Open company manual and start editing.
+      const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('公司产品手册')
+      );
+      await act(async () => {
+        manualBtn!.click();
+      });
+      await flushUi(30);
+
+      const editBtn = Array.from(
+        container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+      ).find((b) => b.textContent?.includes('编辑')) as HTMLButtonElement;
+      await act(async () => {
+        editBtn.click();
+      });
+      const manualTextarea = container.querySelector(
+        'textarea[aria-label="公司产品手册内容"]'
+      ) as HTMLTextAreaElement;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      await act(async () => {
+        setter?.call(manualTextarea, '# 修改中的未保存手册草稿');
+        manualTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      // Switch project -> company manual editing state & unsaved draft must remain intact.
+      const proj2Btn = container.querySelector(
+        'button[data-project-id="CT-26110"]'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        proj2Btn.click();
+      });
+      await flushUi(30);
+      expect(
+        (
+          container.querySelector(
+            'textarea[aria-label="公司产品手册内容"]'
+          ) as HTMLTextAreaElement
+        )?.value
+      ).toBe('# 修改中的未保存手册草稿');
+
+      // 2. Open New Project modal on top, dispatch a defaultPrevented Escape event -> SidePeek must NOT close.
+      const newProjBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('新建项目')
+      ) as HTMLButtonElement;
+      await act(async () => {
+        newProjBtn.click();
+      });
+      await flushUi(20);
+
+      const consumedEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      consumedEsc.preventDefault();
+      await act(async () => {
+        window.dispatchEvent(consumedEsc);
+      });
+      expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+      expect(
+        (
+          container.querySelector(
+            'textarea[aria-label="公司产品手册内容"]'
+          ) as HTMLTextAreaElement
+        )?.value
+      ).toBe('# 修改中的未保存手册草稿');
+
+      // Close modal via cancel button, then verify AGENT.md uses projectDetail without issuing GET /docs?path=AGENT.md.
+      const cancelModalBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+        (b) => b.textContent?.includes('取消')
+      ) as HTMLButtonElement;
+      await act(async () => {
+        cancelModalBtn.click();
+      });
+      await flushUi(20);
+
+      const agentMdBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('AGENT.md')
+      ) as HTMLButtonElement;
+      await act(async () => {
+        agentMdBtn.click();
+      });
+      await waitForCondition(() =>
+        Boolean(
+          container
+            .querySelector('[data-testid="side-peek-drawer"]')
+            ?.textContent?.includes('北洄河项目记忆')
+        )
+      );
+      expect(container.querySelector('[data-testid="side-peek-drawer"]')?.textContent).toContain(
+        '北洄河项目记忆'
+      );
+      const agentDocGet = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes('path=AGENT.md')
+      );
+      expect(agentDocGet).toBeUndefined();
+
+      // 3. Switch back to CT-26114, open deliverable peek, click copy with clipboard unavailable -> error toast.
+      const proj1Btn = container.querySelector(
+        'button[data-project-id="CT-26114"]'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        proj1Btn.click();
+      });
+      await flushUi(30);
+
+      const diffBanner = container.querySelector('[data-testid="last-diff-banner"]');
+      const expandBtn = diffBanner?.querySelector('button[aria-expanded]') as HTMLButtonElement;
+      await act(async () => {
+        expandBtn.click();
+      });
+      const delivBtn = Array.from(
+        container.querySelectorAll('[data-testid="last-diff-details"] button')
+      ).find((b) => b.textContent?.includes('reply.md')) as HTMLButtonElement;
+      await act(async () => {
+        delivBtn.click();
+      });
+      await flushUi(30);
+
+      const copyBtn = Array.from(
+        container.querySelectorAll('[data-testid="deliverable-peek-panel"] button')
+      ).find((b) => b.textContent?.includes('复制正文')) as HTMLButtonElement;
+      await act(async () => {
+        copyBtn.click();
+      });
+      await flushUi(20);
+      expect(container.textContent).toContain('不支持自动复制');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it('locks company manual editor while saving and prevents stale project list GET from overwriting a newly created project', async () => {
+    let resolveManualPut: ((res: Response) => void) | null = null;
+    let resolveStaleListGet: ((res: Response) => void) | null = null;
+    let listCalls = 0;
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/company/manual' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
+        return new Promise<Response>((resolve) => {
+          resolveManualPut = resolve;
+          manualContent = body.content;
+        });
+      }
+      if (url === '/api/projects' && method === 'GET') {
+        listCalls += 1;
+        if (listCalls === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleListGet = resolve;
+          });
+        }
+      }
+      if (url === '/api/projects' && method === 'POST') {
+        return jsonResponse(
+          {
+            project: {
+              id: 'CT-26116',
+              name: '青江水库闸门巡检',
+              client_org: '青江流域管理局',
+              status: 'active',
+              stage: '初步接洽',
+              summary: '',
+              workstreams: [],
+              card_updates: [],
+              conflicts: [],
+              guardrails: [],
+            },
+          },
+          201
+        );
+      }
+      if (url === '/api/projects/CT-26116' && method === 'GET') {
+        const base = makeProjectDetail('CT-26110');
+        return jsonResponse({
+          ...base,
+          project: { ...base.project, id: 'CT-26116', name: '青江水库闸门巡检' },
+          session: { ...base.session!, project_id: 'CT-26116', session_id: 'sess-26116' },
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(30);
+
+    // 1. Editing company manual locks textarea while PUT is in flight.
+    const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('公司产品手册')
+    );
+    await act(async () => {
+      manualBtn!.click();
+    });
+    await waitForCondition(() =>
+      Boolean(
+        container.querySelector('[data-testid="side-peek-drawer"]')?.textContent?.includes('蓝鲸-600')
+      )
+    );
+    const editBtn = Array.from(
+      container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+    ).find((b) => b.textContent?.includes('编辑')) as HTMLButtonElement;
+    await act(async () => {
+      editBtn.click();
+    });
+    const textarea = container.querySelector(
+      'textarea[aria-label="公司产品手册内容"]'
+    ) as HTMLTextAreaElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(textarea, '# 冻结保存版本');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const saveBtn = Array.from(
+      container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+    ).find((b) => b.textContent?.includes('保存')) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(textarea.disabled).toBe(true);
+    expect(resolveManualPut).not.toBeNull();
+
+    await act(async () => {
+      resolveManualPut!(
+        jsonResponse({
+          path: 'company/product-manual.md',
+          content: '# 冻结保存版本',
+          version: 'sha256:manual3',
+        })
+      );
+    });
+    await waitForCondition(() =>
+      Boolean(
+        container
+          .querySelector('[data-testid="side-peek-drawer"]')
+          ?.textContent?.includes('冻结保存版本')
+      )
+    );
+
+    // 2. Trigger a slow background project list GET via resync_required, create a new project before it finishes,
+    //    then resolve the stale list GET -> newly created CT-26116 must remain in the left sidebar.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-04-12T10:05:00Z',
+        resync: {
+          reason: 'slow_consumer',
+          requested_after_seq: 1,
+          latest_seq: 5,
+          oldest_buffered_seq: 2,
+        },
+      });
+    });
+    await flushUi(220);
+    expect(resolveStaleListGet).not.toBeNull();
+
+    const newProjBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('新建项目')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      newProjBtn.click();
+    });
+    await flushUi(20);
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const projNameInput = document.getElementById('new-proj-name') as HTMLInputElement;
+    const projClientInput = document.getElementById('new-proj-client') as HTMLInputElement;
+    await act(async () => {
+      inputSetter?.call(projNameInput, '青江水库闸门巡检');
+      projNameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      inputSetter?.call(projClientInput, '青江流域管理局');
+      projClientInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submitNewBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+      (b) => b.textContent?.includes('创建项目')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitNewBtn.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="left-sidebar"]')?.textContent).toContain(
+      '青江水库闸门巡检'
+    );
+
+    // Resolve the stale older GET /api/projects (only 2 items) -> CT-26116 must NOT vanish.
+    await act(async () => {
+      resolveStaleListGet!(jsonResponse(PROJECTS_LIST));
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="left-sidebar"]')?.textContent).toContain(
+      '青江水库闸门巡检'
+    );
   });
 });

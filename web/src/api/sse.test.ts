@@ -246,7 +246,7 @@ describe('createEventStream lifecycle & reconnection', () => {
     expect(received).toHaveLength(1);
     expect(onReconnect).not.toHaveBeenCalled();
 
-    // Simulate server closure triggering manual backoff reconnect.
+    // Simulate server closure triggering manual backoff reconnect (cursor lost).
     first.emitError(FakeEventSource.CLOSED);
     expect(first.closed).toBe(true);
     expect(FakeEventSource.instances).toHaveLength(1);
@@ -256,6 +256,13 @@ describe('createEventStream lifecycle & reconnection', () => {
     const second = FakeEventSource.instances[1];
     second.emitOpen();
     expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenLastCalledWith({ cursorPreserved: false });
+
+    // Native EventSource transient disconnect (stays CONNECTING with Last-Event-ID preserved).
+    second.emitError(FakeEventSource.CONNECTING);
+    second.emitOpen();
+    expect(onReconnect).toHaveBeenCalledTimes(2);
+    expect(onReconnect).toHaveBeenLastCalledWith({ cursorPreserved: true });
 
     // Closing cleans up handlers and prevents any further timers.
     handle.close();
@@ -267,7 +274,7 @@ describe('createEventStream lifecycle & reconnection', () => {
     expect(FakeEventSource.instances).toHaveLength(2);
   });
 
-  it('notifies onReconnect when initial cold-start connection fails and later recovers', () => {
+  it('notifies onReconnect with cursorPreserved=false when initial cold-start connection fails and later recovers', () => {
     const onReconnect = vi.fn();
     const handle = createEventStream({
       url: '/api/events',
@@ -283,6 +290,7 @@ describe('createEventStream lifecycle & reconnection', () => {
     const second = FakeEventSource.instances[1];
     second.emitOpen();
     expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenLastCalledWith({ cursorPreserved: false });
 
     handle.close();
   });

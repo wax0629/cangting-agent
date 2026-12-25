@@ -107,7 +107,7 @@ export function LastDiffBanner() {
       {expanded && (
         <div
           data-testid="last-diff-details"
-          className="mt-2.5 grid gap-2 border-t border-blue-200/70 pt-2.5 sm:grid-cols-2"
+          className="mt-2.5 grid max-h-[34vh] gap-2 overflow-y-auto border-t border-blue-200/70 pt-2.5 pr-1 sm:grid-cols-2 workbench-scroll"
         >
           {diff.board_transitions.length > 0 && (
             <div className="rounded-md border border-blue-200/70 bg-white/90 p-2.5 space-y-1.5">

@@ -51,15 +51,29 @@ function getPeekHeader(target: SidePeekTarget): {
  * Underlying main canvas width never shrinks, and Column 3 (`RightCopilot`) is never covered.
  */
 export function SidePeekDrawer() {
-  const { sidePeek, sidePeekSeq, closeSidePeek, selectedProjectId, refreshVersion } =
-    useWorkbench();
+  const {
+    sidePeek,
+    sidePeekSeq,
+    closeSidePeek,
+    selectedProjectId,
+    refreshVersion,
+    createProjectModalOpen,
+    addSourceModalOpen,
+    resetDialogOpen,
+  } = useWorkbench();
+
+  const hasOpenModal = createProjectModalOpen || addSourceModalOpen || resetDialogOpen;
 
   React.useEffect(() => {
     if (!sidePeek) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // If a modal Dialog is open on top, let the modal handle Escape first.
-      if (document.querySelector('[role="dialog"][data-state="open"]')) {
+      // Respect top-layer modals: Radix consumes Escape via preventDefault() before the event bubbles to window.
+      if (
+        event.defaultPrevented ||
+        hasOpenModal ||
+        document.querySelector('[role="dialog"][data-state="open"]')
+      ) {
         return;
       }
       event.preventDefault();
@@ -69,7 +83,7 @@ export function SidePeekDrawer() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sidePeek, closeSidePeek]);
+  }, [sidePeek, hasOpenModal, closeSidePeek]);
 
   if (!sidePeek) {
     return null;

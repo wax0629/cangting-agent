@@ -1,11 +1,10 @@
 import * as React from 'react';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { Eye, Loader2, Pencil, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { MarkdownContent } from '../ui/markdown';
 import { Textarea } from '../ui/textarea';
 import { Banner } from '../ui/toast';
 
@@ -15,11 +14,18 @@ export interface MarkdownDocPeekProps {
 }
 
 /**
- * Side Peek preview/editor for `company/product-manual.md` (AI read-only, human editable)
- * and `projects/<id>/AGENT.md` (co-maintained project memory).
+ * Side Peek preview/editor for `company/product-manual.md` (AI read-only, human editable,
+ * independent of selected project) and `projects/<id>/AGENT.md` (sourced solely from the
+ * active project detail snapshot to prevent stale GET races across resets).
  */
 export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
-  const { projectDetail, refreshVersion, refreshCurrentProject, pushToast } = useWorkbench();
+  const {
+    projectDetail,
+    projectLoading,
+    workspaceResetVersion,
+    saveProjectDoc,
+    pushToast,
+  } = useWorkbench();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
@@ -30,61 +36,111 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
   const [staleNotice, setStaleNotice] = React.useState(false);
 
   const serverContentRef = React.useRef('');
+  const manualLoadedRef = React.useRef(false);
+  const manualFetchSeqRef = React.useRef(0);
+  const loadedAgentProjectRef = React.useRef<string | null>(null);
+  const activeProjectIdRef = React.useRef(projectId);
+  activeProjectIdRef.current = projectId;
+  const activeModeRef = React.useRef(mode);
+  activeModeRef.current = mode;
+
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
 
-  const loadContent = React.useCallback(
-    async (signal?: AbortSignal, forceOverwrite = false) => {
-      if (mode === 'agent_md' && !projectId) {
-        serverContentRef.current = '';
-        setServerContent('');
-        setDraft('');
-        setLoading(false);
-        return;
-      }
-      setError(null);
-      try {
-        const res =
-          mode === 'company_manual'
-            ? await apiClient.getCompanyManual({ signal })
-            : await apiClient.getProjectDoc(projectId!, 'AGENT.md', { signal });
-        if (signal?.aborted) return;
+  // Global company manual lifecycle: strictly decoupled from projectId so switching projects never discards edits.
+  React.useEffect(() => {
+    if (mode !== 'company_manual') {
+      manualLoadedRef.current = false;
+      return;
+    }
+    const controller = new AbortController();
+    manualFetchSeqRef.current += 1;
+    const seq = manualFetchSeqRef.current;
+    const isInitialLoad = !manualLoadedRef.current;
+
+    if (isInitialLoad) {
+      setLoading(true);
+      setEditing(false);
+      setStaleNotice(false);
+    }
+    setError(null);
+
+    void apiClient
+      .getCompanyManual({ signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted || seq !== manualFetchSeqRef.current) return;
         const changedOnServer = res.content !== serverContentRef.current;
+        const wasInitial = !manualLoadedRef.current;
+        manualLoadedRef.current = true;
         serverContentRef.current = res.content;
         setServerContent(res.content);
-        if (!isDirtyRef.current || forceOverwrite) {
+        if (wasInitial || !isDirtyRef.current) {
           setDraft(res.content);
           setStaleNotice(false);
         } else if (changedOnServer) {
           setStaleNotice(true);
         }
-      } catch (err) {
-        if (signal?.aborted) return;
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || seq !== manualFetchSeqRef.current) return;
         setError(formatErrorMessage(err));
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false);
-        }
-      }
-    },
-    [mode, projectId]
-  );
+        setLoading(false);
+      });
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setEditing(false);
-    setStaleNotice(false);
-    void loadContent(controller.signal, true);
     return () => controller.abort();
-  }, [mode, projectId, loadContent]);
+  }, [mode, workspaceResetVersion]);
 
-  // Sync background AGENT.md updates from the already-fetched project bundle without redundant GETs or false stale notices.
+  // Project AGENT.md lifecycle: single source of truth from matching projectDetail.agent_md.
   React.useEffect(() => {
-    if (refreshVersion === 0 || mode !== 'agent_md' || !projectId) return;
-    if (!projectDetail || projectDetail.project.id !== projectId) return;
-    const latestAgentMD = projectDetail.agent_md;
+    if (mode !== 'agent_md') {
+      loadedAgentProjectRef.current = null;
+      return;
+    }
+    if (!projectId) {
+      loadedAgentProjectRef.current = null;
+      serverContentRef.current = '';
+      setServerContent('');
+      setDraft('');
+      setEditing(false);
+      setStaleNotice(false);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    const switchingProject = loadedAgentProjectRef.current !== projectId;
+    const matchedDetail =
+      projectDetail && projectDetail.project.id === projectId ? projectDetail : null;
+
+    if (!matchedDetail) {
+      if (switchingProject) {
+        serverContentRef.current = '';
+        setServerContent('');
+        setDraft('');
+        setEditing(false);
+        setStaleNotice(false);
+        setError(null);
+      }
+      setLoading(projectLoading);
+      return;
+    }
+
+    const latestAgentMD = matchedDetail.agent_md;
+    if (switchingProject) {
+      loadedAgentProjectRef.current = projectId;
+      serverContentRef.current = latestAgentMD;
+      setServerContent(latestAgentMD);
+      setDraft(latestAgentMD);
+      setEditing(false);
+      setStaleNotice(false);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(false);
     if (latestAgentMD === serverContentRef.current) return;
     serverContentRef.current = latestAgentMD;
     setServerContent(latestAgentMD);
@@ -94,35 +150,52 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
       setDraft(latestAgentMD);
       setStaleNotice(false);
     }
-  }, [refreshVersion, mode, projectId, projectDetail]);
+  }, [mode, projectId, projectDetail, projectLoading]);
 
   const handleSave = async () => {
+    const submittedDraft = draft;
+    const targetMode = mode;
+    const targetProjectId = projectId;
     setSaving(true);
     setError(null);
     try {
-      if (mode === 'company_manual') {
-        const res = await apiClient.putCompanyManual({ content: draft });
-        serverContentRef.current = res.content;
-        setServerContent(res.content);
-        setDraft(res.content);
-      } else if (projectId) {
-        const res = await apiClient.putProjectDoc(projectId, {
-          path: 'AGENT.md',
-          content: draft,
+      if (targetMode === 'company_manual') {
+        manualFetchSeqRef.current += 1;
+        const res = await apiClient.putCompanyManual({ content: submittedDraft });
+        if (activeModeRef.current === 'company_manual') {
+          serverContentRef.current = res.content;
+          setServerContent(res.content);
+          setDraft(res.content);
+          setEditing(false);
+          setStaleNotice(false);
+        }
+      } else if (targetProjectId) {
+        const res = await saveProjectDoc('AGENT.md', submittedDraft, {
+          projectId: targetProjectId,
         });
-        serverContentRef.current = res.content;
-        setServerContent(res.content);
-        setDraft(res.content);
-        await refreshCurrentProject({ silent: true });
+        if (
+          activeModeRef.current === 'agent_md' &&
+          activeProjectIdRef.current === targetProjectId
+        ) {
+          serverContentRef.current = res.content;
+          setServerContent(res.content);
+          setDraft(res.content);
+          setEditing(false);
+          setStaleNotice(false);
+        }
       }
-      setEditing(false);
-      setStaleNotice(false);
       pushToast({
         tone: 'success',
-        title: mode === 'company_manual' ? '已保存公司产品手册' : '已保存项目记忆 AGENT.md',
+        title:
+          targetMode === 'company_manual' ? '已保存公司产品手册' : '已保存项目记忆 AGENT.md',
       });
     } catch (err) {
-      setError(formatErrorMessage(err));
+      if (
+        activeModeRef.current === targetMode &&
+        (targetMode === 'company_manual' || activeProjectIdRef.current === targetProjectId)
+      ) {
+        setError(formatErrorMessage(err));
+      }
     } finally {
       setSaving(false);
     }
@@ -169,7 +242,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
                 ) : (
                   <Save className="size-3.5" />
                 )}
-                保存
+                {saving ? '保存中…' : '保存'}
               </Button>
             </>
           ) : (
@@ -177,7 +250,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
               variant="outline"
               size="xs"
               onClick={() => setEditing(true)}
-              disabled={loading}
+              disabled={loading || (mode === 'agent_md' && !projectId)}
             >
               <Pencil className="size-3.5" />
               编辑
@@ -196,7 +269,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
         <div className="px-4 pt-3">
           <Banner
             tone="warning"
-            title="文档已在后台被助手更新"
+            title="文档已在后台更新"
             description="为避免覆盖你未保存的编辑，暂未自动刷新。"
           >
             <Button
@@ -226,13 +299,13 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
             aria-label={mode === 'company_manual' ? '公司产品手册内容' : '项目记忆 AGENT.md 内容'}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            disabled={saving}
+            readOnly={saving}
             className="min-h-[420px] h-full font-mono text-xs leading-relaxed resize-none"
             placeholder="请输入纯 Markdown 正文（不含 YAML frontmatter）…"
           />
         ) : serverContent.trim().length > 0 ? (
-          <div className="prose-workbench">
-            <Markdown remarkPlugins={[remarkGfm]}>{serverContent}</Markdown>
-          </div>
+          <MarkdownContent content={serverContent} />
         ) : (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             当前暂无内容，点击右上角「编辑」即可补充。

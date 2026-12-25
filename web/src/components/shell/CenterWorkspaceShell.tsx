@@ -26,8 +26,11 @@ const statusLabel: Record<ProjectStatus, string> = {
  */
 export function CenterWorkspaceShell() {
   const {
+    selectedProjectId,
     projectDetail,
     projectLoading,
+    projectsLoading,
+    projectsError,
     projectError,
     activeView,
     rightPanelOpen,
@@ -37,24 +40,29 @@ export function CenterWorkspaceShell() {
     refreshCurrentProject,
   } = useWorkbench();
 
-  const project = projectDetail?.project ?? null;
+  const project =
+    projectDetail && projectDetail.project.id === selectedProjectId
+      ? projectDetail.project
+      : null;
+  const activeError = selectedProjectId ? projectError : projectsError ?? projectError;
+  const isLoading = !project && (projectLoading || (!selectedProjectId && projectsLoading));
 
   return (
     <main
       data-testid="center-workspace-shell"
-      className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+      className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-surface"
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3 @lg:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {project ? (
             <>
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
                 {project.id}
               </Badge>
-              <h1 className="truncate text-sm font-semibold text-foreground">
+              <h1 className="min-w-[88px] flex-1 truncate text-sm font-semibold text-foreground">
                 {project.name}
               </h1>
-              <span className="hidden items-center gap-1 truncate text-xs text-muted-foreground md:inline-flex">
+              <span className="hidden min-w-0 max-w-[220px] shrink items-center gap-1 truncate text-xs text-muted-foreground @2xl:inline-flex">
                 <Building2 className="size-3.5 shrink-0" />
                 <span className="truncate">{project.client_org}</span>
                 {project.partner_org && (
@@ -63,7 +71,7 @@ export function CenterWorkspaceShell() {
                   </span>
                 )}
               </span>
-              <Badge variant="info" className="hidden gap-1 sm:inline-flex">
+              <Badge variant="info" className="hidden shrink-0 gap-1 @xl:inline-flex">
                 <ProjectStatusDot status={project.status} />
                 <span>{statusLabel[project.status]}</span>
                 <span>·</span>
@@ -71,8 +79,8 @@ export function CenterWorkspaceShell() {
               </Badge>
             </>
           ) : (
-            <span className="text-xs text-muted-foreground">
-              {projectLoading ? '正在加载项目工作台…' : '请选择或新建跟进项目'}
+            <span className="truncate text-xs text-muted-foreground">
+              {isLoading ? '正在加载项目工作台…' : '请选择或新建跟进项目'}
             </span>
           )}
         </div>
@@ -83,10 +91,13 @@ export function CenterWorkspaceShell() {
             size="xs"
             disabled={!project}
             onClick={() => openSidePeek({ kind: 'agent_md' })}
+            title="项目记忆 AGENT.md"
           >
             <Brain className="size-3.5 text-indigo-600" />
-            <span className="hidden sm:inline">项目记忆</span>
-            <span className="font-mono text-[11px] text-muted-foreground">AGENT.md</span>
+            <span className="hidden @md:inline">项目记忆</span>
+            <span className="hidden font-mono text-[11px] text-muted-foreground @xl:inline">
+              AGENT.md
+            </span>
           </Button>
 
           <Button
@@ -111,7 +122,7 @@ export function CenterWorkspaceShell() {
             ) : (
               <PanelRightOpen className="size-3.5" />
             )}
-            <span className="hidden md:inline">AI 助手</span>
+            <span className="hidden @lg:inline">AI 助手</span>
           </Button>
         </div>
       </header>
@@ -127,12 +138,12 @@ export function CenterWorkspaceShell() {
           data-testid="center-view-canvas"
           className="min-h-0 flex-1 overflow-auto bg-background/60 workbench-scroll"
         >
-          {projectError && !project ? (
+          {activeError && !project ? (
             <div className="mx-auto max-w-lg p-6">
               <Banner
                 tone="error"
-                title="加载项目详情失败"
-                description={formatErrorMessage(projectError)}
+                title={selectedProjectId ? '加载项目详情失败' : '加载项目列表失败'}
+                description={formatErrorMessage(activeError)}
               >
                 <Button
                   variant="outline"
@@ -145,7 +156,7 @@ export function CenterWorkspaceShell() {
                 </Button>
               </Banner>
             </div>
-          ) : projectLoading && !project ? (
+          ) : isLoading ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
               <span>正在加载项目数据…</span>

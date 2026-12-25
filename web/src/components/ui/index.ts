@@ -33,6 +33,7 @@ export {
   DropdownMenuTrigger,
 } from './dropdown-menu';
 export { Input } from './input';
+export { MarkdownContent, type MarkdownContentProps } from './markdown';
 export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './popover';
 export {
   FirewallShieldBadge,

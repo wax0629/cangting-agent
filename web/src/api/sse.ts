@@ -274,11 +274,16 @@ export function isCompletedWriteAction(data: ActionEventData): boolean {
 
 export type SseConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
+export interface EventStreamReconnectInfo {
+  /** True when native EventSource auto-resumed with Last-Event-ID; false when a fresh instance was opened after CLOSED. */
+  cursorPreserved: boolean;
+}
+
 export interface EventStreamOptions {
   url?: string;
   onEvent: (event: CangtingSseEvent) => void;
   onStatusChange?: (status: SseConnectionStatus) => void;
-  onReconnect?: () => void;
+  onReconnect?: (info: EventStreamReconnectInfo) => void;
   initialRetryMs?: number;
   maxRetryMs?: number;
 }
@@ -307,6 +312,7 @@ export function createEventStream(options: EventStreamOptions): EventStreamHandl
   let retryDelay = initialRetryMs;
   let hadOpenOnce = false;
   let disconnectedSinceOpen = false;
+  let cursorLost = false;
 
   const clearRetry = () => {
     if (retryTimer !== null) {
@@ -353,11 +359,13 @@ export function createEventStream(options: EventStreamOptions): EventStreamHandl
       if (disposed || source !== es) return;
       retryDelay = initialRetryMs;
       const shouldNotifyReconnect = disconnectedSinceOpen;
+      const cursorPreserved = !cursorLost;
       hadOpenOnce = true;
       disconnectedSinceOpen = false;
+      cursorLost = false;
       onStatusChange?.('open');
       if (shouldNotifyReconnect) {
-        onReconnect?.();
+        onReconnect?.({ cursorPreserved });
       }
     };
 
@@ -377,8 +385,9 @@ export function createEventStream(options: EventStreamOptions): EventStreamHandl
       if (disposed || source !== es) return;
       disconnectedSinceOpen = true;
       onStatusChange?.('reconnecting');
-      // Native EventSource retries automatically in CONNECTING state; only step in if CLOSED.
+      // Native EventSource retries automatically in CONNECTING state (preserving Last-Event-ID); only step in if CLOSED.
       if (es.readyState === EventSource.CLOSED) {
+        cursorLost = true;
         detachSource();
         scheduleReconnect();
       }

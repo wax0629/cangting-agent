@@ -1,10 +1,8 @@
 import * as React from 'react';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { Copy, Loader2 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { FirewallAuditRecord } from '../api/types';
-import { Banner, Button, FirewallShieldBadge } from '../components/ui';
+import { Banner, Button, FirewallShieldBadge, MarkdownContent } from '../components/ui';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 
 export interface DeliverablePeekPanelProps {
@@ -55,8 +53,12 @@ export function DeliverablePeekPanel({ projectId, path }: DeliverablePeekPanelPr
   }, [projectId, path, refreshVersion]);
 
   const handleCopy = async () => {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      pushToast({ tone: 'error', title: '当前环境不支持自动复制，请手动选中复制' });
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(content);
+      await navigator.clipboard.writeText(content);
       pushToast({ tone: 'success', title: '已复制纯净 Markdown 正文' });
     } catch {
       pushToast({ tone: 'error', title: '复制失败，请手动选中复制' });
@@ -90,9 +92,7 @@ export function DeliverablePeekPanel({ projectId, path }: DeliverablePeekPanelPr
         </Button>
       </div>
       <div className="flex-1 overflow-auto p-4 workbench-scroll">
-        <div className="prose-workbench">
-          <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
-        </div>
+        <MarkdownContent content={content} />
       </div>
     </div>
   );

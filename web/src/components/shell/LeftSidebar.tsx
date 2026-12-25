@@ -62,18 +62,20 @@ export function LeftSidebar() {
     openSidePeek,
     createProjectModalOpen,
     setCreateProjectModalOpen,
+    resetDialogOpen,
+    setResetDialogOpen,
     createProject,
     resetWorkspace,
     pushToast,
   } = useWorkbench();
 
-  const [resetDialogOpen, setResetDialogOpen] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
 
   const pendingCardUpdatesCount = React.useMemo(() => {
-    const updates = projectDetail?.project.card_updates ?? [];
+    if (!projectDetail || projectDetail.project.id !== selectedProjectId) return 0;
+    const updates = projectDetail.project.card_updates ?? [];
     return updates.filter((cu) => cu.status === 'pending').length;
-  }, [projectDetail?.project.card_updates]);
+  }, [projectDetail, selectedProjectId]);
 
   const handleConfirmReset = async () => {
     setResetting(true);
