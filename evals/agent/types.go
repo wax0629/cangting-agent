@@ -189,8 +189,11 @@ type SessionMessageView struct {
 type SessionActionView struct {
 	ID             string            `json:"id"`
 	RunID          string            `json:"run_id"`
+	StepNo         int               `json:"step_no"`
+	ActionIndex    int               `json:"action_index"`
 	ToolName       string            `json:"tool_name"`
 	ResolvedTarget string            `json:"resolved_target,omitempty"`
+	Args           json.RawMessage   `json:"args,omitempty"`
 	State          string            `json:"state"`
 	ResultSummary  string            `json:"result_summary,omitempty"`
 	ErrorMessage   string            `json:"error_message,omitempty"`
@@ -287,4 +290,6 @@ type EvalSnapshot struct {
 	Deliverables map[string]string
 	Reply        string
 	ParseError   string
+	SchemaErrors []string
+	SourceTamper []string
 }

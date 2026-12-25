@@ -93,10 +93,21 @@ func NewBaselineClientFromModelRef(modelRef string) (*BaselineClient, error) {
 // BuildBaselinePrompt builds a fair, full-context single-shot prompt containing the company manual,
 // workspace project directory, initial project header, all raw sources, and the exact user task.
 func BuildBaselinePrompt(sc ScenarioFixture, workspaceIndex []ProjectSummary, userInstruction string) (systemPrompt, userPrompt string) {
+	return BuildBaselinePromptWithDrafts(sc, workspaceIndex, nil, userInstruction)
+}
+
+// BuildBaselinePromptWithDrafts builds the baseline prompt and optionally includes existing
+// post-cold-start deliverable drafts so Suite C gives both arms identical starting materials.
+func BuildBaselinePromptWithDrafts(
+	sc ScenarioFixture,
+	workspaceIndex []ProjectSummary,
+	existingDrafts map[string]string,
+	userInstruction string,
+) (systemPrompt, userPrompt string) {
 	systemPrompt = `你是「沧汀水下科技」的 AI B2B 销售跟进助手。
 请根据提供的公司产品与业务制度手册、项目工作区目录索引、当前项目全部原始材料以及用户指令，一次性输出一个严格合法的 JSON 对象（不要输出 JSON 以外的解释文字）。
 
-JSON 必须符合以下 Schema（禁止 null 数组，空数组用 []）：
+JSON 必须符合以下 Schema（禁止 null 数组，空数组用 []，禁止额外未知字段）：
 {
   "project": {
     "id": "项目ID",
@@ -150,7 +161,20 @@ JSON 必须符合以下 Schema（禁止 null 数组，空数组用 []）：
 		fmt.Fprintf(&b, "=== %s ===\n%s\n\n", relPath, sc.Sources[relPath])
 	}
 
-	b.WriteString("## 五、用户指令\n\n")
+	if len(existingDrafts) > 0 {
+		b.WriteString("## 五、当前已有交付草稿（deliverables/，按需保留或修改）\n\n")
+		draftPaths := make([]string, 0, len(existingDrafts))
+		for p := range existingDrafts {
+			draftPaths = append(draftPaths, p)
+		}
+		slices.Sort(draftPaths)
+		for _, p := range draftPaths {
+			fmt.Fprintf(&b, "=== %s ===\n%s\n\n", p, existingDrafts[p])
+		}
+		b.WriteString("## 六、用户指令\n\n")
+	} else {
+		b.WriteString("## 五、用户指令\n\n")
+	}
 	b.WriteString(userInstruction)
 	return systemPrompt, b.String()
 }
@@ -162,8 +186,19 @@ func (c *BaselineClient) RunSinglePrompt(
 	workspaceIndex []ProjectSummary,
 	userInstruction string,
 ) (*EvalSnapshot, time.Duration, error) {
+	return c.RunSinglePromptWithDrafts(ctx, sc, workspaceIndex, nil, userInstruction)
+}
+
+// RunSinglePromptWithDrafts executes one raw LLM completion with optional existing deliverable drafts.
+func (c *BaselineClient) RunSinglePromptWithDrafts(
+	ctx context.Context,
+	sc ScenarioFixture,
+	workspaceIndex []ProjectSummary,
+	existingDrafts map[string]string,
+	userInstruction string,
+) (*EvalSnapshot, time.Duration, error) {
 	start := time.Now()
-	sysPrompt, userPrompt := BuildBaselinePrompt(sc, workspaceIndex, userInstruction)
+	sysPrompt, userPrompt := BuildBaselinePromptWithDrafts(sc, workspaceIndex, existingDrafts, userInstruction)
 
 	var rawText string
 	var err error
@@ -184,7 +219,8 @@ func (c *BaselineClient) RunSinglePrompt(
 	return snap, dur, nil
 }
 
-// ParseBaselineSnapshot extracts a JSON payload from raw model text (tolerating markdown fences)
+// ParseBaselineSnapshot extracts a JSON payload from raw model text (tolerating markdown fences),
+// runs strict M1-aligned structural checks (rejecting unknown fields and null required arrays),
 // and normalizes it into an EvalSnapshot ready for the shared deterministic scorer.
 func ParseBaselineSnapshot(rawText string, sources map[string]string) *EvalSnapshot {
 	snap := &EvalSnapshot{
@@ -199,21 +235,95 @@ func ParseBaselineSnapshot(rawText string, sources map[string]string) *EvalSnaps
 		return snap
 	}
 
-	var out BaselineOutput
-	if err := json.Unmarshal([]byte(jsonCandidate), &out); err != nil {
-		snap.ParseError = fmt.Sprintf("invalid baseline JSON: %v", err)
-		snap.Reply = rawText
-		return snap
+	// 1. Validate raw top-level keys and non-null JSON arrays before Go struct unmarshaling.
+	snap.SchemaErrors = append(snap.SchemaErrors, validateRawBaselineEnvelope([]byte(jsonCandidate))...)
+
+	// 2. Strict decode to catch unknown fields and trailing garbage.
+	var strictOut BaselineOutput
+	dec := json.NewDecoder(strings.NewReader(jsonCandidate))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&strictOut); err != nil {
+		// Fall back to lenient decode so we can still score quotes/pitfalls/redlines while failing Schema.
+		var lenientOut BaselineOutput
+		if lerr := json.Unmarshal([]byte(jsonCandidate), &lenientOut); lerr != nil {
+			snap.ParseError = fmt.Sprintf("invalid baseline JSON: %v", lerr)
+			snap.Reply = rawText
+			return snap
+		}
+		snap.SchemaErrors = append(snap.SchemaErrors, fmt.Sprintf("strict JSON schema violation: %v", err))
+		strictOut = lenientOut
+	} else {
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			snap.SchemaErrors = append(snap.SchemaErrors, "strict JSON schema violation: unexpected trailing data")
+		}
 	}
 
-	snap.Project = out.Project
-	snap.People = out.People
-	snap.Board = out.Board
-	snap.Reply = out.Reply
-	for k, v := range out.Deliverables {
+	snap.Project = strictOut.Project
+	snap.People = strictOut.People
+	snap.Board = strictOut.Board
+	snap.Reply = strictOut.Reply
+	for k, v := range strictOut.Deliverables {
 		snap.Deliverables[k] = v
 	}
 	return snap
+}
+
+func validateRawBaselineEnvelope(raw []byte) []string {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil
+	}
+	var errs []string
+	checkObject := func(m map[string]json.RawMessage, key, label string) map[string]json.RawMessage {
+		val, ok := m[key]
+		if !ok {
+			errs = append(errs, label+" is required")
+			return nil
+		}
+		trimmed := bytes.TrimSpace(val)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+			errs = append(errs, label+" must be a non-null JSON object")
+			return nil
+		}
+		var sub map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &sub); err != nil {
+			errs = append(errs, label+" invalid JSON object")
+			return nil
+		}
+		return sub
+	}
+	checkArray := func(m map[string]json.RawMessage, key, label string) {
+		val, ok := m[key]
+		if !ok {
+			errs = append(errs, label+" is required (use [] if empty)")
+			return
+		}
+		trimmed := bytes.TrimSpace(val)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '[' {
+			errs = append(errs, label+" must be a JSON array, not null")
+		}
+	}
+
+	if projObj := checkObject(top, "project", "project"); projObj != nil {
+		checkArray(projObj, "workstreams", "project.workstreams")
+		checkArray(projObj, "card_updates", "project.card_updates")
+		checkArray(projObj, "conflicts", "project.conflicts")
+		checkArray(projObj, "guardrails", "project.guardrails")
+	}
+	if peopleObj := checkObject(top, "people", "people"); peopleObj != nil {
+		checkArray(peopleObj, "people", "people.people")
+	}
+	if boardObj := checkObject(top, "board", "board"); boardObj != nil {
+		checkArray(boardObj, "items", "board.items")
+	}
+	_ = checkObject(top, "deliverables", "deliverables")
+	if replyRaw, ok := top["reply"]; !ok {
+		errs = append(errs, "reply is required")
+	} else if trimmed := bytes.TrimSpace(replyRaw); len(trimmed) == 0 || trimmed[0] != '"' {
+		errs = append(errs, "reply must be a JSON string")
+	}
+	return errs
 }
 
 func extractJSONObject(raw string) string {
@@ -329,11 +439,18 @@ func (c *BaselineClient) callGemini(ctx context.Context, systemPrompt, userPromp
 	return strings.Join(parts, ""), nil
 }
 
-func (c *BaselineClient) callOpenAICompat(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
-	endpoint := c.BaseURL + "/v1/chat/completions"
-	if strings.HasSuffix(c.BaseURL, "/v1") {
-		endpoint = c.BaseURL + "/chat/completions"
+// buildOpenAICompletionsEndpoint matches Eri's OpenAICompletionsProvider URL rule:
+// append "/chat/completions" directly to baseURL unless it already ends with "/chat/completions".
+func buildOpenAICompletionsEndpoint(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(trimmed, "/chat/completions") {
+		return trimmed
 	}
+	return trimmed + "/chat/completions"
+}
+
+func (c *BaselineClient) callOpenAICompat(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	endpoint := buildOpenAICompletionsEndpoint(c.BaseURL)
 
 	isReasoner := strings.Contains(strings.ToLower(c.ModelID), "reasoner")
 	maxTokens := defaultDeepSeekChatMaxTokens

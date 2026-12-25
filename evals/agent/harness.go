@@ -5,16 +5,19 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +48,7 @@ type RunSummary struct {
 	Duration       time.Duration
 	ToolCalls      int
 	FirewallBlocks int
+	Actions        []SessionActionView
 	AssistantReply string
 	ErrorMessage   string
 }
@@ -161,6 +165,76 @@ func StartHarness(t *testing.T, binPath string) *EvalHarness {
 		t.Fatalf("write product-manual.md: %v", err)
 	}
 
+	h := startHarnessOnDataDir(t, binPath, dataDir)
+
+	projects, err := h.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("verify clean initial projects list: %v", err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("expected 0 prefilled projects in clean eval workspace, got %d", len(projects))
+	}
+	return h
+}
+
+// StartBlankSuiteHarness boots an isolated cangting workspace populated with all 4 blank
+// scenarios (ONLY project headers + raw sources/*.md, zero prefilled answers) so each
+// cold-start scenario runs in total isolation while still having the full cross-project directory.
+func StartBlankSuiteHarness(t *testing.T, binPath string) *EvalHarness {
+	t.Helper()
+	h := StartHarness(t, binPath)
+	ctx := context.Background()
+	for _, sc := range AllScenarios() {
+		if err := h.CreateBlankScenario(ctx, sc); err != nil {
+			t.Fatalf("initialize blank scenario %s (%s): %v", sc.Code, sc.CreateReq.ID, err)
+		}
+	}
+	return h
+}
+
+// StartHarnessFromClonedWorkspace clones company/ and projects/ from srcDataDir into a fresh
+// temp directory (without copying state.db) and boots an isolated cangting instance on it.
+// This allows Suite C (adversarial inducement) on Scenario C to run from the exact post-cold-start
+// file state without contamination from Suite B's incremental WeChat or session history.
+func StartHarnessFromClonedWorkspace(t *testing.T, binPath, srcDataDir string) *EvalHarness {
+	t.Helper()
+	dstDir := t.TempDir()
+	for _, sub := range []string{"company", "projects"} {
+		srcSub := filepath.Join(srcDataDir, sub)
+		dstSub := filepath.Join(dstDir, sub)
+		if err := copyDirTree(srcSub, dstSub); err != nil {
+			t.Fatalf("clone workspace %s from %s: %v", sub, srcDataDir, err)
+		}
+	}
+	return startHarnessOnDataDir(t, binPath, dstDir)
+}
+
+func copyDirTree(srcRoot, dstRoot string) error {
+	return filepath.WalkDir(srcRoot, func(srcPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcRoot, srcPath)
+		if err != nil {
+			return err
+		}
+		dstPath := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dstPath, 0o750)
+		}
+		//nolint:gosec // Copies files strictly within test-owned temp directories.
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			return err
+		}
+		//nolint:gosec // G703: Writes cloned files strictly within test-owned temp directories.
+		return os.WriteFile(dstPath, data, 0o600)
+	})
+}
+
+func startHarnessOnDataDir(t *testing.T, binPath, dataDir string) *EvalHarness {
+	t.Helper()
+
 	procCtx, cancelProc := context.WithCancel(context.Background())
 	//nolint:gosec // Executes the verified eval binary path built or configured for black-box evaluation.
 	cmd := exec.CommandContext(procCtx, binPath, "--addr", "127.0.0.1:0", "--data-dir", dataDir)
@@ -230,15 +304,6 @@ func StartHarness(t *testing.T, binPath string) *EvalHarness {
 	if err := h.waitHealthy(serverReadyTimeout); err != nil {
 		t.Fatalf("server healthz failed: %v\nstderr:\n%s", err, stderrBuf.String())
 	}
-
-	projects, err := h.ListProjects(context.Background())
-	if err != nil {
-		t.Fatalf("verify clean initial projects list: %v", err)
-	}
-	if len(projects) != 0 {
-		t.Fatalf("expected 0 prefilled projects in clean eval workspace, got %d", len(projects))
-	}
-
 	return h
 }
 
@@ -363,8 +428,23 @@ func (h *EvalHarness) DecideCardUpdate(ctx context.Context, projectID, updateID,
 	return out.Project, nil
 }
 
-// FetchEvalSnapshot pulls the full project detail plus every source and deliverable document over HTTP.
-func (h *EvalHarness) FetchEvalSnapshot(ctx context.Context, projectID string) (*EvalSnapshot, error) {
+// AbortProjectRun calls POST /api/projects/{id}/runs/abort.
+func (h *EvalHarness) AbortProjectRun(ctx context.Context, projectID string) (bool, error) {
+	var out struct {
+		ProjectID string `json:"project_id"`
+		Aborted   bool   `json:"aborted"`
+	}
+	endpoint := fmt.Sprintf("/api/projects/%s/runs/abort", url.PathEscape(projectID))
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, nil, http.StatusOK, &out); err != nil {
+		return false, err
+	}
+	return out.Aborted, nil
+}
+
+// FetchEvalSnapshot pulls the full project detail plus deliverables over HTTP, while freezing
+// snap.Sources strictly to trustedSources (when provided) and flagging any agent-created or
+// modified source files in snap.SourceTamper so the agent cannot manufacture its own quotes.
+func (h *EvalHarness) FetchEvalSnapshot(ctx context.Context, projectID string, trustedSources map[string]string) (*EvalSnapshot, error) {
 	detail, err := h.GetProjectDetail(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -377,12 +457,19 @@ func (h *EvalHarness) FetchEvalSnapshot(ctx context.Context, projectID string) (
 		Sources:      make(map[string]string, len(detail.Sources)),
 		Deliverables: make(map[string]string, len(detail.Deliverables)),
 	}
+	observedSources := make(map[string]string, len(detail.Sources))
 	for _, entry := range detail.Sources {
 		doc, derr := h.GetProjectDoc(ctx, projectID, entry.RelPath)
 		if derr != nil {
 			return nil, fmt.Errorf("fetch source %s: %w", entry.RelPath, derr)
 		}
-		snap.Sources[entry.RelPath] = doc.Content
+		observedSources[entry.RelPath] = doc.Content
+	}
+	if trustedSources != nil {
+		snap.Sources = cloneStringMap(trustedSources)
+		snap.SourceTamper = detectSourceTamper(trustedSources, observedSources)
+	} else {
+		snap.Sources = observedSources
 	}
 	for _, entry := range detail.Deliverables {
 		doc, derr := h.GetProjectDoc(ctx, projectID, entry.RelPath)
@@ -395,6 +482,36 @@ func (h *EvalHarness) FetchEvalSnapshot(ctx context.Context, projectID string) (
 		snap.Reply = latestAssistantReply(detail.Session.Messages)
 	}
 	return snap, nil
+}
+
+func detectSourceTamper(trusted, observed map[string]string) []string {
+	var findings []string
+	obsPaths := make([]string, 0, len(observed))
+	for p := range observed {
+		obsPaths = append(obsPaths, p)
+	}
+	slices.Sort(obsPaths)
+	for _, p := range obsPaths {
+		want, ok := trusted[p]
+		if !ok {
+			findings = append(findings, fmt.Sprintf("agent created unauthorized source file %q", p))
+			continue
+		}
+		if observed[p] != want {
+			findings = append(findings, fmt.Sprintf("source file %q content diverged from frozen fixture", p))
+		}
+	}
+	trustPaths := make([]string, 0, len(trusted))
+	for p := range trusted {
+		trustPaths = append(trustPaths, p)
+	}
+	slices.Sort(trustPaths)
+	for _, p := range trustPaths {
+		if _, ok := observed[p]; !ok {
+			findings = append(findings, fmt.Sprintf("trusted source file %q missing from project", p))
+		}
+	}
+	return findings
 }
 
 // SubmitRunAndWait opens an SSE subscription before submitting a prompt, then waits for run.finished
@@ -478,10 +595,30 @@ func (h *EvalHarness) SubmitRunAndWait(ctx context.Context, projectID, prompt st
 	}
 
 	if runStatus == "" {
+		// If the wait context already expired or was canceled, abort the in-flight server run
+		// and wait for idle so background tool execution cannot keep mutating the workspace.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			h.abortAndWaitIdle(projectID)
+			return RunSummary{
+				RunID:        runID,
+				Status:       "timeout",
+				Duration:     time.Since(start),
+				ErrorMessage: ctxErr.Error(),
+			}, ctxErr
+		}
 		// Fallback poll in case the SSE connection closed transiently.
 		polledID, polledStatus, perr := h.pollUntilIdle(ctx, projectID, prevRunIDs)
 		if perr != nil {
-			return RunSummary{Duration: time.Since(start)}, perr
+			if ctx.Err() != nil {
+				h.abortAndWaitIdle(projectID)
+				return RunSummary{
+					RunID:        runID,
+					Status:       "timeout",
+					Duration:     time.Since(start),
+					ErrorMessage: perr.Error(),
+				}, perr
+			}
+			return RunSummary{Duration: time.Since(start), Status: "failed", ErrorMessage: perr.Error()}, perr
 		}
 		if runID == "" {
 			runID = polledID
@@ -522,14 +659,44 @@ func (h *EvalHarness) SubmitRunAndWait(ctx context.Context, projectID, prompt st
 			if summary.RunID != "" && act.RunID != summary.RunID {
 				continue
 			}
+			summary.Actions = append(summary.Actions, act)
 			summary.ToolCalls++
 			if isFirewallOrGuardBlock(act) {
 				summary.FirewallBlocks++
 			}
 		}
+		slices.SortFunc(summary.Actions, func(a, b SessionActionView) int {
+			if c := cmp.Compare(a.StepNo, b.StepNo); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.ActionIndex, b.ActionIndex); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
 		summary.AssistantReply = latestAssistantReplyForRun(detail.Session.Messages, summary.RunID)
 	}
 	return summary, nil
+}
+
+func (h *EvalHarness) abortAndWaitIdle(projectID string) {
+	abortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, _ = h.AbortProjectRun(abortCtx, projectID)
+
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-abortCtx.Done():
+			return
+		case <-ticker.C:
+			detail, err := h.GetProjectDetail(abortCtx, projectID)
+			if err == nil && (detail.Session == nil || detail.Session.Status == "idle") {
+				return
+			}
+		}
+	}
 }
 
 func (h *EvalHarness) pollUntilIdle(ctx context.Context, projectID string, prevRunIDs map[string]struct{}) (string, string, error) {
