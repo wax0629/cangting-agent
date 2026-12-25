@@ -20,15 +20,19 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/wax0629/cangting-agent/internal/agent"
 	"github.com/wax0629/cangting-agent/internal/guard"
 	"github.com/wax0629/cangting-agent/internal/webui"
 	"github.com/wax0629/cangting-agent/internal/workspace"
+	"github.com/wax0629/eri/pkg/core"
+	"github.com/wax0629/eri/pkg/core/store"
 )
 
 const (
-	jsonContentType  = "application/json; charset=utf-8"
-	maxJSONBodyBytes = 10 << 20
-	companyManualRel = "company/product-manual.md"
+	jsonContentType     = "application/json; charset=utf-8"
+	maxJSONBodyBytes    = 10 << 20
+	companyManualRel    = "company/product-manual.md"
+	defaultSSEKeepAlive = 15 * time.Second
 )
 
 var staticAssetExtensions = map[string]struct{}{
@@ -62,15 +66,24 @@ var staticAssetExtensions = map[string]struct{}{
 	".webm":        {},
 }
 
-// Server serves the Cangting REST API and optional SPA static assets.
+// Server serves the Cangting REST API, single-connection SSE stream, and optional SPA static assets.
 type Server struct {
-	mgr      *workspace.Manager
-	reviewer guard.Reviewer
-	agent    SessionBackend
-	webFS    fs.FS
-	now      func() time.Time
-	mu       *sync.RWMutex
-	apiMux   *http.ServeMux
+	mgr          *workspace.Manager
+	reviewer     guard.Reviewer
+	agent        SessionBackend
+	fullAgent    AgentBackend
+	webFS        fs.FS
+	now          func() time.Time
+	sseKeepAlive time.Duration
+	resetMu      sync.RWMutex
+	resetStateMu sync.Mutex
+	resetGen     uint64
+	resetMinSeq  uint64
+	resetCh      chan struct{}
+	mu           *sync.RWMutex
+	apiMux       *http.ServeMux
+	closeOnce    sync.Once
+	closedCh     chan struct{}
 }
 
 // New constructs a Server from cfg and registers all HTTP routes.
@@ -94,8 +107,12 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	var agentBackend SessionBackend
+	var fullAgent AgentBackend
 	if !isNilInterface(cfg.Agent) {
 		agentBackend = cfg.Agent
+		if full, ok := cfg.Agent.(AgentBackend); ok {
+			fullAgent = full
+		}
 	}
 
 	nowFn := cfg.Now
@@ -103,17 +120,57 @@ func New(cfg Config) (*Server, error) {
 		nowFn = time.Now
 	}
 
+	keepAlive := cfg.SSEKeepAliveInterval
+	if keepAlive <= 0 {
+		keepAlive = defaultSSEKeepAlive
+	}
+
 	s := &Server{
-		mgr:      cfg.Workspace,
-		reviewer: reviewer,
-		agent:    agentBackend,
-		webFS:    webFS,
-		now:      nowFn,
-		mu:       guard.WorkspaceLock(cfg.Workspace.DataDir()),
-		apiMux:   http.NewServeMux(),
+		mgr:          cfg.Workspace,
+		reviewer:     reviewer,
+		agent:        agentBackend,
+		fullAgent:    fullAgent,
+		webFS:        webFS,
+		now:          nowFn,
+		sseKeepAlive: keepAlive,
+		resetCh:      make(chan struct{}),
+		mu:           guard.WorkspaceLock(cfg.Workspace.DataDir()),
+		apiMux:       http.NewServeMux(),
+		closedCh:     make(chan struct{}),
 	}
 	s.registerRoutes()
 	return s, nil
+}
+
+func (s *Server) resetState() (gen, minSeq uint64, ch <-chan struct{}) {
+	s.resetStateMu.Lock()
+	gen, minSeq, ch = s.resetGen, s.resetMinSeq, s.resetCh
+	s.resetStateMu.Unlock()
+	return gen, minSeq, ch
+}
+
+func (s *Server) advanceResetState(minSeq uint64) uint64 {
+	s.resetStateMu.Lock()
+	s.resetGen++
+	if minSeq > s.resetMinSeq {
+		s.resetMinSeq = minSeq
+	}
+	oldCh := s.resetCh
+	s.resetCh = make(chan struct{})
+	gen := s.resetGen
+	s.resetStateMu.Unlock()
+	close(oldCh)
+	return gen
+}
+
+// Close idempotently signals active long-lived SSE streams to terminate so http.Server.Shutdown finishes promptly.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		close(s.closedCh)
+	})
 }
 
 // ServeHTTP dispatches incoming HTTP requests to API or SPA handlers.
@@ -157,6 +214,13 @@ func (s *Server) registerRoutes() {
 	s.apiMux.HandleFunc("PUT /api/projects/{id}/docs", s.handlePutProjectDoc)
 	s.apiMux.HandleFunc("DELETE /api/projects/{id}/docs", s.handleDeleteProjectDoc)
 	s.apiMux.HandleFunc("POST /api/projects/{id}/deliverables/review", s.handleReviewDeliverable)
+
+	s.apiMux.HandleFunc("GET /api/models", s.handleGetModels)
+	s.apiMux.HandleFunc("PUT /api/projects/{id}/session/model", s.handlePutProjectSessionModel)
+	s.apiMux.HandleFunc("POST /api/projects/{id}/runs", s.handleSubmitProjectRun)
+	s.apiMux.HandleFunc("POST /api/projects/{id}/runs/abort", s.handleAbortProjectRun)
+	s.apiMux.HandleFunc("GET /api/events", s.handleEvents)
+	s.apiMux.HandleFunc("POST /api/reset", s.handleReset)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -306,6 +370,26 @@ func (a *apiErrorNormalizer) Unwrap() http.ResponseWriter {
 	return a.ResponseWriter
 }
 
+type apiResult struct {
+	status  int
+	payload any
+	errCode string
+	errMsg  string
+	err     error
+}
+
+func writeAPIResult(w http.ResponseWriter, res apiResult) {
+	if res.err != nil {
+		writeMappedError(w, res.err)
+		return
+	}
+	if res.errCode != "" {
+		writeError(w, res.status, res.errCode, res.errMsg)
+		return
+	}
+	writeJSON(w, res.status, res.payload)
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -334,11 +418,19 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, workspace.ErrNotFound):
+	case errors.Is(err, workspace.ErrNotFound), errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, ErrCodeNotFound, err.Error())
-	case errors.Is(err, workspace.ErrAlreadyExists):
+	case errors.Is(err, workspace.ErrAlreadyExists), errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, ErrCodeConflict, err.Error())
-	case isValidationInputError(err):
+	case errors.Is(err, agent.ErrModelUnavailable),
+		errors.Is(err, agent.ErrServiceClosed),
+		errors.Is(err, core.ErrRuntimeClosed),
+		errors.Is(err, core.ErrEventBusClosed),
+		errors.Is(err, store.ErrClosed):
+		writeError(w, http.StatusServiceUnavailable, ErrCodeModelUnavailable, err.Error())
+	case errors.Is(err, agent.ErrInvalidModel),
+		errors.Is(err, agent.ErrEmptyPrompt),
+		isValidationInputError(err):
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, ErrCodeInternal, err.Error())
@@ -347,6 +439,7 @@ func writeMappedError(w http.ResponseWriter, err error) {
 
 func isValidationInputError(err error) bool {
 	return errors.Is(err, workspace.ErrInvalidInput) ||
+		errors.Is(err, store.ErrInvalidInput) ||
 		errors.Is(err, workspace.ErrInvalidPath) ||
 		errors.Is(err, workspace.ErrPathEscape) ||
 		errors.Is(err, workspace.ErrUnknownPerson) ||
