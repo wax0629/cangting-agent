@@ -40,7 +40,7 @@ func NewMutatingTools(mgr *workspace.Manager, g MutationGuard) ([]core.Tool, err
 	}
 	writeTool := tools.NewWriteToolWithDeps(tools.WriteDeps{Files: adapter})
 	editTool := tools.NewEditToolWithDeps(tools.EditDeps{Files: adapter})
-	deleteTool := &rmTool{guard: g}
+	deleteTool := &rmTool{guard: g, lockPath: adapter.writePathLock}
 	return []core.Tool{writeTool, editTool, deleteTool}, nil
 }
 
@@ -116,6 +116,9 @@ func (a *writeGuardAdapter) WriteFile(ctx context.Context, req tools.WriteFileRe
 	mu := a.writePathLock(relPath)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return tools.WriteFileResult{}, err
+	}
 
 	if err := a.guard.CheckTargetAllowed(relPath, false); err != nil {
 		return tools.WriteFileResult{}, writeMapGuardError(relPath, err, false)
@@ -179,6 +182,9 @@ func (a *writeGuardAdapter) EditFile(ctx context.Context, req tools.EditFileRequ
 	mu := a.writePathLock(relPath)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return tools.EditFileResult{}, err
+	}
 
 	if err := a.guard.CheckTargetAllowed(relPath, true); err != nil {
 		return tools.EditFileResult{}, writeMapGuardError(relPath, err, true)
@@ -365,7 +371,8 @@ func writeFormatAuditSummary(rec *workspace.FirewallAuditRecord) string {
 }
 
 type rmTool struct {
-	guard MutationGuard
+	guard    MutationGuard
+	lockPath func(relPath string) *sync.Mutex
 }
 
 type rmInput struct {
@@ -429,6 +436,15 @@ func (t *rmTool) Execute(ctx context.Context, call core.Call) (core.Result, erro
 	}
 	if writeIsNilGuard(t.guard) {
 		return rmErrorResult("capability_unavailable", tools.TargetPrefixWorkspace+relPath, relPath, "mutation guard is not configured for rm"), nil
+	}
+
+	if t.lockPath != nil {
+		mu := t.lockPath(relPath)
+		mu.Lock()
+		defer mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return core.Result{}, err
+		}
 	}
 
 	resolvedTarget := tools.TargetPrefixWorkspace + relPath
@@ -632,14 +648,16 @@ func policyEvaluateMutatingTarget(g MutationGuard, relPath string, isEdit, isDel
 	}
 	if errors.Is(err, guard.ErrReadOnlyTarget) ||
 		errors.Is(err, guard.ErrSourceImmutable) ||
-		errors.Is(err, workspace.ErrPathEscape) ||
-		errors.Is(err, workspace.ErrInvalidPath) {
+		errors.Is(err, workspace.ErrPathEscape) {
 		return policyDeny(err.Error()), nil
 	}
 	// Let non-existent deliverable deletes and content/alias validation errors reach tool Execute
 	// so the model receives self-correctable tool results instead of a security BLOCKED verdict.
 	if errors.Is(err, workspace.ErrNotFound) || errors.Is(err, guard.ErrValidationFailed) {
 		return policyAllow(), nil
+	}
+	if errors.Is(err, workspace.ErrInvalidPath) {
+		return policyDeny(err.Error()), nil
 	}
 	return core.PolicyDecision{}, err
 }

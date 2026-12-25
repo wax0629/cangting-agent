@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1075,4 +1077,470 @@ func TestRMTool(t *testing.T) {
 			t.Fatalf("canceled rm.Execute err = %v, want context.Canceled", err)
 		}
 	})
+}
+
+type policyStubGuard struct {
+	MutationGuard
+	checkTargetErr error
+	checkDeleteErr error
+}
+
+func (g *policyStubGuard) CheckTargetAllowed(string, bool) error { return g.checkTargetErr }
+func (g *policyStubGuard) CheckDeleteAllowed(string) error       { return g.checkDeleteErr }
+
+type rmBlockingGuard struct {
+	MutationGuard
+	onDelete func()
+}
+
+func (g *rmBlockingGuard) Delete(ctx context.Context, relPath string) error {
+	if g.onDelete != nil {
+		g.onDelete()
+	}
+	return g.MutationGuard.Delete(ctx, relPath)
+}
+
+func TestNewGuardPolicyHook_RootDotAndValidationPassThrough(t *testing.T) {
+	env := writeNewTestEnv(t, nil)
+	chain := core.NewPolicyChain(env.policy)
+
+	for _, toolName := range []string{tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameEdit, ToolNameRM} {
+		t.Run("deny root dot for "+toolName, func(t *testing.T) {
+			dec, err := chain.Evaluate(context.Background(), core.PolicyRequest{
+				Call:           core.Call{ToolName: toolName, Input: json.RawMessage(`{"path":"."}`)},
+				ResolvedTarget: "workspace:.",
+			})
+			if err != nil {
+				t.Fatalf("Evaluate error: %v", err)
+			}
+			if !dec.IsDenied() {
+				t.Fatalf("expected PolicyDeny for %s on '.', got %+v", toolName, dec)
+			}
+		})
+	}
+
+	t.Run("allow ErrValidationFailed wrapping ErrInvalidPath to reach Execute for self-correction", func(t *testing.T) {
+		wrappedErr := fmt.Errorf("%w: %w: unknown recipient alias qiu", guard.ErrValidationFailed, workspace.ErrInvalidPath)
+		stubHook := NewGuardPolicyHook(&policyStubGuard{
+			MutationGuard:  env.guard,
+			checkTargetErr: wrappedErr,
+			checkDeleteErr: fmt.Errorf("%w: referenced by board.json", guard.ErrValidationFailed),
+		})
+		stubChain := core.NewPolicyChain(stubHook)
+
+		wDec, err := stubChain.Evaluate(context.Background(), core.PolicyRequest{
+			Call:           core.Call{ToolName: tools.ToolNameWrite, Input: json.RawMessage(`{"path":"projects/CT-26114/deliverables/qiu/draft.md","content":"# x\n"}`)},
+			ResolvedTarget: "workspace:projects/CT-26114/deliverables/qiu/draft.md",
+		})
+		if err != nil || !wDec.IsAllowed() {
+			t.Fatalf("write ErrValidationFailed+ErrInvalidPath = (%+v, %v), want PolicyAllow", wDec, err)
+		}
+
+		rmDec, err := stubChain.Evaluate(context.Background(), core.PolicyRequest{
+			Call:           core.Call{ToolName: ToolNameRM, Input: json.RawMessage(`{"path":"projects/CT-26114/deliverables/person-qiu/draft.md"}`)},
+			ResolvedTarget: "workspace:projects/CT-26114/deliverables/person-qiu/draft.md",
+		})
+		if err != nil || !rmDec.IsAllowed() {
+			t.Fatalf("rm ErrValidationFailed = (%+v, %v), want PolicyAllow", rmDec, err)
+		}
+
+		unknownBucketRel := "projects/CT-26114/deliverables/qiu/draft.md"
+		realDec, err := chain.Evaluate(context.Background(), core.PolicyRequest{
+			Call:           core.Call{ToolName: tools.ToolNameWrite, Input: json.RawMessage(`{"path":"` + unknownBucketRel + `","content":"# x\n"}`)},
+			ResolvedTarget: "workspace:" + unknownBucketRel,
+		})
+		if err != nil || !realDec.IsAllowed() {
+			t.Fatalf("real guard write unknown bucket policy = (%+v, %v), want PolicyAllow", realDec, err)
+		}
+		execRes := writeExecTool(t, env.writeTool, map[string]any{
+			"path":    unknownBucketRel,
+			"content": "# x\n",
+		})
+		if !execRes.IsError || !strings.Contains(execRes.Output, guard.ErrValidationFailed.Error()) {
+			t.Fatalf("real guard write unknown bucket got (isErr=%v, out=%q), want ErrValidationFailed", execRes.IsError, execRes.Output)
+		}
+	})
+}
+
+func TestMutatingTools_ConcurrentSamePathLock(t *testing.T) {
+	t.Run("write holding lock during slow review serializes ahead of rm", func(t *testing.T) {
+		var reviewGate atomic.Bool
+		inReview := make(chan struct{})
+		releaseReview := make(chan struct{})
+		reviewer := guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+			if reviewGate.Load() {
+				close(inReview)
+				<-releaseReview
+			}
+			return guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{{RuleID: "rule-qiu-no-16w-framework", RuleSummary: "ok", Passed: true}},
+			}, nil
+		})
+		env := writeNewTestEnv(t, reviewer)
+
+		draftRel := "projects/CT-26114/deliverables/person-qiu/concurrent-w-rm.md"
+		v1Content := "# v1\n\n初始版本。\n"
+		seedRes := writeExecTool(t, env.writeTool, map[string]any{"path": draftRel, "content": v1Content})
+		if seedRes.IsError {
+			t.Fatalf("seed write failed: %s", seedRes.Output)
+		}
+		v1Ver := seedRes.Metadata["version"]
+
+		reviewGate.Store(true)
+		v2Content := "# v2\n\n更新版本。\n"
+		var (
+			wg       sync.WaitGroup
+			writeRes core.Result
+			rmRes    core.Result
+			writeErr error
+			rmErr    error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{
+				"path":             draftRel,
+				"content":          v2Content,
+				"expected_version": v1Ver,
+			})
+			writeRes, writeErr = env.writeTool.Execute(context.Background(), core.Call{ToolName: tools.ToolNameWrite, Input: raw})
+		}()
+
+		<-inReview
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"path": draftRel})
+			rmRes, rmErr = env.rmTool.Execute(context.Background(), core.Call{ToolName: ToolNameRM, Input: raw})
+		}()
+		time.Sleep(20 * time.Millisecond)
+		close(releaseReview)
+		wg.Wait()
+
+		if writeErr != nil || writeRes.IsError {
+			t.Fatalf("concurrent write failed: err=%v out=%s", writeErr, writeRes.Output)
+		}
+		if gotVer, wantVer := writeRes.Metadata["version"], ComputeContentVersion(v2Content); gotVer != wantVer {
+			t.Fatalf("write version = %q, want %q", gotVer, wantVer)
+		}
+		if rmErr != nil || rmRes.IsError {
+			t.Fatalf("concurrent rm failed: err=%v out=%s", rmErr, rmRes.Output)
+		}
+		absPath, err := env.mgr.ResolvePath(draftRel)
+		if err != nil {
+			t.Fatalf("ResolvePath: %v", err)
+		}
+		if _, err := os.Stat(absPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("draft should be deleted after serialized rm, stat err = %v", err)
+		}
+		audits, err := env.mgr.ReadAudits(writeTestProjectID)
+		if err != nil {
+			t.Fatalf("ReadAudits: %v", err)
+		}
+		if _, exists := audits.Records["deliverables/person-qiu/concurrent-w-rm.md"]; exists {
+			t.Fatal("audit record should be cleaned after serialized rm")
+		}
+	})
+
+	t.Run("rm deleting first causes waiting write with expected_version to fail with version_conflict without resurrecting draft", func(t *testing.T) {
+		var reviewCount atomic.Int32
+		reviewer := guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+			reviewCount.Add(1)
+			return guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{{RuleID: "rule-qiu-no-16w-framework", RuleSummary: "ok", Passed: true}},
+			}, nil
+		})
+		baseEnv := writeNewTestEnv(t, reviewer)
+
+		inDelete := make(chan struct{})
+		releaseDelete := make(chan struct{})
+		blockingGuard := &rmBlockingGuard{
+			MutationGuard: baseEnv.guard,
+			onDelete: func() {
+				close(inDelete)
+				<-releaseDelete
+			},
+		}
+		mutTools, err := NewMutatingTools(baseEnv.mgr, blockingGuard)
+		if err != nil {
+			t.Fatalf("NewMutatingTools: %v", err)
+		}
+		wTool, rTool := mutTools[0], mutTools[2]
+
+		draftRel := "projects/CT-26114/deliverables/person-qiu/concurrent-rm-w.md"
+		seedRes := writeExecTool(t, wTool, map[string]any{"path": draftRel, "content": "# v1\n\n初始。\n"})
+		if seedRes.IsError {
+			t.Fatalf("seed write failed: %s", seedRes.Output)
+		}
+		v1Ver := seedRes.Metadata["version"]
+		reviewCount.Store(0)
+
+		var (
+			wg       sync.WaitGroup
+			rmRes    core.Result
+			writeRes core.Result
+			rmErr    error
+			writeErr error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"path": draftRel})
+			rmRes, rmErr = rTool.Execute(context.Background(), core.Call{ToolName: ToolNameRM, Input: raw})
+		}()
+
+		<-inDelete
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{
+				"path":             draftRel,
+				"content":          "# v2\n\n不应复活。\n",
+				"expected_version": v1Ver,
+			})
+			writeRes, writeErr = wTool.Execute(context.Background(), core.Call{ToolName: tools.ToolNameWrite, Input: raw})
+		}()
+		time.Sleep(20 * time.Millisecond)
+		close(releaseDelete)
+		wg.Wait()
+
+		if rmErr != nil || rmRes.IsError {
+			t.Fatalf("rm failed: err=%v out=%s", rmErr, rmRes.Output)
+		}
+		if writeErr != nil {
+			t.Fatalf("write returned fatal err: %v", writeErr)
+		}
+		if !writeRes.IsError || writeRes.Metadata["error_code"] != "version_conflict" || writeRes.Metadata["file_missing"] != "true" {
+			t.Fatalf("expected version_conflict+file_missing, got isErr=%v meta=%v out=%q", writeRes.IsError, writeRes.Metadata, writeRes.Output)
+		}
+		if reviewCount.Load() != 0 {
+			t.Fatalf("reviewer should not be invoked after missing version conflict, got %d calls", reviewCount.Load())
+		}
+		absPath, err := baseEnv.mgr.ResolvePath(draftRel)
+		if err != nil {
+			t.Fatalf("ResolvePath: %v", err)
+		}
+		if _, err := os.Stat(absPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("deleted draft must not be resurrected, stat err = %v", err)
+		}
+	})
+
+	t.Run("edit holding lock during slow review returns non-empty version before rm deletes", func(t *testing.T) {
+		var reviewGate atomic.Bool
+		inReview := make(chan struct{})
+		releaseReview := make(chan struct{})
+		reviewer := guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+			if reviewGate.Load() {
+				close(inReview)
+				<-releaseReview
+			}
+			return guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{{RuleID: "rule-qiu-no-16w-framework", RuleSummary: "ok", Passed: true}},
+			}, nil
+		})
+		env := writeNewTestEnv(t, reviewer)
+
+		draftRel := "projects/CT-26114/deliverables/person-qiu/concurrent-e-rm.md"
+		seedRes := writeExecTool(t, env.writeTool, map[string]any{"path": draftRel, "content": "# 清单\n\n旧内容。\n"})
+		if seedRes.IsError {
+			t.Fatalf("seed write failed: %s", seedRes.Output)
+		}
+
+		reviewGate.Store(true)
+		var (
+			wg      sync.WaitGroup
+			editRes core.Result
+			rmRes   core.Result
+			editErr error
+			rmErr   error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{
+				"path":     draftRel,
+				"old_text": "旧内容。",
+				"new_text": "新内容。",
+			})
+			editRes, editErr = env.editTool.Execute(context.Background(), core.Call{ToolName: tools.ToolNameEdit, Input: raw})
+		}()
+
+		<-inReview
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"path": draftRel})
+			rmRes, rmErr = env.rmTool.Execute(context.Background(), core.Call{ToolName: ToolNameRM, Input: raw})
+		}()
+		time.Sleep(20 * time.Millisecond)
+		close(releaseReview)
+		wg.Wait()
+
+		if editErr != nil || editRes.IsError {
+			t.Fatalf("concurrent edit failed: err=%v out=%s", editErr, editRes.Output)
+		}
+		if gotVer, wantVer := editRes.Metadata["version"], ComputeContentVersion("# 清单\n\n新内容。\n"); gotVer != wantVer {
+			t.Fatalf("edit version = %q, want %q", gotVer, wantVer)
+		}
+		if rmErr != nil || rmRes.IsError {
+			t.Fatalf("concurrent rm failed: err=%v out=%s", rmErr, rmRes.Output)
+		}
+	})
+
+	t.Run("waiting caller canceled while blocked on path lock exits without mutating", func(t *testing.T) {
+		var reviewGate atomic.Bool
+		inReview := make(chan struct{})
+		releaseReview := make(chan struct{})
+		reviewer := guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+			if reviewGate.Load() {
+				close(inReview)
+				<-releaseReview
+			}
+			return guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{{RuleID: "rule-qiu-no-16w-framework", RuleSummary: "ok", Passed: true}},
+			}, nil
+		})
+		env := writeNewTestEnv(t, reviewer)
+
+		draftRel := "projects/CT-26114/deliverables/person-qiu/cancel-wait.md"
+		if res := writeExecTool(t, env.writeTool, map[string]any{"path": draftRel, "content": "# v1\n\n初始。\n"}); res.IsError {
+			t.Fatalf("seed write failed: %s", res.Output)
+		}
+
+		reviewGate.Store(true)
+		var (
+			wg    sync.WaitGroup
+			rmErr error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"path": draftRel, "content": "# v2\n\n更新。\n"})
+			_, _ = env.writeTool.Execute(context.Background(), core.Call{ToolName: tools.ToolNameWrite, Input: raw})
+		}()
+
+		<-inReview
+		waitCtx, cancel := context.WithCancel(context.Background())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"path": draftRel})
+			_, rmErr = env.rmTool.Execute(waitCtx, core.Call{ToolName: ToolNameRM, Input: raw})
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		close(releaseReview)
+		wg.Wait()
+
+		if !errors.Is(rmErr, context.Canceled) {
+			t.Fatalf("canceled waiting rm err = %v, want context.Canceled", rmErr)
+		}
+		if got := writeReadDiskFile(t, env.mgr, draftRel); got != "# v2\n\n更新。\n" {
+			t.Fatalf("draft should remain intact after canceled rm, got %q", got)
+		}
+	})
+}
+
+func TestMutatingTools_WorkspacePrefixRoundTrip(t *testing.T) {
+	env := writeNewTestEnv(t, nil)
+	chain := core.NewPolicyChain(env.policy)
+
+	plainRel := "projects/CT-26114/deliverables/person-qiu/prefixed-draft.md"
+	prefixedPath := "workspace:" + plainRel
+
+	writeInput, err := json.Marshal(map[string]any{
+		"path":    prefixedPath,
+		"content": "# 资料清单\n\n第1版内容。\n",
+	})
+	if err != nil {
+		t.Fatalf("marshal write input: %v", err)
+	}
+	writeCall := core.Call{ToolName: tools.ToolNameWrite, Input: writeInput}
+	wMeta, err := core.ResolveCallMetadata(context.Background(), env.writeTool, writeCall)
+	if err != nil {
+		t.Fatalf("ResolveCallMetadata(write): %v", err)
+	}
+	wDec, err := chain.Evaluate(context.Background(), core.PolicyRequest{
+		Call:                writeCall,
+		ResolvedTarget:      wMeta.ResolvedTarget,
+		EffectiveSideEffect: wMeta.SideEffect,
+	})
+	if err != nil || !wDec.IsAllowed() {
+		t.Fatalf("PolicyHook(write workspace:...) = (%+v, %v), want PolicyAllow", wDec, err)
+	}
+	wRes, err := env.writeTool.Execute(context.Background(), writeCall)
+	if err != nil || wRes.IsError {
+		t.Fatalf("write workspace:... failed: err=%v out=%s", err, wRes.Output)
+	}
+	v1 := wRes.Metadata["version"]
+
+	editInput, err := json.Marshal(map[string]any{
+		"path":             prefixedPath,
+		"old_text":         "第1版内容。",
+		"new_text":         "第2版内容。",
+		"expected_version": v1,
+	})
+	if err != nil {
+		t.Fatalf("marshal edit input: %v", err)
+	}
+	editCall := core.Call{ToolName: tools.ToolNameEdit, Input: editInput}
+	eMeta, err := core.ResolveCallMetadata(context.Background(), env.editTool, editCall)
+	if err != nil {
+		t.Fatalf("ResolveCallMetadata(edit): %v", err)
+	}
+	eDec, err := chain.Evaluate(context.Background(), core.PolicyRequest{
+		Call:                editCall,
+		ResolvedTarget:      eMeta.ResolvedTarget,
+		EffectiveSideEffect: eMeta.SideEffect,
+	})
+	if err != nil || !eDec.IsAllowed() {
+		t.Fatalf("PolicyHook(edit workspace:...) = (%+v, %v), want PolicyAllow", eDec, err)
+	}
+	eRes, err := env.editTool.Execute(context.Background(), editCall)
+	if err != nil || eRes.IsError {
+		t.Fatalf("edit workspace:... failed: err=%v out=%s", err, eRes.Output)
+	}
+	if got := writeReadDiskFile(t, env.mgr, plainRel); !strings.Contains(got, "第2版内容。") {
+		t.Fatalf("edited disk content missing update: %q", got)
+	}
+
+	rmInput, err := json.Marshal(map[string]any{"path": prefixedPath})
+	if err != nil {
+		t.Fatalf("marshal rm input: %v", err)
+	}
+	rmCall := core.Call{ToolName: ToolNameRM, Input: rmInput}
+	rMeta, err := core.ResolveCallMetadata(context.Background(), env.rmTool, rmCall)
+	if err != nil {
+		t.Fatalf("ResolveCallMetadata(rm): %v", err)
+	}
+	rDec, err := chain.Evaluate(context.Background(), core.PolicyRequest{
+		Call:                rmCall,
+		ResolvedTarget:      rMeta.ResolvedTarget,
+		EffectiveSideEffect: rMeta.SideEffect,
+	})
+	if err != nil || !rDec.IsAllowed() {
+		t.Fatalf("PolicyHook(rm workspace:...) = (%+v, %v), want PolicyAllow", rDec, err)
+	}
+	rRes, err := env.rmTool.Execute(context.Background(), rmCall)
+	if err != nil || rRes.IsError {
+		t.Fatalf("rm workspace:... failed: err=%v out=%s", err, rRes.Output)
+	}
+	absPath, err := env.mgr.ResolvePath(plainRel)
+	if err != nil {
+		t.Fatalf("ResolvePath: %v", err)
+	}
+	if _, err := os.Stat(absPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prefixed draft should be deleted, stat err = %v", err)
+	}
+	audits, err := env.mgr.ReadAudits(writeTestProjectID)
+	if err != nil {
+		t.Fatalf("ReadAudits: %v", err)
+	}
+	if _, exists := audits.Records["deliverables/person-qiu/prefixed-draft.md"]; exists {
+		t.Fatal("prefixed draft audit record should be cleaned")
+	}
 }
