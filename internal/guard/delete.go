@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/wax0629/cangting-agent/internal/workspace"
@@ -129,6 +131,35 @@ func (g *Guard) prepareDeleteTarget(relPath string) (resolvedTarget, error) {
 		)
 	}
 
+	// Reject any symlink segment (including intra-deliverables aliases and dangling links) so
+	// board.json reference checks and .audits.json cleanup strictly match the physical file.
+	var leafInfo os.FileInfo
+	cur := projectDir
+	for i, seg := range target.subParts {
+		cur = filepath.Join(cur, seg)
+		linfo, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				leafInfo = nil
+				break
+			}
+			return resolvedTarget{}, fmt.Errorf("guard: lstat %s: %w", target.relPath, lerr)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return resolvedTarget{}, fmt.Errorf(
+				"%w: %w: symlink is forbidden in deliverable path %s",
+				ErrReadOnlyTarget, workspace.ErrPathEscape, target.relPath,
+			)
+		}
+		if i < len(target.subParts)-1 {
+			if !linfo.IsDir() {
+				return resolvedTarget{}, fmt.Errorf("%w: parent component of %s is not a directory", ErrReadOnlyTarget, target.relPath)
+			}
+			continue
+		}
+		leafInfo = linfo
+	}
+
 	exists, aliasConflict, err := inspectExactCasePath(projectDir, target.subParts, target.relPath)
 	if err != nil {
 		return resolvedTarget{}, err
@@ -141,6 +172,16 @@ func (g *Guard) prepareDeleteTarget(relPath string) (resolvedTarget, error) {
 	}
 	if !exists {
 		return resolvedTarget{}, fmt.Errorf("%w: %s", workspace.ErrNotFound, target.relPath)
+	}
+	if leafInfo == nil || !leafInfo.Mode().IsRegular() {
+		return resolvedTarget{}, fmt.Errorf("%w: %s must be a regular file", ErrReadOnlyTarget, target.relPath)
+	}
+	expectedAbs := filepath.Join(projectDir, filepath.FromSlash(target.projectRelPath))
+	if target.absPath != expectedAbs {
+		return resolvedTarget{}, fmt.Errorf(
+			"%w: %w: resolved path for %s does not match canonical deliverable location",
+			ErrReadOnlyTarget, workspace.ErrPathEscape, target.relPath,
+		)
 	}
 
 	return target, nil

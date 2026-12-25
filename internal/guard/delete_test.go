@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/wax0629/cangting-agent/internal/workspace"
@@ -582,6 +583,219 @@ func TestDeleteConcurrency(t *testing.T) {
 		}
 		if !slices.Equal(gotKeys, wantKeys) {
 			t.Fatalf("audit keys = %v, want %v", gotKeys, wantKeys)
+		}
+	})
+}
+
+func TestDeleteInternalSymlinksAndNonRegularFilesBlocked(t *testing.T) {
+	f := guardTestSetup(t)
+	passReviewer := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+		return FirewallVerdict{
+			Passed: true,
+			Checks: []workspace.FirewallRuleCheck{{RuleID: "ok", RuleSummary: "pass", Passed: true}},
+		}, nil
+	})
+	g := guardTestNewGuard(t, f, passReviewer)
+	ctx := context.Background()
+
+	proposalRel := "projects/CT-26114/deliverables/p_chen/proposal.md"
+	proposalBody := "# 给陈总的合规方案\n受看板引用的正式草稿。\n"
+	if _, err := g.Write(ctx, WriteRequest{RelPath: proposalRel, Content: proposalBody}); err != nil {
+		t.Fatalf("Write proposal.md: %v", err)
+	}
+	board, err := f.mgr.ReadBoard(f.projectID)
+	if err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+	board.Items[2].DeliverablePath = "deliverables/p_chen/proposal.md"
+	if err := f.mgr.SaveBoard(f.projectID, board); err != nil {
+		t.Fatalf("SaveBoard: %v", err)
+	}
+
+	projectDir, err := f.mgr.ResolvePath("projects/" + f.projectID)
+	if err != nil {
+		t.Fatalf("ResolvePath projectDir: %v", err)
+	}
+	delivDir := filepath.Join(projectDir, "deliverables")
+	sharedDir := filepath.Join(delivDir, "_shared")
+	if err := os.MkdirAll(sharedDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll _shared: %v", err)
+	}
+
+	symlinkCases := []struct {
+		name     string
+		linkPath string
+		target   string
+		relPath  string
+	}{
+		{
+			name:     "intra-deliverables directory symlink alias",
+			linkPath: filepath.Join(delivDir, "p_alias"),
+			target:   "p_chen",
+			relPath:  "projects/CT-26114/deliverables/p_alias/proposal.md",
+		},
+		{
+			name:     "intra-deliverables file symlink",
+			linkPath: filepath.Join(sharedDir, "link.md"),
+			target:   filepath.Join("..", "p_chen", "proposal.md"),
+			relPath:  "projects/CT-26114/deliverables/_shared/link.md",
+		},
+		{
+			name:     "dangling symlink inside deliverables",
+			linkPath: filepath.Join(delivDir, "p_chen", "dangling.md"),
+			target:   "missing.md",
+			relPath:  "projects/CT-26114/deliverables/p_chen/dangling.md",
+		},
+	}
+
+	for _, tc := range symlinkCases {
+		if err := os.Symlink(tc.target, tc.linkPath); err != nil {
+			t.Skipf("symlink creation unsupported: %v", err)
+		}
+	}
+
+	for _, tc := range symlinkCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := g.CheckDeleteAllowed(tc.relPath); !errors.Is(err, ErrReadOnlyTarget) || !errors.Is(err, workspace.ErrPathEscape) {
+				t.Fatalf("CheckDeleteAllowed(%q) = %v, want ErrReadOnlyTarget + ErrPathEscape", tc.relPath, err)
+			}
+			if err := g.Delete(ctx, tc.relPath); !errors.Is(err, ErrReadOnlyTarget) || !errors.Is(err, workspace.ErrPathEscape) {
+				t.Fatalf("Delete(%q) = %v, want ErrReadOnlyTarget + ErrPathEscape", tc.relPath, err)
+			}
+			if got := guardTestReadAbs(t, f.mgr, proposalRel); got != proposalBody {
+				t.Fatalf("referenced proposal.md altered after %s rejection", tc.name)
+			}
+			audits, aerr := f.mgr.ReadAudits(f.projectID)
+			if aerr != nil {
+				t.Fatalf("ReadAudits: %v", aerr)
+			}
+			if _, ok := audits.Records["deliverables/p_chen/proposal.md"]; !ok {
+				t.Fatalf("proposal.md audit record lost after %s rejection", tc.name)
+			}
+		})
+	}
+
+	t.Run("non-directory bucket parent file rejected", func(t *testing.T) {
+		fileAsBucket := filepath.Join(delivDir, "p_file_bucket")
+		if err := os.WriteFile(fileAsBucket, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("WriteFile p_file_bucket: %v", err)
+		}
+		rel := "projects/CT-26114/deliverables/p_file_bucket/draft.md"
+		if err := g.CheckDeleteAllowed(rel); !errors.Is(err, ErrReadOnlyTarget) {
+			t.Fatalf("CheckDeleteAllowed(%q) = %v, want ErrReadOnlyTarget", rel, err)
+		}
+		if err := g.Delete(ctx, rel); !errors.Is(err, ErrReadOnlyTarget) {
+			t.Fatalf("Delete(%q) = %v, want ErrReadOnlyTarget", rel, err)
+		}
+	})
+
+	t.Run("non-regular FIFO file rejected without blocking", func(t *testing.T) {
+		fifoPath := filepath.Join(delivDir, "p_chen", "pipe.md")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		rel := "projects/CT-26114/deliverables/p_chen/pipe.md"
+		if err := g.CheckDeleteAllowed(rel); !errors.Is(err, ErrReadOnlyTarget) {
+			t.Fatalf("CheckDeleteAllowed(FIFO) = %v, want ErrReadOnlyTarget", err)
+		}
+		if err := g.Delete(ctx, rel); !errors.Is(err, ErrReadOnlyTarget) {
+			t.Fatalf("Delete(FIFO) = %v, want ErrReadOnlyTarget", err)
+		}
+	})
+}
+
+func TestDeleteCorruptMetadataFailClosed(t *testing.T) {
+	passReviewer := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+		return FirewallVerdict{
+			Passed: true,
+			Checks: []workspace.FirewallRuleCheck{{RuleID: "ok", RuleSummary: "pass", Passed: true}},
+		}, nil
+	})
+	ctx := context.Background()
+
+	cases := []struct {
+		name        string
+		corruptRel  string
+		corruptBody string
+	}{
+		{
+			name:        "corrupt board.json aborts before deleting draft",
+			corruptRel:  "projects/CT-26114/board.json",
+			corruptBody: `{"items": [`,
+		},
+		{
+			name:        "corrupt .audits.json aborts before deleting draft",
+			corruptRel:  "projects/CT-26114/.audits.json",
+			corruptBody: `{"records": {`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := guardTestSetup(t)
+			g := guardTestNewGuard(t, f, passReviewer)
+
+			draftRel := "projects/CT-26114/deliverables/p_chen/draft.md"
+			draftBody := "# 未引用草稿\n元数据损坏时不得误删。\n"
+			if _, err := g.Write(ctx, WriteRequest{RelPath: draftRel, Content: draftBody}); err != nil {
+				t.Fatalf("Write draft.md: %v", err)
+			}
+
+			corruptAbs, err := f.mgr.ResolvePath(tc.corruptRel)
+			if err != nil {
+				t.Fatalf("ResolvePath(%q): %v", tc.corruptRel, err)
+			}
+			if err := os.WriteFile(corruptAbs, []byte(tc.corruptBody), 0o600); err != nil {
+				t.Fatalf("WriteFile corrupt %q: %v", tc.corruptRel, err)
+			}
+
+			if err := g.Delete(ctx, draftRel); err == nil {
+				t.Fatalf("expected Delete to fail when %s is corrupt", tc.corruptRel)
+			}
+			if got := guardTestReadAbs(t, f.mgr, draftRel); got != draftBody {
+				t.Fatalf("draft.md must remain intact on corrupt %s, got %q", tc.corruptRel, got)
+			}
+		})
+	}
+}
+
+func TestCheckDeleteAllowedErrorIsolation(t *testing.T) {
+	f := guardTestSetup(t)
+	g := guardTestNewGuard(t, f, ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+		return FirewallVerdict{Passed: true}, nil
+	}))
+
+	if _, err := g.Write(context.Background(), WriteRequest{
+		RelPath: "projects/CT-26114/deliverables/p_chen/Brief.md",
+		Content: "# 简报\n给陈总。\n",
+	}); err != nil {
+		t.Fatalf("Write Brief.md: %v", err)
+	}
+
+	t.Run("missing project wraps both ErrReadOnlyTarget and ErrNotFound", func(t *testing.T) {
+		err := g.CheckDeleteAllowed("projects/CT-99999/deliverables/p_chen/draft.md")
+		if !errors.Is(err, ErrReadOnlyTarget) || !errors.Is(err, workspace.ErrNotFound) {
+			t.Fatalf("missing project err = %v, want ErrReadOnlyTarget + workspace.ErrNotFound", err)
+		}
+	})
+
+	t.Run("missing deliverable under existing project does not wrap ErrReadOnlyTarget", func(t *testing.T) {
+		err := g.CheckDeleteAllowed("projects/CT-26114/deliverables/p_chen/nonexistent.md")
+		if !errors.Is(err, workspace.ErrNotFound) {
+			t.Fatalf("missing deliverable err = %v, want workspace.ErrNotFound", err)
+		}
+		if errors.Is(err, ErrReadOnlyTarget) || errors.Is(err, ErrSourceImmutable) {
+			t.Fatalf("missing deliverable must not wrap policy-deny sentinels, got %v", err)
+		}
+	})
+
+	t.Run("case-alias deliverable does not wrap ErrReadOnlyTarget", func(t *testing.T) {
+		err := g.CheckDeleteAllowed("projects/CT-26114/deliverables/p_chen/brief.md")
+		if !errors.Is(err, ErrValidationFailed) {
+			t.Fatalf("case-alias err = %v, want ErrValidationFailed", err)
+		}
+		if errors.Is(err, ErrReadOnlyTarget) || errors.Is(err, ErrSourceImmutable) {
+			t.Fatalf("case-alias err must not wrap policy-deny sentinels, got %v", err)
 		}
 	})
 }
