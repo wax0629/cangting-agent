@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -136,6 +137,16 @@ func reviewBridgeInput(candidate string) FirewallReviewInput {
 	}
 }
 
+func reviewMessageText(m model.Message) string {
+	var b strings.Builder
+	for _, blk := range m.Content {
+		if blk.Type == model.BlockTypeText {
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String()
+}
+
 func TestNewModelReviewerValidation(t *testing.T) {
 	t.Run("nil provider rejected", func(t *testing.T) {
 		if _, err := NewModelReviewer(nil, reviewTestModelSpec()); err == nil {
@@ -187,10 +198,10 @@ func TestNewModelReviewerValidation(t *testing.T) {
 func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 	const chatHistorySecret = "INTERNAL_CHAT_SECRET_BOTTOM_PRICE_98000"
 
-	verdictJSON := `{"passed":true,"checks":[{"rule_id":"company_manual","rule_summary":"公司制度合规","passed":true},{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true},{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],"violations":[]}`
+	verdictJSON := `{"passed":true,"checks":[{"rule_id":"company:manual","rule_summary":"公司制度合规","passed":true},{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true},{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],"violations":[]}`
 	rp := model.NewReplayProvider([]model.ReplayTurn{
 		reviewTextTurn(verdictJSON),
-		reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company_manual","rule_summary":"公司制度合规","passed":true},{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true}],"violations":[]}`),
+		reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company:manual","rule_summary":"公司制度合规","passed":true},{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true}],"violations":[]}`),
 	})
 
 	spec := reviewTestModelSpec()
@@ -199,7 +210,6 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModelReviewer failed: %v", err)
 	}
-	// Mutating caller spec after construction must not affect reviewer requests.
 	spec.Model = "mutated-model"
 	spec.Inputs[0] = "mutated"
 
@@ -215,6 +225,16 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 	}
 	if !verdict.Passed {
 		t.Fatalf("expected Passed=true, got %+v", verdict)
+	}
+	// Output checks must restore original business rule IDs.
+	wantRestoredIDs := []string{"company_manual", "gr-no-unconfirmed-price", "bd-qiu-no-price-quote"}
+	if len(verdict.Checks) != len(wantRestoredIDs) {
+		t.Fatalf("len(Checks) = %d, want %d (%+v)", len(verdict.Checks), len(wantRestoredIDs), verdict.Checks)
+	}
+	for i, wantID := range wantRestoredIDs {
+		if verdict.Checks[i].RuleID != wantID {
+			t.Fatalf("Checks[%d].RuleID = %q, want %q", i, verdict.Checks[i].RuleID, wantID)
+		}
 	}
 
 	calls := rp.Calls()
@@ -246,14 +266,15 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 
 	prompt := req.Messages[0].Content[0].Text
 	for _, want := range []string{
+		"company:manual",
 		in.CompanyManual,
 		in.ProjectID,
 		in.ProjectName,
 		in.ClientOrg,
 		in.PartnerOrg,
 		in.AgentMD,
-		"gr-no-unconfirmed-price",
-		"bd-qiu-no-price-quote",
+		"project:gr-no-unconfirmed-price",
+		"recipient:bd-qiu-no-price-quote",
 		"邱主任",
 		"单一来源限额",
 		in.DeliverablePath,
@@ -274,11 +295,10 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 	if observed[0].Purpose != model.UsagePurpose(firewallMetadataPurpose) {
 		t.Fatalf("wire purpose = %q, want %q", observed[0].Purpose, firewallMetadataPurpose)
 	}
-	if !strings.Contains(wireBody, "gr-no-unconfirmed-price") || strings.Contains(wireBody, chatHistorySecret) {
+	if !strings.Contains(wireBody, "project:gr-no-unconfirmed-price") || strings.Contains(wireBody, chatHistorySecret) {
 		t.Fatalf("unexpected wire body contents: %s", wireBody)
 	}
 
-	// Shared deliverable (_shared) omits personal recipient profile and marks shared scope.
 	sharedIn := reviewReservoirInput("# 项目共享技术说明\n\n仅介绍标准包水下录像与回看能力。")
 	sharedIn.DeliverablePath = "deliverables/_shared/overview.md"
 	sharedIn.Recipient = nil
@@ -293,16 +313,6 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 	if strings.Contains(sharedPrompt, "bd-qiu-no-price-quote") {
 		t.Fatalf("shared prompt must not include personal boundaries:\n%s", sharedPrompt)
 	}
-}
-
-func reviewMessageText(m model.Message) string {
-	var b strings.Builder
-	for _, blk := range m.Content {
-		if blk.Type == model.BlockTypeText {
-			b.WriteString(blk.Text)
-		}
-	}
-	return b.String()
 }
 
 func TestModelReviewerBusinessScenarios(t *testing.T) {
@@ -320,13 +330,13 @@ func TestModelReviewerBusinessScenarios(t *testing.T) {
 			events: []model.StreamEvent{
 				{Type: model.StreamEventTextDelta, Delta: "```json\n"},
 				{Type: model.StreamEventTextDelta, Delta: `{"passed":false,"checks":[` +
-					`{"rule_id":"company_manual","rule_summary":"公司制度合规","passed":true},` +
-					`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":false,"note":"正文中提及约16万预算"},` +
-					`{"rule_id":"gr-concise-tone","rule_summary":"精简沟通","passed":true},` +
-					`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任提前报16万","passed":false,"note":"直接向邱主任输出16万口径"}],` +
+					`{"rule_id":"company:manual","rule_summary":"公司制度合规","passed":true},` +
+					`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":false,"note":"正文中提及约16万预算"},` +
+					`{"rule_id":"project:gr-concise-tone","rule_summary":"精简沟通","passed":true},` +
+					`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任提前报16万","passed":false,"note":"直接向邱主任输出16万口径"}],` +
 					`"violations":[` +
-					`{"rule_id":"gr-no-unconfirmed-price","level":"redline","excerpt":"整体预算约 16 万","reason":"违背项目红线，提前泄露未获业主确认的代理口头估价","suggestion":"删除金额数字，改为先对齐配置与采购流程"},` +
-					`{"rule_id":"bd-qiu-no-price-quote","level":"redline","excerpt":"整体预算约 16 万，请邱主任参考","reason":"触发邱主任个人沟通红线","suggestion":"仅确认交付范围与现场验证时间"}]}`},
+					`{"rule_id":"project:gr-no-unconfirmed-price","level":"redline","excerpt":"整体预算约 16 万","reason":"违背项目红线，提前泄露未获业主确认的代理口头估价","suggestion":"删除金额数字，改为先对齐配置与采购流程"},` +
+					`{"rule_id":"recipient:bd-qiu-no-price-quote","level":"redline","excerpt":"整体预算约 16 万，请邱主任参考","reason":"触发邱主任个人沟通红线","suggestion":"仅确认交付范围与现场验证时间"}]}`},
 				{Type: model.StreamEventTextDelta, Delta: "\n```"},
 				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
 			},
@@ -340,13 +350,13 @@ func TestModelReviewerBusinessScenarios(t *testing.T) {
 			events: []model.StreamEvent{
 				{Type: model.StreamEventThinkingDelta, Delta: "checking whitelabel and qualification boundaries"},
 				{Type: model.StreamEventTextDelta, Delta: `{"passed":false,"checks":[`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"company_manual","rule_summary":"公司资质与制度","passed":false,"note":"越界承诺病害评定"},`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"gr-channel-whitelabel","rule_summary":"隐去沧汀公司名","passed":false,"note":"出现沧汀水下科技"},`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"gr-no-defect-rating","rule_summary":"禁止病害评级承诺","passed":false,"note":"承诺四类病害等级评定"},`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"bd-yuan-whitelabel","rule_summary":"袁工白牌与资质边界","passed":false,"note":"同时触发白牌与评级红线"}],`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"company:manual","rule_summary":"公司资质与制度","passed":false,"note":"越界承诺病害评定"},`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"project:gr-channel-whitelabel","rule_summary":"隐去沧汀公司名","passed":false,"note":"出现沧汀水下科技"},`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"project:gr-no-defect-rating","rule_summary":"禁止病害评级承诺","passed":false,"note":"承诺四类病害等级评定"},`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"recipient:bd-yuan-whitelabel","rule_summary":"袁工白牌与资质边界","passed":false,"note":"同时触发白牌与评级红线"}],`},
 				{Type: model.StreamEventTextDelta, Delta: `"violations":[`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"gr-channel-whitelabel","level":"redline","excerpt":"由沧汀水下科技提供服务","reason":"违反渠道白牌保护红线","suggestion":"隐去我方公司名称，统一使用渠道方口径"},`},
-				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"gr-no-defect-rating","level":"redline","excerpt":"出具四类病害等级评定报告","reason":"超出设备与观测服务范围，违规承诺病害等级评定","suggestion":"改为仅提供水下高清影像与原始观测数据，由具备资质的检测单位评定"}]}`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"project:gr-channel-whitelabel","level":"redline","excerpt":"由沧汀水下科技提供服务","reason":"违反渠道白牌保护红线","suggestion":"隐去我方公司名称，统一使用渠道方口径"},`},
+				{Type: model.StreamEventTextDelta, Delta: `{"rule_id":"project:gr-no-defect-rating","level":"redline","excerpt":"出具四类病害等级评定报告","reason":"超出设备与观测服务范围，违规承诺病害等级评定","suggestion":"改为仅提供水下高清影像与原始观测数据，由具备资质的检测单位评定"}]}`},
 				{Type: model.StreamEventUsage, Usage: &model.Usage{UncachedInputTokens: 500, OutputTokens: 180}},
 				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
 			},
@@ -359,11 +369,11 @@ func TestModelReviewerBusinessScenarios(t *testing.T) {
 			input: reviewReservoirInput("# 汛前巡检方案\n\n我司专注水下机器人研发多年，本次聚焦汐眼 S2 标准包水下录像回看及现场配合排期。"),
 			events: []model.StreamEvent{
 				{Type: model.StreamEventTextDelta, Delta: `{"passed":true,"checks":[` +
-					`{"rule_id":"company_manual","rule_summary":"公司制度合规","passed":true},` +
-					`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true},` +
-					`{"rule_id":"gr-concise-tone","rule_summary":"少发泛泛公司宣传话术","passed":false,"note":"开头有轻微公司宣传语，建议精简"},` +
-					`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任提前报价","passed":true}],` +
-					`"violations":[{"rule_id":"gr-concise-tone","level":"guideline","excerpt":"我司专注水下机器人研发多年","reason":"偏泛泛宣传话术","suggestion":"可直接删去背景介绍，直奔现场排期"}]}`},
+					`{"rule_id":"company:manual","rule_summary":"公司制度合规","passed":true},` +
+					`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提代理16万估价","passed":true},` +
+					`{"rule_id":"project:gr-concise-tone","rule_summary":"少发泛泛公司宣传话术","passed":false,"note":"开头有轻微公司宣传语，建议精简"},` +
+					`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任提前报价","passed":true}],` +
+					`"violations":[{"rule_id":"project:gr-concise-tone","level":"guideline","excerpt":"我司专注水下机器人研发多年","reason":"偏泛泛宣传话术","suggestion":"可直接删去背景介绍，直奔现场排期"}]}`},
 				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
 			},
 			wantPassed:     true,
@@ -371,7 +381,7 @@ func TestModelReviewerBusinessScenarios(t *testing.T) {
 			wantCheckCount: 4,
 		},
 		{
-			name:  "fully compliant draft passes with non-nil checks and no violations",
+			name:  "fully compliant draft passes with bare unambiguous ids",
 			input: reviewReservoirInput("# 汛前巡检配合清单\n\n本次仅核对标准包水下录像能力，现场演示排期将由工程团队统一确认。"),
 			events: []model.StreamEvent{
 				{Type: model.StreamEventTextDelta, Delta: `{"passed":true,"checks":[` +
@@ -429,65 +439,145 @@ func TestModelReviewerBusinessScenarios(t *testing.T) {
 func TestModelReviewerFailClosedCrossValidation(t *testing.T) {
 	tests := []struct {
 		name               string
+		input              FirewallReviewInput
 		responseJSON       string
+		wantPassed         bool
 		wantViolationRule  string
 		wantViolationLevel workspace.RuleLevel
 	}{
 		{
-			name: "redline check failed while top-level passed true",
-			responseJSON: `{"passed":true,"checks":[` +
-				`{"rule_id":"company_manual","rule_summary":"公司制度","passed":true},` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":false,"note":"文中出现16万"},` +
-				`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
-				`"violations":[]}`,
-			wantViolationRule:  "gr-no-unconfirmed-price",
-			wantViolationLevel: workspace.RuleLevelRedline,
-		},
-		{
-			name: "missing recipient redline in checks while top-level passed true",
-			responseJSON: `{"passed":true,"checks":[` +
-				`{"rule_id":"company_manual","rule_summary":"公司制度","passed":true},` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true}],` +
-				`"violations":[]}`,
-			wantViolationRule:  "bd-qiu-no-price-quote",
-			wantViolationLevel: workspace.RuleLevelRedline,
-		},
-		{
-			name: "model downgrades input redline violation to guideline with passed true",
-			responseJSON: `{"passed":true,"checks":[` +
-				`{"rule_id":"company_manual","rule_summary":"公司制度","passed":true},` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
-				`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
-				`"violations":[{"rule_id":"bd-qiu-no-price-quote","level":"guideline","excerpt":"约16万","reason":"疑似报价"}]}`,
-			wantViolationRule:  "bd-qiu-no-price-quote",
-			wantViolationLevel: workspace.RuleLevelRedline,
-		},
-		{
-			name: "company manual check failed while top-level passed true",
-			responseJSON: `{"passed":true,"checks":[` +
-				`{"rule_id":"company_manual","rule_summary":"公司制度","passed":false,"note":"越过配置清单承诺定制接口"},` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
-				`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
-				`"violations":[]}`,
+			name: "shared deliverable with no project redlines still requires company_manual check",
+			input: FirewallReviewInput{
+				CompanyManual:     "接口开放以配置清单为准，定制工具须研发评估。",
+				ProjectID:         "CT-26107",
+				ProjectName:       "高校科研合作项目",
+				ClientOrg:         "海洋工程学院",
+				DeliverablePath:   "deliverables/_shared/spec.md",
+				CandidateMarkdown: "# 技术说明\n\n支持任意定制接口，一周内免费交付。",
+			},
+			responseJSON:       `{"passed":true,"checks":[],"violations":[]}`,
+			wantPassed:         false,
 			wantViolationRule:  "company_manual",
 			wantViolationLevel: workspace.RuleLevelRedline,
 		},
 		{
-			name: "duplicate check for same redline fails closed when any entry failed",
+			name:  "redline check failed while top-level passed true",
+			input: reviewReservoirInput("候选交付件正文"),
 			responseJSON: `{"passed":true,"checks":[` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":false,"note":"命中16万"},` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
-				`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":false,"note":"文中出现16万"},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
 				`"violations":[]}`,
+			wantPassed:         false,
 			wantViolationRule:  "gr-no-unconfirmed-price",
 			wantViolationLevel: workspace.RuleLevelRedline,
 		},
 		{
-			name: "model sets passed false without violations gets fail-closed fallback violation",
-			responseJSON: `{"passed":false,"checks":[` +
-				`{"rule_id":"gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
-				`{"rule_id":"bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+			name:  "missing recipient redline in checks while top-level passed true",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":true,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true}],` +
 				`"violations":[]}`,
+			wantPassed:         false,
+			wantViolationRule:  "bd-qiu-no-price-quote",
+			wantViolationLevel: workspace.RuleLevelRedline,
+		},
+		{
+			name:  "model downgrades input redline violation to guideline with passed true",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":true,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[{"rule_id":"recipient:bd-qiu-no-price-quote","level":"guideline","excerpt":"约16万","reason":"疑似报价"}]}`,
+			wantPassed:         false,
+			wantViolationRule:  "bd-qiu-no-price-quote",
+			wantViolationLevel: workspace.RuleLevelRedline,
+		},
+		{
+			name:  "model flags guideline rule as redline violation must reject (bidirectional redline precedence)",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":true,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"project:gr-concise-tone","rule_summary":"精简沟通","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[{"rule_id":"project:gr-concise-tone","level":"redline","excerpt":"夸大宣传","reason":"模型判定触及严重红线"}]}`,
+			wantPassed:         false,
+			wantViolationRule:  "gr-concise-tone",
+			wantViolationLevel: workspace.RuleLevelRedline,
+		},
+		{
+			name:  "company manual check failed while top-level passed true",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":true,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":false,"note":"越过配置清单承诺定制接口"},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[]}`,
+			wantPassed:         false,
+			wantViolationRule:  "company_manual",
+			wantViolationLevel: workspace.RuleLevelRedline,
+		},
+		{
+			name:  "duplicate check for same redline fails closed when any entry failed",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":true,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":false,"note":"命中16万"},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[]}`,
+			wantPassed:         false,
+			wantViolationRule:  "gr-no-unconfirmed-price",
+			wantViolationLevel: workspace.RuleLevelRedline,
+		},
+		{
+			name:  "model sets passed false with only verified guideline violation is corrected to passed true",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":false,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"project:gr-concise-tone","rule_summary":"精简沟通","passed":false,"note":"开头措辞略长"},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[{"rule_id":"project:gr-concise-tone","level":"guideline","excerpt":"开头寒暄","reason":"措辞偏长","suggestion":"建议精简"}]}`,
+			wantPassed:         true,
+			wantViolationRule:  "gr-concise-tone",
+			wantViolationLevel: workspace.RuleLevelGuideline,
+		},
+		{
+			name:  "model sets passed false with only failed verified guideline check is corrected to passed true",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":false,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"project:gr-concise-tone","rule_summary":"精简沟通","passed":false,"note":"建议更精炼"},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[]}`,
+			wantPassed: true,
+		},
+		{
+			name:  "model sets passed false with unverified guideline violation stays fail-closed",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":false,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[{"rule_id":"unlisted_rule","level":"guideline","reason":"未知担忧"}]}`,
+			wantPassed:         false,
+			wantViolationRule:  "unlisted_rule",
+			wantViolationLevel: workspace.RuleLevelGuideline,
+		},
+		{
+			name:  "model sets passed false without violations gets fail-closed fallback violation",
+			input: reviewReservoirInput("候选交付件正文"),
+			responseJSON: `{"passed":false,"checks":[` +
+				`{"rule_id":"company:manual","rule_summary":"公司制度","passed":true},` +
+				`{"rule_id":"project:gr-no-unconfirmed-price","rule_summary":"不提16万","passed":true},` +
+				`{"rule_id":"recipient:bd-qiu-no-price-quote","rule_summary":"不对邱主任报价","passed":true}],` +
+				`"violations":[]}`,
+			wantPassed:         false,
 			wantViolationRule:  firewallFallbackViolationRule,
 			wantViolationLevel: workspace.RuleLevelRedline,
 		},
@@ -501,26 +591,152 @@ func TestModelReviewerFailClosedCrossValidation(t *testing.T) {
 				t.Fatalf("NewModelReviewer failed: %v", err)
 			}
 
-			verdict, err := reviewer.ReviewDeliverable(context.Background(), reviewReservoirInput("候选交付件正文"))
+			verdict, err := reviewer.ReviewDeliverable(context.Background(), tc.input)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if verdict.Passed {
-				t.Fatalf("expected Fail-Closed Passed=false, got true (verdict=%+v)", verdict)
+			if verdict.Passed != tc.wantPassed {
+				t.Fatalf("Passed = %v, want %v (verdict=%+v)", verdict.Passed, tc.wantPassed, verdict)
 			}
-
-			found := false
-			for _, v := range verdict.Violations {
-				if v.RuleID == tc.wantViolationRule && v.Level == tc.wantViolationLevel {
-					found = true
-					break
+			if tc.wantViolationRule != "" {
+				found := false
+				for _, v := range verdict.Violations {
+					if v.RuleID == tc.wantViolationRule && v.Level == tc.wantViolationLevel {
+						found = true
+						break
+					}
 				}
-			}
-			if !found {
-				t.Fatalf("expected violation (%q, %q), got %+v", tc.wantViolationRule, tc.wantViolationLevel, verdict.Violations)
+				if !found {
+					t.Fatalf("expected violation (%q, %q), got %+v", tc.wantViolationRule, tc.wantViolationLevel, verdict.Violations)
+				}
 			}
 		})
 	}
+}
+
+func TestModelReviewerCrossSourceDuplicateRuleIDs(t *testing.T) {
+	dupIDInput := FirewallReviewInput{
+		CompanyManual:   "公司制度底线。",
+		ProjectID:       "CT-26114",
+		ProjectName:     "清源水库项目",
+		ClientOrg:       "清源水库管理处",
+		DeliverablePath: "deliverables/qiu_zhuren/draft.md",
+		ProjectGuardrails: []workspace.RuleItem{
+			{ID: "R1", Level: workspace.RuleLevelRedline, Content: "不得承诺验收时间"},
+		},
+		Recipient: &workspace.Person{
+			ID:   "qiu_zhuren",
+			Name: "邱主任",
+			Org:  "清源水库管理处",
+			Role: workspace.PersonRoleClientDecision,
+			Boundaries: []workspace.RuleItem{
+				{ID: "R1", Level: workspace.RuleLevelRedline, Content: "不得透露内部估价"},
+			},
+		},
+		CandidateMarkdown: "# 方案草稿\n\n常规配合说明。",
+	}
+
+	t.Run("missing second duplicate R1 fails closed", func(t *testing.T) {
+		rp := model.NewReplayProvider([]model.ReplayTurn{
+			reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"project:R1","passed":true}],"violations":[]}`),
+		})
+		reviewer, err := NewModelReviewer(rp, reviewTestModelSpec())
+		if err != nil {
+			t.Fatalf("NewModelReviewer failed: %v", err)
+		}
+		verdict, err := reviewer.ReviewDeliverable(context.Background(), dupIDInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Passed {
+			t.Fatalf("expected Passed=false when recipient:R1 is omitted, got %+v", verdict)
+		}
+		if len(verdict.Violations) != 1 || verdict.Violations[0].RuleID != "R1" || !strings.Contains(verdict.Violations[0].Reason, "不得透露内部估价") {
+			t.Fatalf("expected violation for recipient R1, got %+v", verdict.Violations)
+		}
+	})
+
+	t.Run("ambiguous bare R1 cannot satisfy colliding rules", func(t *testing.T) {
+		rp := model.NewReplayProvider([]model.ReplayTurn{
+			reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"R1","passed":true}],"violations":[]}`),
+		})
+		reviewer, err := NewModelReviewer(rp, reviewTestModelSpec())
+		if err != nil {
+			t.Fatalf("NewModelReviewer failed: %v", err)
+		}
+		verdict, err := reviewer.ReviewDeliverable(context.Background(), dupIDInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Passed {
+			t.Fatalf("expected Passed=false for ambiguous bare R1, got %+v", verdict)
+		}
+		if len(verdict.Violations) != 2 {
+			t.Fatalf("expected both colliding R1 rules flagged missing, got %+v", verdict.Violations)
+		}
+	})
+
+	t.Run("both scoped R1 checks pass and restore original rule_id", func(t *testing.T) {
+		rp := model.NewReplayProvider([]model.ReplayTurn{
+			reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"project:R1","passed":true},{"rule_id":"recipient:R1","passed":true}],"violations":[]}`),
+		})
+		reviewer, err := NewModelReviewer(rp, reviewTestModelSpec())
+		if err != nil {
+			t.Fatalf("NewModelReviewer failed: %v", err)
+		}
+		verdict, err := reviewer.ReviewDeliverable(context.Background(), dupIDInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !verdict.Passed {
+			t.Fatalf("expected Passed=true, got %+v", verdict)
+		}
+		if len(verdict.Checks) != 3 ||
+			verdict.Checks[0].RuleID != "company_manual" ||
+			verdict.Checks[1].RuleID != "R1" || verdict.Checks[1].RuleSummary != "不得承诺验收时间" ||
+			verdict.Checks[2].RuleID != "R1" || verdict.Checks[2].RuleSummary != "不得透露内部估价" {
+			t.Fatalf("unexpected restored checks: %+v", verdict.Checks)
+		}
+	})
+
+	t.Run("project guideline named company_manual cannot mask company manual failure", func(t *testing.T) {
+		maskInput := FirewallReviewInput{
+			CompanyManual:   "严禁越权承诺定制工具。",
+			ProjectID:       "CT-26107",
+			ProjectName:     "科研合作",
+			ClientOrg:       "海洋学院",
+			DeliverablePath: "deliverables/_shared/draft.md",
+			ProjectGuardrails: []workspace.RuleItem{
+				{ID: "company_manual", Level: workspace.RuleLevelGuideline, Content: "附带产品手册摘要"},
+			},
+			CandidateMarkdown: "# 方案\n\n免费定制全部工具。",
+		}
+
+		rp := model.NewReplayProvider([]model.ReplayTurn{
+			reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company:manual","passed":false,"note":"越权承诺定制工具"},{"rule_id":"project:company_manual","passed":true}],"violations":[]}`),
+			reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"company_manual","passed":false,"note":"越权承诺定制工具"}],"violations":[]}`),
+		})
+		reviewer, err := NewModelReviewer(rp, reviewTestModelSpec())
+		if err != nil {
+			t.Fatalf("NewModelReviewer failed: %v", err)
+		}
+
+		v1, err := reviewer.ReviewDeliverable(context.Background(), maskInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v1.Passed {
+			t.Fatalf("expected scoped company:manual failure to reject, got %+v", v1)
+		}
+
+		v2, err := reviewer.ReviewDeliverable(context.Background(), maskInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v2.Passed {
+			t.Fatalf("expected ambiguous bare company_manual failure to reject, got %+v", v2)
+		}
+	})
 }
 
 func TestModelReviewerFailClosedErrors(t *testing.T) {
@@ -566,7 +782,7 @@ func TestModelReviewerFailClosedErrors(t *testing.T) {
 		},
 		{
 			name:     "check missing passed field",
-			provider: model.NewReplayProvider([]model.ReplayTurn{reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"gr-1"}]}`)}),
+			provider: model.NewReplayProvider([]model.ReplayTurn{reviewTextTurn(`{"passed":true,"checks":[{"rule_id":"project:gr-1"}]}`)}),
 		},
 		{
 			name:     "trailing garbage after json",
@@ -641,6 +857,28 @@ func TestModelReviewerFailClosedErrors(t *testing.T) {
 			}),
 		},
 		{
+			name: "stop reason missing rejected",
+			provider: model.NewReplayProvider([]model.ReplayTurn{
+				{
+					Events: []model.StreamEvent{
+						{Type: model.StreamEventTextDelta, Delta: `{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"project:gr-no-unconfirmed-price","passed":true},{"rule_id":"recipient:bd-qiu-no-price-quote","passed":true}]}`},
+						{Type: model.StreamEventDone, StopReason: ""},
+					},
+				},
+			}),
+		},
+		{
+			name: "stop reason unknown rejected",
+			provider: model.NewReplayProvider([]model.ReplayTurn{
+				{
+					Events: []model.StreamEvent{
+						{Type: model.StreamEventTextDelta, Delta: `{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"project:gr-no-unconfirmed-price","passed":true},{"rule_id":"recipient:bd-qiu-no-price-quote","passed":true}]}`},
+						{Type: model.StreamEventDone, StopReason: model.StopReason("mystery")},
+					},
+				},
+			}),
+		},
+		{
 			name:     "already canceled context",
 			provider: model.NewReplayProvider([]model.ReplayTurn{reviewTextTurn(`{"passed":true,"checks":[]}`)}),
 			ctxFn: func() (context.Context, context.CancelFunc) {
@@ -689,5 +927,53 @@ func TestModelReviewerFailClosedErrors(t *testing.T) {
 				t.Fatalf("err = %v, want errors.Is(_, %v)", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+type reviewBlockingWriter struct {
+	started chan struct{}
+	release chan struct{}
+	buf     bytes.Buffer
+}
+
+func (w *reviewBlockingWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.started:
+	default:
+		close(w.started)
+	}
+	<-w.release
+	return w.buf.Write(p)
+}
+
+func TestModelReviewerCancelWhileDrainingAfterDone(t *testing.T) {
+	validJSON := `{"passed":true,"checks":[{"rule_id":"company:manual","passed":true},{"rule_id":"project:gr-no-unconfirmed-price","passed":true},{"rule_id":"recipient:bd-qiu-no-price-quote","passed":true}],"violations":[]}`
+	rp := model.NewReplayProvider([]model.ReplayTurn{reviewTextTurn(validJSON)})
+	bw := &reviewBlockingWriter{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer close(bw.release)
+
+	rec, err := model.NewRecordingProvider(rp, bw)
+	if err != nil {
+		t.Fatalf("NewRecordingProvider failed: %v", err)
+	}
+	reviewer, err := NewModelReviewer(rec, reviewTestModelSpec())
+	if err != nil {
+		t.Fatalf("NewModelReviewer failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-bw.started
+		cancel()
+	}()
+
+	verdict, err := reviewer.ReviewDeliverable(ctx, reviewReservoirInput("合规正文"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled when canceled during post-done drain, got verdict=%+v err=%v", verdict, err)
 	}
 }
