@@ -41,6 +41,9 @@ func (s *Server) handleGetProjectDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -120,6 +123,9 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := *req.Content
+
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -289,6 +295,9 @@ func (s *Server) handleDeleteProjectDoc(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -430,9 +439,11 @@ func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Capture isolated workspace facts under RLock so the LLM review call runs outside the lock.
+	s.resetMu.RLock()
 	s.mu.RLock()
 	snap, status, code, msg := s.prepareManualReviewSnapshotLocked(projectID, req.Path)
 	s.mu.RUnlock()
+	s.resetMu.RUnlock()
 	if status != 0 {
 		writeError(w, status, code, msg)
 		return
@@ -443,6 +454,9 @@ func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusServiceUnavailable, ErrCodeModelUnavailable, fmt.Sprintf("firewall review failed: %v", err))
 		return
 	}
+
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

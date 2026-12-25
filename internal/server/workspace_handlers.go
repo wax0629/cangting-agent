@@ -13,6 +13,9 @@ import (
 )
 
 func (s *Server) handleGetCompanyManual(w http.ResponseWriter, _ *http.Request) {
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.RLock()
 	content, err := s.mgr.ReadCompanyManual()
 	s.mu.RUnlock()
@@ -43,6 +46,9 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	err := s.mgr.WriteCompanyManual(*req.Content)
 	s.mu.Unlock()
@@ -59,6 +65,9 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, _ *http.Request) {
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.RLock()
 	projects, err := s.mgr.ListProjects()
 	s.mu.RUnlock()
@@ -82,6 +91,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
+
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
 
 	s.mu.Lock()
 	if strings.TrimSpace(in.ID) == "" {
@@ -128,6 +140,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
+
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
 
 	s.mu.RLock()
 	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {

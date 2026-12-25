@@ -18,6 +18,9 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -100,6 +103,9 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -167,6 +173,9 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 
 	candidate := workspace.PeopleFile{People: slices.Clone(*req.People)}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -225,6 +234,9 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -275,6 +287,9 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
+
+	s.resetMu.RLock()
+	defer s.resetMu.RUnlock()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
