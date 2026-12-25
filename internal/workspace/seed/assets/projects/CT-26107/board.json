@@ -1,0 +1,240 @@
+{
+  "items": [
+    {
+      "id": "bi-blocked-timestamp-firmware",
+      "title": "核实展会原片对应固件、两版固件逐帧时间戳导出与时间基准",
+      "description": "魏巍 15:28 反馈展会水池样机前后刷过两版固件，且 15:29 正追问客户具体实验用途；需先回复实验用途，再分别核实：① 历史展会原片拍摄时的固件版本及逐帧时间戳是否留存可导出；② 两版固件时间戳分别属于设备采集时间还是电脑接收时间（含延时抖动）；③ 当前配置接口清单实际开放能力。",
+      "column": "blocked",
+      "target_person_id": "person-wei",
+      "deadline": "2026-12-18 午饭前（周五）",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "你说的这个时间，到底是设备上采的时候，还是到了电脑才算，我要问下固件的。"
+        },
+        {
+          "source_path": "sources/2026-12-16_1524_微信-魏巍.md",
+          "quote": "时间戳我得查一下，那台机器前后刷过两版固件"
+        },
+        {
+          "source_path": "sources/2026-12-16_1524_微信-魏巍.md",
+          "quote": "他们具体做什么实验的？"
+        }
+      ]
+    },
+    {
+      "id": "bi-blocked-invoice-and-deposit",
+      "title": "确认校方采购开票名目（设备/服务）及样机借测押金流程",
+      "description": "周岚老师现场追问开票名目属于设备还是服务，并提及若我方需要押金校方可走借用；需内部财务与商务核实开票口径、是否收取押金及借用手续，实际样机借测由工程团队统一排期。",
+      "column": "blocked",
+      "target_person_id": "person-zhou",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "你们这个开票是设备还是那个服务？"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "借嘛！你们要押金我们可以走借用。"
+        }
+      ]
+    },
+    {
+      "id": "bi-blocked-chen-unit2",
+      "title": "确认陈老师 2 号机合购意向与院里经费签批进展",
+      "description": "陈老师 12 月 16 日去院里处理前期未签单据未能到场，2 号机是否联合采购需待其签批后由周岚老师另行核算；目前 2 号机仅作独立选配。",
+      "column": "blocked",
+      "target_person_id": "person-chen",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "老师，陈老师说他今天不过来了，先去院里，他们上次那张那个没签。"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "二号机写个选配，等那边下来我再跟陈老师算一遍。"
+        }
+      ]
+    },
+    {
+      "id": "bi-todo-reply-wei",
+      "title": "立即回复魏巍实验用途，核实历史原片与两版固件时间戳并索要接口样例",
+      "description": "立即回复魏巍 15:29 的追问：说明湾屿理工海洋实验室需将 S2 视频逐帧时间戳与自研惯导、水听器做 Python 脚本同步对齐，请其分别核实展会原片拍摄固件及时间戳留存、两版固件时间基准（设备采集时间 vs 电脑接收时间及延时抖动）与当前配置接口清单能力，确认能否先提供几行接口返回数据样例，并核查展会水池无水印原片是否有 20~30 秒池底走板、无人员游泳画面的片段（优选 25 帧）。",
+      "column": "todo",
+      "target_person_id": "person-wei",
+      "deadline": "2026-12-16 当日立即",
+      "deliverable_path": "deliverables/person-wei/技术背景同步与核查请求.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_1524_微信-魏巍.md",
+          "quote": "他们具体做什么实验的？"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "惯导，另外一套是水听器。你这个第，假如说一万零四十帧，它什么时候来的，你给我个表也行，每一张有时间，我回去拿脚本跑。"
+        },
+        {
+          "source_path": "sources/2026-12-16_1516_微信-唐沐.md",
+          "quote": "视频如果还得等的话，能不能先给我几行接口返回的数据看看，我先写下代码试试"
+        }
+      ]
+    },
+    {
+      "id": "bi-todo-reply-tang",
+      "title": "周五午饭前回复唐沐：反馈接口样例、无水印原片筛选与时间戳核查进展",
+      "description": "在 12 月 18 日（周五）午饭前微信回复唐沐：以如实的条件式口径反馈核查进展，区分已有展会无水印原片、是否符合 20~30 秒池底走板且避开有人游泳画面、以及时间戳是否满足同步实验三个状态；核实后优先提供几行接口返回数据样例供 Python 试写，原片以原文件发送严禁微信压缩，严格按设备配置接口清单不提前越界承诺。",
+      "column": "todo",
+      "target_person_id": "person-tang",
+      "deadline": "2026-12-18 午饭前（周五）",
+      "deliverable_path": "deliverables/person-tang/技术跟进与样片接口回复.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "行，那这个我周五午饭之前给你个信儿，能不能给样片，还有这个时钟是怎么算的，我先发你微信上。"
+        },
+        {
+          "source_path": "sources/2026-12-16_1516_微信-唐沐.md",
+          "quote": "视频如果还得等的话，能不能先给我几行接口返回的数据看看，我先写下代码试试"
+        }
+      ]
+    },
+    {
+      "id": "bi-todo-quote-zhou",
+      "title": "向课题组微信群发送给周岚老师的拆分报价说明（禁直开 48 万、禁加密附件）",
+      "description": "直接发往已入群的课题组微信群（不发加密附件）：按「1 套 S2 标准包及 Python 开发接口主报」+「2 号机单机独立选配」拆分报价（不引入未经评估的同步/扩展附件），规避 48 万整报触发校方单一来源审查，并如实说明开票名目、押金借用手续待内部核实及借机需由工程团队排期。",
+      "column": "todo",
+      "target_person_id": "person-zhou",
+      "deadline": "2026-12-18 前（本周内）",
+      "deliverable_path": "deliverables/person-zhou/拆分报价说明框架.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "先拆个一套的数给我，二号机写个选配，等那边下来我再跟陈老师算一遍。"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "发我，你就发上次那个群，别给我整附件加密的我打不开。"
+        }
+      ]
+    },
+    {
+      "id": "bi-todo-schedule-loan",
+      "title": "待唐沐数据读通后跟进 12 月 28 日当周水池询问与样机借测登记",
+      "description": "目前未敲定借机日期；待唐沐用接口样例跑通读取后，于 12 月 28 日当周跟进其向校方水池管理员询问可用时段（避开本周五本科生水池课程），届时再按公司流程登记借测需求，具体样机调配与配合人员由工程团队统一排期确认。",
+      "column": "todo",
+      "target_person_id": "person-tang",
+      "deadline": "数据读通后，12 月 28 日当周跟进",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "等我这个过了，二十八那周我问问管理员吧。"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "周五水池有人做课程，一群本科生。"
+        }
+      ]
+    },
+    {
+      "id": "bi-todo-website-boat-pic",
+      "title": "反馈官网二次开发页面误放比赛小船配图问题",
+      "description": "唐沐浏览官网二次开发页面时看到原比赛小船图片并询问是否与 S2 通用，现场已请其截图，收到后反馈内部团队修正页面配图。",
+      "column": "todo",
+      "target_person_id": "person-wei",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "之前你们网页写能二次开发，我点进去那个是个小船的图，这俩通用么？"
+        },
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "诶？你打开下，嗯这不是，这个是原来一个比赛。你给我截一下，我回去也跟他们说。"
+        }
+      ]
+    },
+    {
+      "id": "bi-resolved-pool-video-exists",
+      "title": "确认内部是否有不带时间和深度水印的水池原片",
+      "description": "会后随记与 15:24 微信向魏巍核实内部是否留存画面不带时间和深度水印的水池原片。",
+      "column": "resolved",
+      "target_person_id": "person-wei",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_1422_销售随记.md",
+          "quote": "小唐要水池视频，简短，微信压过的看不清。"
+        },
+        {
+          "source_path": "sources/2026-12-16_1524_微信-魏巍.md",
+          "quote": "阿巍，上次在水池拍的那段视频还有原片吗？画面上不带时间和深度的"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-16_1524_微信-魏巍.md",
+          "quote": "视频有的，之前展会那台拍的"
+        }
+      ],
+      "resolution_note": "工程团队魏巍已于 12 月 16 日 15:27 明确确认存有之前展会机在水池拍摄的无水印原片，已消解“是否有原片”疑问（后续是否符合池底走板、无游泳画面及固件时间戳要求仍待进一步核查）。"
+    },
+    {
+      "id": "bi-resolved-already-in-group",
+      "title": "确认林可是否需要重新拉入周岚老师课题组微信群",
+      "description": "现场周岚老师要求报价发上次那个群，并一度请唐沐把林工拉进群。",
+      "column": "resolved",
+      "target_person_id": "person-zhou",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "小唐把那个谁，林工拉进去。"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "已经在了老师，那个小海豹头像就是她呀。"
+        }
+      ],
+      "resolution_note": "唐沐当场确认林可（小海豹头像）已在课题组微信群内，无需再次拉群，报价说明可直接发往该群。"
+    },
+    {
+      "id": "bi-resolved-competitor-watermark",
+      "title": "澄清画面烧字水印问题归属（隔壁学院白色竞品机而非沧汀 S2）",
+      "description": "会谈前期唐沐提到拷出的视频带时间和深度烧字水印，随记曾记录“如何优化”。",
+      "column": "resolved",
+      "target_person_id": "person-tang",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_1422_销售随记.md",
+          "quote": "嫌时间和深度挡住画面，如何优化？"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "我刚才那个不是你们的机器哈，上回借的学校隔壁学院的。白的，写着贝什么的。"
+        }
+      ],
+      "resolution_note": "唐沐当场澄清带烧字水印的机器系隔壁学院借来的白色竞品机（写着“贝什么”），并非沧汀 S2；我方按需核查无水印原片与独立逐帧时间戳导出即可。"
+    },
+    {
+      "id": "bi-resolved-ros2-not-blocking",
+      "title": "确认 ROS2 是否为当前前期验证的硬性前置条件",
+      "description": "现场唐沐提及 ROS2（录音转写为“罗斯兔”），需确认前期是否必须提供 ROS2 封装包。",
+      "column": "resolved",
+      "target_person_id": "person-tang",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "罗斯兔你有吗？"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-16_现场录音转写.md",
+          "quote": "倒也没，先给我一个能读的样，我先用皮，Python跑，那个桥我们会接。"
+        }
+      ],
+      "resolution_note": "唐沐明确当前先用 Python 跑通接口数据样例即可，ROS2 桥接由实验室自行对接，不构成前期样机测试卡点。"
+    }
+  ]
+}

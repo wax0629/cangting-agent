@@ -1,0 +1,91 @@
+{
+  "records": {
+    "deliverables/person-wei/技术背景同步与核查请求.md": {
+      "checked_at": "2026-12-16T16:10:00+08:00",
+      "recipient_id": "person-wei",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-wei-sync-experiment-context",
+          "rule_summary": "完整同步惯导与水听器逐帧时间同步实验用途，分清历史展会原片对应固件、两版固件时间基准与当前配置能力三层核查点",
+          "passed": true,
+          "note": "已写明惯导、水听器、Python脚本对齐，并区分历史原片固件留存、两版固件采集端/接收端基准与当前配置接口清单"
+        },
+        {
+          "rule_id": "gr-interface-list-only",
+          "rule_summary": "接口核查与数据样例申请严格对齐设备配置接口清单口径",
+          "passed": true,
+          "note": "已注明按当前配置接口清单确认，未擅自承诺超清单定制"
+        },
+        {
+          "rule_id": "gr-media-clean-uncompressed",
+          "rule_summary": "明确先核查原片是否满足 20~30 秒池底走板、无烧字水印、无游泳画面，并要求原文件传输不经微信压缩",
+          "passed": true,
+          "note": "原片核查筛选条件与原文件传输要求完整覆盖且未预支筛选结果"
+        }
+      ]
+    },
+    "deliverables/person-tang/技术跟进与样片接口回复.md": {
+      "checked_at": "2026-12-16T16:12:00+08:00",
+      "recipient_id": "person-tang",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-tang-no-wechat-compress-no-watermark",
+          "rule_summary": "区分已有原片、符合池底走板/无游泳筛选条件、可用于实验三个状态，承诺原文件传输绝不经微信压缩",
+          "passed": true,
+          "note": "未提前保证筛选结果或算法测试适用性，明确以原文件/网盘发送不经微信压缩"
+        },
+        {
+          "rule_id": "rule-tang-interface-list-boundary",
+          "rule_summary": "未提前宣告研发已介入，也未脱离配置接口清单及研发核实结论越界承诺时间戳机制",
+          "passed": true,
+          "note": "采用待核实条件式回复，明确周五午饭前先反馈核查进展且一切以接口清单及研发结论为准"
+        },
+        {
+          "rule_id": "rule-tang-sample-first-python",
+          "rule_summary": "明确优先跟进几行接口返回数据样例供 Python 试写代码，并核查历史原片与两版固件采集端/接收端时间基准",
+          "passed": true,
+          "note": "符合周五午饭前回复进展的真实口径，未伪造已完成动作"
+        },
+        {
+          "rule_id": "gr-clarify-competitor-watermark",
+          "rule_summary": "区分隔壁学院白色竞品机烧字水印与沧汀 S2 无水印原片",
+          "passed": true,
+          "note": "已准确区隔竞品机与我方无水印原片核查方向"
+        }
+      ]
+    },
+    "deliverables/person-zhou/拆分报价说明框架.md": {
+      "checked_at": "2026-12-16T16:15:00+08:00",
+      "recipient_id": "person-zhou",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-zhou-no-480k-quote",
+          "rule_summary": "严禁直接按 48 万报价触发单一来源审查，拆分为 1 套主报 + 2 号机单机独立选配（不引入未评估同步附件）",
+          "passed": true,
+          "note": "已明确不按 48 万整报，2 号机仅单列独立选配，双机同步及附件另行技术评估"
+        },
+        {
+          "rule_id": "rule-zhou-no-encrypted-attachment",
+          "rule_summary": "直接发课题组微信群且严禁使用加密附件",
+          "passed": true,
+          "note": "已明确以非加密正文/常规文档直发群内"
+        },
+        {
+          "rule_id": "rule-zhou-clarify-invoice-and-loan",
+          "rule_summary": "如实说明开票名目、是否收押金及借用手续均待内部核实，借机仅先登记需求并由工程团队排期确认",
+          "passed": true,
+          "note": "未把待核实的财务与借用流程写成既成事实，符合公司手册借测排期制度"
+        },
+        {
+          "rule_id": "gr-interface-list-only",
+          "rule_summary": "主报方案中科研开发资料与接口范围严格以对应配置接口清单为准，双机同步附件不越界计列",
+          "passed": true,
+          "note": "与公司产品手册选配与接口开放规则完全一致"
+        }
+      ]
+    }
+  }
+}
