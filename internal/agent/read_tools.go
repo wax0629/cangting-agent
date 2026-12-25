@@ -117,18 +117,7 @@ func (t *lsTool) Schema() json.RawMessage { return bytes.Clone(lsToolSchema) }
 func (t *lsTool) SideEffect() core.SideEffect { return core.SideEffectReadOnly }
 
 func (t *lsTool) ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error) {
-	ctx = readNormalizeContext(ctx)
-	if err := ctx.Err(); err != nil {
-		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
-	}
-	_, normPath, _, err := lsParseInput(call.Input)
-	if err != nil {
-		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
-	}
-	return core.CallMetadata{
-		ResolvedTarget: tools.TargetPrefixWorkspace + normPath,
-		SideEffect:     core.SideEffectReadOnly,
-	}, nil
+	return readClassifyCallTarget(ctx, call.Input)
 }
 
 func (t *lsTool) Execute(ctx context.Context, call core.Call) (core.Result, error) {
@@ -180,6 +169,9 @@ func (t *lsTool) Execute(ctx context.Context, call core.Call) (core.Result, erro
 		}
 		entry, err := lsBuildFileEntry(root, canonRel, normPath, info)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return readErrorResult("not_found", target, fmt.Sprintf("path %s was not found", normPath)), nil
+			}
 			return readErrorResult("read_failed", target, fmt.Sprintf("failed to inspect file %s: %v", normPath, err)), nil
 		}
 		return lsFormatResult(normPath, "file", false, []lsEntry{entry}, false), nil
@@ -240,7 +232,9 @@ func lsWalkRoot(
 			}
 			return err
 		}
-		isSymlink := linfo.Mode()&os.ModeSymlink != 0
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		resolvedAbs, canonRel, err := readResolveVisiblePath(mgr, topName)
 		if err != nil {
 			continue
@@ -262,7 +256,7 @@ func lsWalkRoot(
 				isDir:   true,
 				modTime: info.ModTime().UTC(),
 			})
-			if recursive && !isSymlink && maxDepth > 1 {
+			if recursive && maxDepth > 1 {
 				if err := lsWalkDir(ctx, mgr, root, resolvedAbs, canonRel, topName, 2, true, maxDepth, entries, truncated); err != nil {
 					return err
 				}
@@ -275,6 +269,9 @@ func lsWalkRoot(
 		if info.Mode().IsRegular() {
 			entry, err := lsBuildFileEntry(root, canonRel, topName, info)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
 				return err
 			}
 			*entries = append(*entries, entry)
@@ -296,92 +293,29 @@ func lsWalkDir(
 	entries *[]lsEntry,
 	truncated *bool,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	dirEntries, err := os.ReadDir(dirAbs)
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(dirEntries, func(a, b os.DirEntry) int {
-		return cmp.Compare(a.Name(), b.Name())
-	})
-
-	for _, de := range dirEntries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		name := de.Name()
-		if IsHiddenSegment(name) {
-			continue
-		}
-		childRel := path.Join(dirRel, name)
-		isSymlink := de.Type()&os.ModeSymlink != 0
-
-		var (
-			childAbs string
-			canonRel string
-			info     os.FileInfo
-		)
-		if isSymlink {
-			// Skip symlinks that escape the workspace/subdomain, target hidden files, or are dangling.
-			resolvedAbs, resolvedCanon, rerr := readResolveVisiblePath(mgr, childRel)
-			if rerr != nil {
-				continue
-			}
-			st, serr := os.Stat(resolvedAbs)
-			if serr != nil {
-				continue
-			}
-			childAbs = resolvedAbs
-			canonRel = resolvedCanon
-			info = st
-		} else {
-			childAbs = filepath.Join(dirAbs, name)
-			canonRel = path.Join(canonDir, name)
-			st, serr := de.Info()
-			if serr != nil {
-				if errors.Is(serr, os.ErrNotExist) {
-					continue
-				}
-				return serr
-			}
-			info = st
-		}
-
-		if !info.IsDir() && !info.Mode().IsRegular() {
-			continue
-		}
+	return readWalkVisibleDir(ctx, mgr, dirAbs, canonDir, dirRel, depth, func(entry readWalkEntry) (bool, bool, error) {
 		if len(*entries) >= lsMaxEntries {
 			*truncated = true
-			return nil
+			return false, true, nil
 		}
-
-		if info.IsDir() {
+		if entry.info.IsDir() {
 			*entries = append(*entries, lsEntry{
-				relPath: childRel,
+				relPath: entry.displayRel,
 				isDir:   true,
-				modTime: info.ModTime().UTC(),
+				modTime: entry.info.ModTime().UTC(),
 			})
-			// Never recurse into symlinked directories to avoid cycles and duplicate subtrees.
-			if recursive && !isSymlink && depth < maxDepth {
-				if err := lsWalkDir(ctx, mgr, root, childAbs, canonRel, childRel, depth+1, true, maxDepth, entries, truncated); err != nil {
-					return err
-				}
-				if *truncated {
-					return nil
-				}
-			}
-			continue
+			return recursive && entry.depth < maxDepth, false, nil
 		}
-
-		entry, err := lsBuildFileEntry(root, canonRel, childRel, info)
+		built, err := lsBuildFileEntry(root, entry.canonRel, entry.displayRel, entry.info)
 		if err != nil {
-			return err
+			if errors.Is(err, os.ErrNotExist) {
+				return false, false, nil
+			}
+			return false, false, err
 		}
-		*entries = append(*entries, entry)
-	}
-	return nil
+		*entries = append(*entries, built)
+		return false, false, nil
+	})
 }
 
 func lsBuildFileEntry(root *os.Root, canonRel, displayRel string, info os.FileInfo) (lsEntry, error) {
@@ -395,6 +329,10 @@ func lsBuildFileEntry(root *os.Root, canonRel, displayRel string, info os.FileIn
 	}
 	data, _, err := readVisibleFileBytes(root, canonRel, displayRel)
 	if err != nil {
+		var tooLargeErr readFileTooLargeError
+		if errors.As(err, &tooLargeErr) {
+			return entry, nil
+		}
 		return lsEntry{}, err
 	}
 	if readIsBinaryOrInvalidUTF8(data) {
@@ -468,18 +406,7 @@ func (t *grepTool) Schema() json.RawMessage { return bytes.Clone(grepToolSchema)
 func (t *grepTool) SideEffect() core.SideEffect { return core.SideEffectReadOnly }
 
 func (t *grepTool) ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error) {
-	ctx = readNormalizeContext(ctx)
-	if err := ctx.Err(); err != nil {
-		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
-	}
-	_, normPath, _, err := grepParseInput(call.Input)
-	if err != nil {
-		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
-	}
-	return core.CallMetadata{
-		ResolvedTarget: tools.TargetPrefixWorkspace + normPath,
-		SideEffect:     core.SideEffectReadOnly,
-	}, nil
+	return readClassifyCallTarget(ctx, call.Input)
 }
 
 func (t *grepTool) Execute(ctx context.Context, call core.Call) (core.Result, error) {
@@ -540,6 +467,13 @@ func (t *grepTool) Execute(ctx context.Context, call core.Call) (core.Result, er
 		}
 		data, _, err := readVisibleFileBytes(root, canonRel, normPath)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return readErrorResult("not_found", target, fmt.Sprintf("path %s was not found", normPath)), nil
+			}
+			var tooLargeErr readFileTooLargeError
+			if errors.As(err, &tooLargeErr) {
+				return readErrorResult("invalid_arguments", target, fmt.Sprintf("file %s exceeds searchable size limit", normPath)), nil
+			}
 			return readErrorResult("read_failed", target, fmt.Sprintf("failed to read %s: %v", normPath, err)), nil
 		}
 		if readIsBinaryOrInvalidUTF8(data) {
@@ -642,88 +576,30 @@ func grepWalkDir(
 	matches *[]grepMatch,
 	truncated *bool,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if *truncated {
-		return nil
-	}
-	dirEntries, err := os.ReadDir(dirAbs)
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(dirEntries, func(a, b os.DirEntry) int {
-		return cmp.Compare(a.Name(), b.Name())
-	})
-
-	for _, de := range dirEntries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	return readWalkVisibleDir(ctx, mgr, dirAbs, canonDir, dirRel, 1, func(entry readWalkEntry) (bool, bool, error) {
 		if *truncated {
-			return nil
+			return false, true, nil
 		}
-		name := de.Name()
-		if IsHiddenSegment(name) {
-			continue
+		if entry.info.IsDir() {
+			return true, false, nil
 		}
-		childRel := path.Join(dirRel, name)
-		isSymlink := de.Type()&os.ModeSymlink != 0
-
-		var (
-			childAbs string
-			canonRel string
-			info     os.FileInfo
-		)
-		if isSymlink {
-			resolvedAbs, resolvedCanon, rerr := readResolveVisiblePath(mgr, childRel)
-			if rerr != nil {
-				continue
-			}
-			st, serr := os.Stat(resolvedAbs)
-			if serr != nil {
-				continue
-			}
-			childAbs = resolvedAbs
-			canonRel = resolvedCanon
-			info = st
-		} else {
-			childAbs = filepath.Join(dirAbs, name)
-			canonRel = path.Join(canonDir, name)
-			st, serr := de.Info()
-			if serr != nil {
-				if errors.Is(serr, os.ErrNotExist) {
-					continue
-				}
-				return serr
-			}
-			info = st
+		if entry.info.Size() > readMaxFileBytes {
+			return false, false, nil
 		}
-
-		if info.IsDir() {
-			if !isSymlink {
-				if err := grepWalkDir(ctx, mgr, root, childAbs, canonRel, childRel, rawQuery, needle, caseInsensitive, limit, matches, truncated); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() || info.Size() > readMaxFileBytes {
-			continue
-		}
-		data, _, err := readVisibleFileBytes(root, canonRel, childRel)
+		data, _, err := readVisibleFileBytes(root, entry.canonRel, entry.displayRel)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+			var tooLargeErr readFileTooLargeError
+			if errors.Is(err, os.ErrNotExist) || errors.As(err, &tooLargeErr) {
+				return false, false, nil
 			}
-			return err
+			return false, false, err
 		}
 		if readIsBinaryOrInvalidUTF8(data) {
-			continue
+			return false, false, nil
 		}
-		grepSearchBytes(childRel, data, rawQuery, needle, caseInsensitive, limit, matches, truncated)
-	}
-	return nil
+		grepSearchBytes(entry.displayRel, data, rawQuery, needle, caseInsensitive, limit, matches, truncated)
+		return false, *truncated, nil
+	})
 }
 
 func grepSearchBytes(
@@ -921,6 +797,149 @@ func (r *readWorkspaceFileReader) ReadFile(ctx context.Context, req tools.ReadFi
 	}, nil
 }
 
+type readPathEnvelope struct {
+	Path *string `json:"path"`
+}
+
+// readClassifyCallTarget extracts the canonical target for ls/grep pre-execution classification
+// without coupling non-path argument validation or visible-scope rejection, so PolicyHook can
+// consistently intercept out-of-scope targets while valid-path argument typos reach Execute.
+func readClassifyCallTarget(ctx context.Context, raw json.RawMessage) (core.CallMetadata, error) {
+	ctx = readNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
+	}
+
+	rawPath := ""
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 {
+		if trimmed[0] != '{' {
+			return core.CallMetadata{SideEffect: core.SideEffectUnknown}, errors.New("input must be a JSON object")
+		}
+		var env readPathEnvelope
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return core.CallMetadata{SideEffect: core.SideEffectUnknown}, fmt.Errorf("invalid input JSON: %w", err)
+		}
+		if env.Path != nil {
+			rawPath = *env.Path
+		}
+	}
+
+	return core.CallMetadata{
+		ResolvedTarget: readFormatClassifiedTarget(rawPath),
+		SideEffect:     core.SideEffectReadOnly,
+	}, nil
+}
+
+func readFormatClassifiedTarget(rawPath string) string {
+	if normPath, err := NormalizeVisibleRelPath(rawPath, true); err == nil {
+		return tools.TargetPrefixWorkspace + normPath
+	}
+	if parsed, err := tools.ParseResourceTarget(rawPath); err == nil {
+		return parsed.ResolvedTarget
+	}
+	return tools.TargetPrefixWorkspace + strings.TrimSpace(rawPath)
+}
+
+type readWalkEntry struct {
+	displayRel string
+	canonRel   string
+	absPath    string
+	info       os.FileInfo
+	depth      int
+}
+
+func readWalkVisibleDir(
+	ctx context.Context,
+	mgr *workspace.Manager,
+	dirAbs string,
+	canonDir string,
+	dirRel string,
+	depth int,
+	visit func(readWalkEntry) (descend bool, stop bool, err error),
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dirEntries, err := os.ReadDir(dirAbs)
+	if err != nil {
+		if depth > 1 && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	slices.SortFunc(dirEntries, func(a, b os.DirEntry) int {
+		return cmp.Compare(a.Name(), b.Name())
+	})
+
+	for _, de := range dirEntries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := de.Name()
+		if IsHiddenSegment(name) {
+			continue
+		}
+		childRel := path.Join(dirRel, name)
+		isSymlink := de.Type()&os.ModeSymlink != 0
+
+		var (
+			childAbs string
+			canonRel string
+			info     os.FileInfo
+		)
+		if isSymlink {
+			// Skip directory symlinks and symlinks escaping the workspace/subdomain or targeting hidden files.
+			resolvedAbs, resolvedCanon, rerr := readResolveVisiblePath(mgr, childRel)
+			if rerr != nil {
+				continue
+			}
+			st, serr := os.Stat(resolvedAbs)
+			if serr != nil || st.IsDir() {
+				continue
+			}
+			childAbs = resolvedAbs
+			canonRel = resolvedCanon
+			info = st
+		} else {
+			childAbs = filepath.Join(dirAbs, name)
+			canonRel = path.Join(canonDir, name)
+			st, serr := de.Info()
+			if serr != nil {
+				if errors.Is(serr, os.ErrNotExist) {
+					continue
+				}
+				return serr
+			}
+			info = st
+		}
+
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
+
+		descend, stop, verr := visit(readWalkEntry{
+			displayRel: childRel,
+			canonRel:   canonRel,
+			absPath:    childAbs,
+			info:       info,
+			depth:      depth,
+		})
+		if verr != nil {
+			return verr
+		}
+		if stop {
+			return nil
+		}
+		if info.IsDir() && descend {
+			if err := readWalkVisibleDir(ctx, mgr, childAbs, canonRel, childRel, depth+1, visit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func readNormalizeContext(ctx context.Context) context.Context {
 	if ctx == nil {
 		return context.Background()
@@ -963,9 +982,12 @@ func readErrorResult(code, target, msg string) core.Result {
 	}
 }
 
-// readResolveVisiblePath resolves relPath inside mgr's workspace root and verifies that
-// any symlink target remains within the visible company/ or projects/<id> subdomain without hidden segments.
+// readResolveVisiblePath resolves relPath inside mgr's workspace root and rejects directory symlinks,
+// hidden targets, workspace escapes, and cross-subdomain symlinks.
 func readResolveVisiblePath(mgr *workspace.Manager, relPath string) (string, string, error) {
+	if err := readRejectDirectorySymlinks(mgr.DataDir(), relPath); err != nil {
+		return "", "", err
+	}
 	absPath, err := mgr.ResolvePath(relPath)
 	if err != nil {
 		return "", "", err
@@ -988,6 +1010,33 @@ func readResolveVisiblePath(mgr *workspace.Manager, relPath string) (string, str
 	return absPath, normalizedCanon, nil
 }
 
+// readRejectDirectorySymlinks rejects any symlinked directory component inside the workspace tree
+// so neither direct lookups nor traversal can follow alias or cyclic directory symlinks.
+func readRejectDirectorySymlinks(rootDir, relPath string) error {
+	parts := strings.Split(relPath, "/")
+	cur := rootDir
+	for i, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		linfo, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if linfo.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if i < len(parts)-1 {
+			return fmt.Errorf("%w: directory symlink in %q is not allowed", ErrPathOutsideScope, relPath)
+		}
+		if st, serr := os.Stat(cur); serr == nil && st.IsDir() {
+			return fmt.Errorf("%w: directory symlink %q is not allowed", ErrPathOutsideScope, relPath)
+		}
+	}
+	return nil
+}
+
 func readWithinSameSubdomain(requested, canonical string) bool {
 	reqParts := strings.Split(requested, "/")
 	canonParts := strings.Split(canonical, "/")
@@ -998,6 +1047,15 @@ func readWithinSameSubdomain(requested, canonical string) bool {
 		return len(canonParts) >= 2 && reqParts[1] == canonParts[1]
 	}
 	return true
+}
+
+type readFileTooLargeError struct {
+	relPath  string
+	maxBytes int64
+}
+
+func (e readFileTooLargeError) Error() string {
+	return fmt.Sprintf("%s exceeds read limit (%d bytes)", e.relPath, e.maxBytes)
 }
 
 func readVisibleFileBytes(root *os.Root, canonRel, displayRel string) ([]byte, os.FileInfo, error) {
@@ -1018,7 +1076,7 @@ func readVisibleFileBytes(root *os.Root, canonRel, displayRel string) ([]byte, o
 		return nil, nil, fmt.Errorf("%w: %s is not a regular file", tools.ErrInvalidResourceTarget, displayRel)
 	}
 	if info.Size() > readMaxFileBytes {
-		return nil, nil, fmt.Errorf("%w: %s exceeds read limit (%d bytes)", tools.ErrInvalidResourceTarget, displayRel, readMaxFileBytes)
+		return nil, nil, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, readFileTooLargeError{relPath: displayRel, maxBytes: readMaxFileBytes})
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, readMaxFileBytes+1))
@@ -1026,7 +1084,7 @@ func readVisibleFileBytes(root *os.Root, canonRel, displayRel string) ([]byte, o
 		return nil, nil, fmt.Errorf("read %s: %w", displayRel, err)
 	}
 	if int64(len(data)) > readMaxFileBytes {
-		return nil, nil, fmt.Errorf("%w: %s exceeds read limit (%d bytes)", tools.ErrInvalidResourceTarget, displayRel, readMaxFileBytes)
+		return nil, nil, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, readFileTooLargeError{relPath: displayRel, maxBytes: readMaxFileBytes})
 	}
 	return data, info, nil
 }

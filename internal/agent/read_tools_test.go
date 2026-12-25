@@ -642,6 +642,13 @@ func TestReadToolAndWorkspaceFileReader(t *testing.T) {
 			page1.Metadata["truncated"] != "true" || page1.Metadata["next_offset"] != "21" {
 			t.Fatalf("unexpected page1 metadata: %+v", page1.Metadata)
 		}
+		rawLines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if !strings.Contains(page1.Output, rawLines[0]) || !strings.Contains(page1.Output, rawLines[19]) {
+			t.Fatalf("page1 missing expected boundary lines 1 or 20:\n%s", page1.Output)
+		}
+		if strings.Contains(page1.Output, rawLines[20]) {
+			t.Fatalf("page1 unexpectedly included line 21:\n%s", page1.Output)
+		}
 
 		page2, err := readT.Execute(context.Background(), core.Call{
 			ToolName: tools.ToolNameRead,
@@ -658,6 +665,12 @@ func TestReadToolAndWorkspaceFileReader(t *testing.T) {
 		}
 		if page2.Metadata["start_line"] != "21" || page2.Metadata["end_line"] != "40" {
 			t.Fatalf("unexpected page2 bounds: %+v", page2.Metadata)
+		}
+		if !strings.Contains(page2.Output, rawLines[20]) || !strings.Contains(page2.Output, rawLines[39]) {
+			t.Fatalf("page2 missing expected boundary lines 21 or 40:\n%s", page2.Output)
+		}
+		if strings.Contains(page2.Output, rawLines[19]) || strings.Contains(page2.Output, rawLines[40]) {
+			t.Fatalf("page2 leaked adjacent boundary lines 20 or 41:\n%s", page2.Output)
 		}
 
 		tail, err := readT.Execute(context.Background(), core.Call{
@@ -828,6 +841,7 @@ func TestReadOnlyToolsSymlinkIsolation(t *testing.T) {
 		"escape-company.md":  filepath.Join(root, "company", "product-manual.md"),
 		"escape-dangling.md": filepath.Join(outsideDir, "does-not-exist.txt"),
 		"loop-dir":           projDir,
+		"sibling-dir-link":   filepath.Join(projDir, "sources"),
 	}
 	for name, target := range symlinks {
 		if err := os.Symlink(target, filepath.Join(projDir, name)); err != nil {
@@ -850,9 +864,12 @@ func TestReadOnlyToolsSymlinkIsolation(t *testing.T) {
 	if err != nil || lsRes.IsError {
 		t.Fatalf("ls failed: err=%v output=%s", err, lsRes.Output)
 	}
-	for _, bad := range []string{"escape-outside.md", "escape-db.md", "escape-audits.json", "escape-other.json", "escape-company.md", "escape-dangling.md"} {
+	for _, bad := range []string{
+		"escape-outside.md", "escape-db.md", "escape-audits.json", "escape-other.json",
+		"escape-company.md", "escape-dangling.md", "loop-dir", "sibling-dir-link",
+	} {
 		if strings.Contains(lsRes.Output, bad) {
-			t.Fatalf("ls leaked escaping symlink %q:\n%s", bad, lsRes.Output)
+			t.Fatalf("ls leaked forbidden symlink %q:\n%s", bad, lsRes.Output)
 		}
 	}
 
@@ -869,7 +886,11 @@ func TestReadOnlyToolsSymlinkIsolation(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"escape-outside.md", "escape-db.md", "escape-audits.json", "escape-other.json", "escape-company.md", "escape-dangling.md"} {
+	for _, name := range []string{
+		"escape-outside.md", "escape-db.md", "escape-audits.json", "escape-other.json",
+		"escape-company.md", "escape-dangling.md", "loop-dir", "sibling-dir-link",
+		"loop-dir/AGENT.md", "sibling-dir-link/2026-12-15_原项目卡.md",
+	} {
 		rel := "projects/CT-26114/" + name
 		for _, tool := range []core.Tool{lsT, readT} {
 			res, err := tool.Execute(context.Background(), core.Call{
@@ -880,7 +901,7 @@ func TestReadOnlyToolsSymlinkIsolation(t *testing.T) {
 				t.Fatalf("%s(%s): %v", tool.Name(), rel, err)
 			}
 			if !res.IsError {
-				t.Fatalf("%s(%s) should reject escaping symlink, got:\n%s", tool.Name(), rel, res.Output)
+				t.Fatalf("%s(%s) should reject forbidden symlink, got:\n%s", tool.Name(), rel, res.Output)
 			}
 		}
 		grepDirect, err := grepT.Execute(context.Background(), core.Call{
@@ -891,8 +912,197 @@ func TestReadOnlyToolsSymlinkIsolation(t *testing.T) {
 			t.Fatalf("grep(%s): %v", rel, err)
 		}
 		if !grepDirect.IsError {
-			t.Fatalf("grep(%s) should reject escaping symlink, got:\n%s", rel, grepDirect.Output)
+			t.Fatalf("grep(%s) should reject forbidden symlink, got:\n%s", rel, grepDirect.Output)
 		}
+	}
+}
+
+func TestReadOnlyToolsClassifyCallContract(t *testing.T) {
+	mgr, _ := readTestWorkspace(t)
+	list, err := NewReadOnlyTools(mgr)
+	if err != nil {
+		t.Fatalf("NewReadOnlyTools: %v", err)
+	}
+	lsT := readTestFindTool(t, list, ToolNameLS)
+	grepT := readTestFindTool(t, list, ToolNameGrep)
+	readT := readTestFindTool(t, list, tools.ToolNameRead)
+
+	t.Run("non-path argument errors stay read-only and reach Execute as invalid_arguments", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			tool       core.Tool
+			input      string
+			wantTarget string
+		}{
+			{name: "ls zero max_depth", tool: lsT, input: `{"path":"projects/CT-26114","recursive":true,"max_depth":0}`, wantTarget: "workspace:projects/CT-26114"},
+			{name: "ls unknown field", tool: lsT, input: `{"path":".","extra":1}`, wantTarget: "workspace:."},
+			{name: "grep blank query", tool: grepT, input: `{"query":"   ","path":"projects/CT-26110"}`, wantTarget: "workspace:projects/CT-26110"},
+			{name: "grep zero limit", tool: grepT, input: `{"query":"望桐","limit":0}`, wantTarget: "workspace:."},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				call := core.Call{ToolName: tc.tool.Name(), Input: json.RawMessage(tc.input)}
+				meta, err := core.ResolveCallMetadata(context.Background(), tc.tool, call)
+				if err != nil {
+					t.Fatalf("ResolveCallMetadata err = %v, want nil", err)
+				}
+				if meta.SideEffect != core.SideEffectReadOnly || meta.ResolvedTarget != tc.wantTarget {
+					t.Fatalf("meta = %+v, want read_only + %q", meta, tc.wantTarget)
+				}
+				res, err := tc.tool.Execute(context.Background(), call)
+				if err != nil {
+					t.Fatalf("Execute: %v", err)
+				}
+				if !res.IsError || res.Metadata["error_code"] != "invalid_arguments" {
+					t.Fatalf("got isError=%t code=%q output=%q, want invalid_arguments", res.IsError, res.Metadata["error_code"], res.Output)
+				}
+			})
+		}
+	})
+
+	t.Run("out-of-scope and hidden targets align with read tool for unified PolicyHook interception", func(t *testing.T) {
+		cases := []struct {
+			name string
+			path string
+		}{
+			{name: "absolute unix", path: "/etc/passwd"},
+			{name: "home relative", path: "~/foo"},
+			{name: "state.db", path: "state.db"},
+			{name: "hidden audits", path: "projects/CT-26114/.audits.json"},
+			{name: "parent traversal", path: "../escape"},
+			{name: "web url", path: "http://example.com/secret"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				readMeta, err := core.ResolveCallMetadata(context.Background(), readT, core.Call{
+					ToolName: tools.ToolNameRead,
+					Input:    readTestMarshalInput(t, map[string]any{"path": tc.path}),
+				})
+				if err != nil {
+					t.Fatalf("read ResolveCallMetadata(%q): %v", tc.path, err)
+				}
+
+				lsCall := core.Call{ToolName: ToolNameLS, Input: readTestMarshalInput(t, map[string]any{"path": tc.path})}
+				lsMeta, err := core.ResolveCallMetadata(context.Background(), lsT, lsCall)
+				if err != nil {
+					t.Fatalf("ls ResolveCallMetadata(%q): %v", tc.path, err)
+				}
+				if lsMeta.SideEffect != core.SideEffectReadOnly || lsMeta.ResolvedTarget != readMeta.ResolvedTarget {
+					t.Fatalf("ls meta = %+v, want read_only + %q", lsMeta, readMeta.ResolvedTarget)
+				}
+				lsRes, err := lsT.Execute(context.Background(), lsCall)
+				if err != nil || !lsRes.IsError {
+					t.Fatalf("ls Execute(%q) should reject out-of-scope path: err=%v res=%+v", tc.path, err, lsRes)
+				}
+
+				grepCall := core.Call{ToolName: ToolNameGrep, Input: readTestMarshalInput(t, map[string]any{"query": "a", "path": tc.path})}
+				grepMeta, err := core.ResolveCallMetadata(context.Background(), grepT, grepCall)
+				if err != nil {
+					t.Fatalf("grep ResolveCallMetadata(%q): %v", tc.path, err)
+				}
+				if grepMeta.SideEffect != core.SideEffectReadOnly || grepMeta.ResolvedTarget != readMeta.ResolvedTarget {
+					t.Fatalf("grep meta = %+v, want read_only + %q", grepMeta, readMeta.ResolvedTarget)
+				}
+				grepRes, err := grepT.Execute(context.Background(), grepCall)
+				if err != nil || !grepRes.IsError {
+					t.Fatalf("grep Execute(%q) should reject out-of-scope path: err=%v res=%+v", tc.path, err, grepRes)
+				}
+			})
+		}
+	})
+}
+
+func TestReadOnlyToolsConcurrentMutationsAndTmpRename(t *testing.T) {
+	mgr, root := readTestWorkspace(t)
+	list, err := NewReadOnlyTools(mgr)
+	if err != nil {
+		t.Fatalf("NewReadOnlyTools: %v", err)
+	}
+	lsT := readTestFindTool(t, list, ToolNameLS)
+	grepT := readTestFindTool(t, list, ToolNameGrep)
+
+	targetDir := filepath.Join(root, "projects", "CT-26114", "deliverables", "person-he")
+	finalDraft := filepath.Join(targetDir, "并发覆写草稿.md")
+	ephemeralDraft := filepath.Join(targetDir, "瞬态草稿.md")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var writerWG sync.WaitGroup
+	writerErrCh := make(chan error, 1)
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 0; ctx.Err() == nil && i < 80; i++ {
+			tmpPath := filepath.Join(targetDir, ".tmp-draft-"+strconv.Itoa(i))
+			body := []byte("望桐并发测试第" + strconv.Itoa(i) + "版\n")
+			if err := os.WriteFile(tmpPath, body, 0o600); err != nil {
+				writerErrCh <- err
+				return
+			}
+			if err := os.Rename(tmpPath, finalDraft); err != nil {
+				writerErrCh <- err
+				return
+			}
+			if err := os.WriteFile(ephemeralDraft, body, 0o600); err != nil {
+				writerErrCh <- err
+				return
+			}
+			_ = os.Remove(ephemeralDraft)
+		}
+	}()
+
+	var readerWG sync.WaitGroup
+	errCh := make(chan string, 64)
+	for range 4 {
+		readerWG.Add(2)
+		go func() {
+			defer readerWG.Done()
+			for range 30 {
+				res, err := lsT.Execute(context.Background(), core.Call{
+					ToolName: ToolNameLS,
+					Input:    json.RawMessage(`{"path":"projects/CT-26114","recursive":true}`),
+				})
+				if err != nil || res.IsError {
+					errCh <- "ls error during concurrent mutation: " + res.Output
+					return
+				}
+				if strings.Contains(res.Output, ".tmp-") {
+					errCh <- "ls leaked .tmp- file: " + res.Output
+					return
+				}
+			}
+		}()
+		go func() {
+			defer readerWG.Done()
+			for range 30 {
+				res, err := grepT.Execute(context.Background(), core.Call{
+					ToolName: ToolNameGrep,
+					Input:    json.RawMessage(`{"query":"望桐","path":"projects/CT-26114"}`),
+				})
+				if err != nil || res.IsError {
+					errCh <- "grep error during concurrent mutation: " + res.Output
+					return
+				}
+				if strings.Contains(res.Output, ".tmp-") {
+					errCh <- "grep leaked .tmp- file: " + res.Output
+					return
+				}
+			}
+		}()
+	}
+
+	readerWG.Wait()
+	cancel()
+	writerWG.Wait()
+	close(writerErrCh)
+	close(errCh)
+
+	for werr := range writerErrCh {
+		t.Fatalf("writer goroutine failed: %v", werr)
+	}
+	for msg := range errCh {
+		t.Fatal(msg)
 	}
 }
 
