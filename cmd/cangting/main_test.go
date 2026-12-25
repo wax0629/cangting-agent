@@ -1,17 +1,38 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestParseCLIAndEnvFallbacks(t *testing.T) {
 	cases := []struct {
@@ -134,12 +155,12 @@ func TestRunServerLifecycleDegradedModeAndGracefulShutdown(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "workspace")
 	emptyEnv := func(string) (string, bool) { return "", false }
 
-	startOnce := func(t *testing.T) (addr string, cancel context.CancelFunc, doneCh <-chan error, stderr *bytes.Buffer) {
+	startOnce := func(t *testing.T) (addr string, cancel context.CancelFunc, doneCh <-chan error, stderr *lockedBuffer) {
 		t.Helper()
 		ctx, cancelFn := context.WithCancel(context.Background())
 		readyCh := make(chan string, 1)
 		errCh := make(chan error, 1)
-		var outBuf, errBuf bytes.Buffer
+		var outBuf, errBuf lockedBuffer
 
 		go func() {
 			errCh <- run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", dataDir}, runDeps{
@@ -160,7 +181,12 @@ func TestRunServerLifecycleDegradedModeAndGracefulShutdown(t *testing.T) {
 			t.Fatalf("server exited prematurely: %v (stderr=%s)", err, errBuf.String())
 		case <-time.After(10 * time.Second):
 			cancelFn()
-			t.Fatalf("timed out waiting for server startup (stderr=%s)", errBuf.String())
+			var exitErr error
+			select {
+			case exitErr = <-errCh:
+			case <-time.After(2 * time.Second):
+			}
+			t.Fatalf("timed out waiting for server startup (exitErr=%v, stderr=%s)", exitErr, errBuf.String())
 		}
 		return "", nil, nil, nil
 	}
@@ -290,5 +316,95 @@ func TestRunServerLifecycleDegradedModeAndGracefulShutdown(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("second startup /healthz = %d", resp2.StatusCode)
+	}
+}
+
+func TestMainExitRealSIGTERM(t *testing.T) {
+	if os.Getenv("CANGTING_TEST_RUN_MAIN_EXIT") == "1" {
+		os.Args = []string{"cangting", "--addr", "127.0.0.1:0", "--data-dir", os.Getenv("CANGTING_TEST_DATA_DIR")}
+		os.Exit(mainExit())
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	dataDir := filepath.Join(t.TempDir(), "sigterm-workspace")
+	cmd := exec.Command(exe, "-test.run=^TestMainExitRealSIGTERM$")
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"CANGTING_TEST_RUN_MAIN_EXIT=1",
+		"CANGTING_TEST_DATA_DIR=" + dataDir,
+	}
+
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatalf("StderrPipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("cmd.Start: %v", err)
+	}
+
+	addrCh := make(chan string, 1)
+	var logs lockedBuffer
+	go func() {
+		scanner := bufio.NewScanner(stderrPipe)
+		for scanner.Scan() {
+			line := scanner.Text()
+			_, _ = logs.Write([]byte(line + "\n"))
+			const marker = "listening on "
+			if idx := strings.Index(line, marker); idx >= 0 {
+				rest := line[idx+len(marker):]
+				if addr, _, ok := strings.Cut(rest, " "); ok && addr != "" {
+					select {
+					case addrCh <- addr:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	var boundAddr string
+	select {
+	case boundAddr = <-addrCh:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("timed out waiting for child process to listen; stderr:\n%s", logs.String())
+	}
+
+	resp, err := http.Get("http://" + boundAddr + "/healthz")
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("GET /healthz on child process: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("child /healthz status = %d, want 200", resp.StatusCode)
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err != nil {
+			t.Fatalf("child exited with error after SIGTERM: %v\nstderr:\n%s", err, logs.String())
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		waitErr := <-waitDone
+		t.Fatalf("child did not exit cleanly after SIGTERM (killWaitErr=%v)\nstderr:\n%s", waitErr, logs.String())
 	}
 }

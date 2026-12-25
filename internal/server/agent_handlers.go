@@ -21,6 +21,7 @@ const (
 	sseContentType        = "text/event-stream; charset=utf-8"
 	sseDefaultBufferSize  = 256
 	sseKeepAliveFrameText = ": keepalive\n\n"
+	resetTimeout          = 30 * time.Second
 )
 
 func (s *Server) handleGetModels(w http.ResponseWriter, _ *http.Request) {
@@ -181,9 +182,12 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	defer s.resetMu.Unlock()
 
 	if s.fullAgent != nil {
+		// Detach from client disconnect so disk seed reset and SQLite cleanup always complete atomically.
 		// Service.Reset drains active runs that may briefly take guard.WorkspaceLock,
 		// so s.mu must not be held across fullAgent.Reset.
-		if err := s.fullAgent.Reset(r.Context()); err != nil {
+		resetCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), resetTimeout)
+		defer cancel()
+		if err := s.fullAgent.Reset(resetCtx); err != nil {
 			writeMappedError(w, err)
 			return
 		}
@@ -232,7 +236,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	default:
 	}
 
-	projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	projectFilter := r.URL.Query().Get("project_id")
 	if projectFilter != "" {
 		if err := validateProjectIDParam(projectFilter); err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
@@ -333,10 +337,8 @@ func parseSSESubscribeOptions(r *http.Request) (core.SubscribeOptions, error) {
 			return core.SubscribeOptions{}, fmt.Errorf("invalid after_seq %q", rawAfter)
 		}
 		opts.AfterSeq = &seq
-		if instID := strings.TrimSpace(r.URL.Query().Get("instance_id")); instID != "" {
-			opts.InstanceID = instID
-			opts.RequireInstanceMatch = true
-		}
+		opts.InstanceID = strings.TrimSpace(r.URL.Query().Get("instance_id"))
+		opts.RequireInstanceMatch = true
 	}
 
 	return opts, nil

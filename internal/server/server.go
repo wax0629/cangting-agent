@@ -378,7 +378,9 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, err.Error())
 	case errors.Is(err, agent.ErrModelUnavailable),
 		errors.Is(err, agent.ErrServiceClosed),
-		errors.Is(err, core.ErrEventBusClosed):
+		errors.Is(err, core.ErrRuntimeClosed),
+		errors.Is(err, core.ErrEventBusClosed),
+		errors.Is(err, store.ErrClosed):
 		writeError(w, http.StatusServiceUnavailable, ErrCodeModelUnavailable, err.Error())
 	case errors.Is(err, agent.ErrInvalidModel),
 		errors.Is(err, agent.ErrEmptyPrompt),
@@ -391,6 +393,7 @@ func writeMappedError(w http.ResponseWriter, err error) {
 
 func isValidationInputError(err error) bool {
 	return errors.Is(err, workspace.ErrInvalidInput) ||
+		errors.Is(err, store.ErrInvalidInput) ||
 		errors.Is(err, workspace.ErrInvalidPath) ||
 		errors.Is(err, workspace.ErrPathEscape) ||
 		errors.Is(err, workspace.ErrUnknownPerson) ||

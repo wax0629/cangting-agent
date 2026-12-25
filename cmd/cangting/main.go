@@ -208,6 +208,7 @@ func runServer(ctx context.Context, cfg cliConfig, deps runDeps) error {
 
 	httpSrv := &http.Server{
 		Handler:           srv,
+		ErrorLog:          logger,
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 	}

@@ -537,6 +537,12 @@ func TestSSEProjectFilterResyncKeepAliveAndWriteTimeout(t *testing.T) {
 		res := env.doJSON(http.MethodGet, "/api/events?project_id=../escape", nil)
 		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
 
+		res = env.doJSON(http.MethodGet, "/api/events?project_id=%20%20", nil)
+		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+
+		res = env.doJSON(http.MethodGet, "/api/events?project_id=%20CT-26114%20", nil)
+		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+
 		res = env.doJSON(http.MethodGet, "/api/events?after_seq=not-a-number", nil)
 		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
 	})
@@ -608,6 +614,27 @@ func TestSSEProjectFilterResyncKeepAliveAndWriteTimeout(t *testing.T) {
 			t.Fatalf("expected replayed seq > %d, got %d", cursorBefore.Seq, replayed.Env.Seq)
 		}
 		replayStream.Close()
+
+		// Bare ?after_seq without instance_id must require instance match and emit resync_required.
+		bareAfterStream := openSSEStream(t, env.httpTS.URL, fmt.Sprintf("/api/events?project_id=CT-26114&after_seq=%d", cursorBefore.Seq), nil)
+		bareResync := bareAfterStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventResyncRequired
+		})
+		if bareResync.ID != "" || bareResync.Env.Seq != 0 {
+			t.Fatalf("bare after_seq resync must omit id: and have seq==0, got id=%q seq=%d", bareResync.ID, bareResync.Env.Seq)
+		}
+		bareAfterStream.Close()
+
+		// ?after_seq paired with matching instance_id replays cleanly from the ring buffer.
+		matchedAfterPath := fmt.Sprintf("/api/events?project_id=CT-26114&after_seq=%d&instance_id=%s", cursorBefore.Seq, cursorBefore.InstanceID)
+		matchedAfterStream := openSSEStream(t, env.httpTS.URL, matchedAfterPath, nil)
+		matchedReplay := matchedAfterStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventRunFinished && f.Env.ProjectID == "CT-26114"
+		})
+		if matchedReplay.Env.Seq <= cursorBefore.Seq {
+			t.Fatalf("expected replayed seq > %d, got %d", cursorBefore.Seq, matchedReplay.Env.Seq)
+		}
+		matchedAfterStream.Close()
 	})
 
 	t.Run("keepalive survives http.Server WriteTimeout without truncation", func(t *testing.T) {
@@ -943,11 +970,108 @@ func TestResetFullAgentConcurrencyAndNoAgentFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent reset with active workspace HTTP traffic is race-free", func(t *testing.T) {
-		env := newAgentTestEnv(t, agent.Config{DisableEnv: true})
+	t.Run("reset completes atomically across disk and SQLite even when client disconnects", func(t *testing.T) {
+		replay := model.NewReplayProvider([]model.ReplayTurn{
+			textReplayTurn("客户端断连前写入的对话记录。"),
+		}, model.WithReplayName("gemini"))
+		env := newAgentTestEnv(t, agent.Config{
+			DisableEnv:   true,
+			DefaultModel: agent.DefaultGeminiModelRef,
+			Providers:    map[string]model.Provider{agent.ProviderIDGemini: replay},
+		})
+
+		origManual, err := env.mgr.ReadCompanyManual()
+		if err != nil {
+			t.Fatalf("ReadCompanyManual: %v", err)
+		}
+		res := env.doJSON(http.MethodPut, "/api/company/manual", map[string]string{
+			"content": "# 断连测试临时修改\n",
+		})
+		decodeBody[server.CompanyManualResponse](t, res, http.StatusOK)
+
+		stream := openSSEStream(t, env.httpTS.URL, "/api/events?project_id=CT-26114", nil)
+		res = env.doJSON(http.MethodPost, "/api/projects/CT-26114/runs", map[string]string{"prompt": "生成历史记录"})
+		decodeBody[agent.PromptSubmission](t, res, http.StatusAccepted)
+		stream.WaitFrame(10*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventRunFinished && f.Env.ProjectID == "CT-26114"
+		})
+		stream.Close()
+
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "/api/reset", nil).WithContext(canceledCtx)
+		rec := httptest.NewRecorder()
+		env.srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reset with canceled client context status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		afterManual, err := env.mgr.ReadCompanyManual()
+		if err != nil || afterManual != origManual {
+			t.Fatalf("company manual not restored after client-canceled reset")
+		}
+		res = env.doJSON(http.MethodGet, "/api/projects/CT-26114", nil)
+		var detail struct {
+			Session agent.ProjectSessionView `json:"session"`
+		}
+		if err := json.Unmarshal(res.body, &detail); err != nil {
+			t.Fatalf("unmarshal post-reset detail: %v", err)
+		}
+		if len(detail.Session.Messages) != 0 || len(detail.Session.Runs) != 0 {
+			t.Fatalf("SQLite session history leaked after client-canceled reset (split-brain): %+v", detail.Session)
+		}
+	})
+
+	t.Run("concurrent reset with active tool-writing run, live SSE, and workspace HTTP traffic is race-free", func(t *testing.T) {
+		replay := model.NewReplayProvider([]model.ReplayTurn{
+			toolUseReplayTurn("tc_read_race_1", "read", map[string]any{"path": "projects/CT-26114/AGENT.md"}),
+			toolUseReplayTurn("tc_write_race_1", "write", map[string]any{
+				"path":    "projects/CT-26114/sources/2026-12-25_并发压测记录.md",
+				"content": "# 并发压测补充资料\n\n验证活跃写工具、SSE 与 Reset 并发无竞态。\n",
+			}),
+			textReplayTurn("并发工具写盘完成。"),
+			textReplayTurn("第二轮补充回复。"),
+		}, model.WithReplayName("gemini"))
+		env := newAgentTestEnv(t, agent.Config{
+			DisableEnv:   true,
+			DefaultModel: agent.DefaultGeminiModelRef,
+			Providers:    map[string]model.Provider{agent.ProviderIDGemini: replay},
+		})
+
+		sseStream := openSSEStream(t, env.httpTS.URL, "/api/events?project_id=CT-26114", nil)
+		stopSSE := make(chan struct{})
+		sseDone := make(chan struct{})
+		go func() {
+			defer close(sseDone)
+			for {
+				select {
+				case <-stopSSE:
+					return
+				case _, ok := <-sseStream.ch:
+					if !ok {
+						return
+					}
+				}
+			}
+		}()
 
 		var wg sync.WaitGroup
-		errCh := make(chan error, 32)
+		errCh := make(chan error, 64)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 2 {
+				res := env.doJSON(http.MethodPost, "/api/projects/CT-26114/runs", map[string]string{
+					"prompt": fmt.Sprintf("执行并发压测写入 #%d", i+1),
+				})
+				if res.status != http.StatusAccepted {
+					errCh <- fmt.Errorf("POST /runs status=%d body=%s", res.status, string(res.body))
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}()
 
 		for range 4 {
 			wg.Add(1)
@@ -983,6 +1107,7 @@ func TestResetFullAgentConcurrencyAndNoAgentFallback(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				time.Sleep(10 * time.Millisecond)
 				res := env.doJSON(http.MethodPost, "/api/reset", nil)
 				if res.status != http.StatusOK {
 					errCh <- fmt.Errorf("POST /api/reset status=%d body=%s", res.status, string(res.body))
@@ -991,9 +1116,19 @@ func TestResetFullAgentConcurrencyAndNoAgentFallback(t *testing.T) {
 		}
 
 		wg.Wait()
+		close(stopSSE)
+		sseStream.Close()
+		<-sseDone
 		close(errCh)
 		for err := range errCh {
 			t.Fatalf("concurrent reset traffic error: %v", err)
+		}
+
+		// Perform one final reset to guarantee deterministic factory state post-stress.
+		res := env.doJSON(http.MethodPost, "/api/reset", nil)
+		finalReset := decodeBody[server.ResetResponse](t, res, http.StatusOK)
+		if !finalReset.Reset || len(finalReset.Projects) != 3 {
+			t.Fatalf("unexpected final reset response: %+v", finalReset)
 		}
 	})
 
@@ -1037,5 +1172,32 @@ func TestResetFullAgentConcurrencyAndNoAgentFallback(t *testing.T) {
 func TestNewAgentAdapterNilSafety(t *testing.T) {
 	if got := server.NewAgentAdapter(nil); got != nil {
 		t.Fatalf("NewAgentAdapter(nil) = %#v, want nil", got)
+	}
+}
+
+func TestMappedRuntimeAndStoreErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{"core runtime closed", core.ErrRuntimeClosed, http.StatusServiceUnavailable, server.ErrCodeModelUnavailable},
+		{"store closed", store.ErrClosed, http.StatusServiceUnavailable, server.ErrCodeModelUnavailable},
+		{"store invalid input", store.ErrInvalidInput, http.StatusBadRequest, server.ErrCodeInvalidInput},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSeededTestEnv(t, func(cfg *server.Config) {
+				cfg.Agent = &stubSessionBackend{
+					fn: func(context.Context, string) (any, error) {
+						return nil, tc.err
+					},
+				}
+			})
+			res := env.doJSON(http.MethodGet, "/api/projects/CT-26114", nil)
+			assertErrorEnvelope(t, res, tc.wantStatus, tc.wantCode)
+		})
 	}
 }
