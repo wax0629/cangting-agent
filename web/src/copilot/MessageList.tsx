@@ -22,6 +22,7 @@ import {
   buildToolContextMap,
   detectSelfHealedActions,
   formatDisplayPath,
+  makeToolUseKey,
   normalizeWorkspacePath,
 } from './actionUtils';
 
@@ -144,19 +145,23 @@ function extractThinking(blocks: ContentBlock[]): { text: string; hasRedacted: b
 }
 
 function PendingToolCallsIndicator({
+  runId,
+  stepNo,
   blocks,
-  knownToolUseIds,
+  knownToolUseKeys,
   projectId,
 }: {
+  runId: string;
+  stepNo: number;
   blocks: StreamContentBlock[];
-  knownToolUseIds: Set<string>;
+  knownToolUseKeys: Set<string>;
   projectId?: string | null;
 }) {
   const pendingTools = blocks.filter(
     (b) =>
       b.type === 'tool_use' &&
       b.tool_name &&
-      (!b.tool_use_id || !knownToolUseIds.has(b.tool_use_id))
+      (!b.tool_use_id || !knownToolUseKeys.has(makeToolUseKey(runId, stepNo, b.tool_use_id)))
   );
   if (pendingTools.length === 0) return null;
 
@@ -238,16 +243,18 @@ export function MessageList({
     [actions, projectId, toolContextMap]
   );
 
-  const knownToolUseIds = React.useMemo(() => {
-    const ids = new Set<string>();
+  const knownToolUseKeys = React.useMemo(() => {
+    const keys = new Set<string>();
     for (const act of actions) {
-      if (act.tool_use_id) ids.add(act.tool_use_id);
+      if (act.tool_use_id) {
+        keys.add(makeToolUseKey(act.run_id, act.step_no, act.tool_use_id));
+      }
     }
-    return ids;
+    return keys;
   }, [actions]);
 
   // Attach every SessionActionView to at most one persisted message or active streaming draft,
-  // preserving order and keeping any unattached live SSE actions visible at the tail.
+  // scoping tool_use_id matches to (run_id, step_no) so reused IDs across steps never collide.
   const { actionsByMessageId, actionsByDraftKey, trailingActions, visibleDrafts } =
     React.useMemo(() => {
       const byMsg = new Map<string, SessionActionView[]>();
@@ -256,7 +263,7 @@ export function MessageList({
 
       const assistantMsgs = visibleMessages.filter((m) => m.role === 'assistant');
       const msgById = new Map<string, SessionMessageView>();
-      const msgByToolUseId = new Map<string, string>();
+      const msgByScopedToolUseKey = new Map<string, string>();
       const msgByRunStep = new Map<string, string>();
 
       for (const msg of assistantMsgs) {
@@ -266,7 +273,10 @@ export function MessageList({
         }
         for (const block of msg.content ?? []) {
           if (block.type === 'tool_use' && block.tool_use_id) {
-            msgByToolUseId.set(block.tool_use_id, msg.id);
+            msgByScopedToolUseKey.set(
+              makeToolUseKey(msg.run_id, msg.step_no, block.tool_use_id),
+              msg.id
+            );
           }
         }
       }
@@ -286,9 +296,12 @@ export function MessageList({
         let targetMsgId: string | undefined;
         if (act.message_id && msgById.has(act.message_id)) {
           targetMsgId = act.message_id;
-        } else if (act.tool_use_id && msgByToolUseId.has(act.tool_use_id)) {
-          targetMsgId = msgByToolUseId.get(act.tool_use_id);
-        } else if (act.run_id && msgByRunStep.has(`${act.run_id}::${act.step_no}`)) {
+        } else if (act.tool_use_id) {
+          targetMsgId = msgByScopedToolUseKey.get(
+            makeToolUseKey(act.run_id, act.step_no, act.tool_use_id)
+          );
+        }
+        if (!targetMsgId && act.run_id && msgByRunStep.has(`${act.run_id}::${act.step_no}`)) {
           targetMsgId = msgByRunStep.get(`${act.run_id}::${act.step_no}`);
         }
 
@@ -315,14 +328,28 @@ export function MessageList({
       };
     }, [actions, streamingDrafts, visibleMessages]);
 
-  // Surface the latest failed run error if no message in that run already displayed it.
+  // Surface the latest failed or aborted run status when no message in that run already showed it.
   const latestRunError = React.useMemo(() => {
     const latest = runs.at(-1);
     if (!latest || latest.status !== 'failed' || !latest.error_message) {
       return null;
     }
     const alreadyShown = visibleMessages.some(
-      (m) => m.run_id === latest.id && m.error_message === latest.error_message
+      (m) =>
+        m.run_id === latest.id &&
+        m.stop_reason !== 'aborted' &&
+        m.error_message === latest.error_message
+    );
+    return alreadyShown ? null : latest;
+  }, [runs, visibleMessages]);
+
+  const latestRunAborted = React.useMemo(() => {
+    const latest = runs.at(-1);
+    if (!latest || latest.status !== 'aborted') {
+      return null;
+    }
+    const alreadyShown = visibleMessages.some(
+      (m) => m.run_id === latest.id && m.stop_reason === 'aborted'
     );
     return alreadyShown ? null : latest;
   }, [runs, visibleMessages]);
@@ -370,6 +397,7 @@ export function MessageList({
     actions.length,
     streamSignature,
     latestRunError?.id,
+    latestRunAborted?.id,
     scrollToBottom,
   ]);
 
@@ -389,7 +417,8 @@ export function MessageList({
     visibleMessages.length > 0 ||
     visibleDrafts.length > 0 ||
     trailingActions.length > 0 ||
-    Boolean(latestRunError);
+    Boolean(latestRunError) ||
+    Boolean(latestRunAborted);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -476,20 +505,23 @@ export function MessageList({
                     />
                   )}
 
-                  {msg.error_message && (
-                    <Banner
-                      tone="error"
-                      data-testid="copilot-message-error"
-                      title="本轮生成出现异常"
-                      description={msg.error_message}
-                    />
-                  )}
-
-                  {msg.stop_reason === 'aborted' && !msg.error_message && (
-                    <div className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                  {msg.stop_reason === 'aborted' ? (
+                    <div
+                      data-testid="copilot-message-aborted"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    >
                       <StopCircle className="size-3" />
                       <span>已手动停止本轮生成</span>
                     </div>
+                  ) : (
+                    msg.error_message && (
+                      <Banner
+                        tone="error"
+                        data-testid="copilot-message-error"
+                        title="本轮生成出现异常"
+                        description={msg.error_message}
+                      />
+                    )
                   )}
                 </div>
               );
@@ -523,8 +555,10 @@ export function MessageList({
                   )}
 
                   <PendingToolCallsIndicator
+                    runId={draft.run_id}
+                    stepNo={draft.step_no}
                     blocks={draft.content}
-                    knownToolUseIds={knownToolUseIds}
+                    knownToolUseKeys={knownToolUseKeys}
                     projectId={projectId}
                   />
 
@@ -540,13 +574,23 @@ export function MessageList({
                     />
                   )}
 
-                  {draft.error && (
-                    <Banner
-                      tone="error"
-                      data-testid="copilot-stream-error"
-                      title="流式响应中断"
-                      description={draft.error}
-                    />
+                  {draft.stop_reason === 'aborted' ? (
+                    <div
+                      data-testid="copilot-stream-aborted"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    >
+                      <StopCircle className="size-3" />
+                      <span>已手动停止本轮生成</span>
+                    </div>
+                  ) : (
+                    draft.error && (
+                      <Banner
+                        tone="error"
+                        data-testid="copilot-stream-error"
+                        title="流式响应中断"
+                        description={draft.error}
+                      />
+                    )
                   )}
                 </div>
               );
@@ -580,6 +624,16 @@ export function MessageList({
                 title="助手执行失败"
                 description={latestRunError.error_message}
               />
+            )}
+
+            {latestRunAborted && (
+              <div
+                data-testid="copilot-run-aborted"
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+              >
+                <StopCircle className="size-3" />
+                <span>已手动停止本轮生成</span>
+              </div>
             )}
           </>
         )}

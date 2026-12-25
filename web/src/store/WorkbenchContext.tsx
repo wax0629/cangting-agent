@@ -65,6 +65,7 @@ export interface WorkbenchContextValue {
   projectError: ApiError | Error | null;
   refreshVersion: number;
   workspaceResetVersion: number;
+  explicitResetVersion: number;
   refreshProjects: (options?: { reconcileSelection?: boolean }) => Promise<ProjectSummary[]>;
   refreshCurrentProject: (options?: { silent?: boolean }) => Promise<ProjectDetailResponse | null>;
   createProject: (input: CreateProjectInput) => Promise<Project>;
@@ -96,6 +97,7 @@ export interface WorkbenchContextValue {
   defaultModel: string;
   firewallModel: string;
   modelsLoading: boolean;
+  modelsError: ApiError | Error | null;
   sseStatus: SseConnectionStatus;
   streamingDrafts: StreamDraft[];
   mergedSessionActions: SessionActionView[];
@@ -297,6 +299,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [projectError, setProjectError] = React.useState<ApiError | Error | null>(null);
   const [refreshVersion, setRefreshVersion] = React.useState(0);
   const [workspaceResetVersion, setWorkspaceResetVersion] = React.useState(0);
+  const [explicitResetVersion, setExplicitResetVersion] = React.useState(0);
 
   const [activeView, setActiveView] = React.useState<WorkbenchView>('board');
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = React.useState(false);
@@ -315,6 +318,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [defaultModel, setDefaultModel] = React.useState('');
   const [firewallModel, setFirewallModel] = React.useState('');
   const [modelsLoading, setModelsLoading] = React.useState(true);
+  const [modelsError, setModelsError] = React.useState<ApiError | Error | null>(null);
 
   const [sseStatus, setSseStatus] = React.useState<SseConnectionStatus>('connecting');
   const [draftsByStep, setDraftsByStep] = React.useState<Record<string, StreamDraft>>({});
@@ -330,6 +334,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   projectDetailRef.current = projectDetail;
 
   const mountedRef = React.useRef(true);
+  const selectionGenRef = React.useRef(0);
   const detailFetchSeqRef = React.useRef(0);
   const detailAbortRef = React.useRef<AbortController | null>(null);
   const inFlightDetailProjectIdRef = React.useRef<string | null>(null);
@@ -341,6 +346,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const sseRunSeqByIdRef = React.useRef<Map<string, number>>(new Map());
   const lastSessionStatusSeqRef = React.useRef<Map<string, number>>(new Map());
   const lastSessionModelSeqRef = React.useRef<Map<string, number>>(new Map());
+  const lastSessionModelValueRef = React.useRef<Map<string, string>>(new Map());
   const silentRefreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectListRefreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -402,12 +408,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     sseRunSeqByIdRef.current.clear();
     lastSessionStatusSeqRef.current.clear();
     lastSessionModelSeqRef.current.clear();
+    lastSessionModelValueRef.current.clear();
   }, []);
 
   // Cancels an in-flight GET /api/projects/{id} only when it belongs to targetProjectId (if provided),
   // preventing mutations from an earlier project from aborting the newly selected project's fetch.
+  // When silentOnly is true, an active foreground initial load (silent: false) is never aborted.
   const invalidateInFlightDetailFetch = React.useCallback(
-    (targetProjectId?: string): boolean => {
+    (targetProjectId?: string, options?: { silentOnly?: boolean }): boolean => {
       if (
         targetProjectId &&
         selectedProjectIdRef.current !== targetProjectId &&
@@ -420,6 +428,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         inFlightDetailProjectIdRef.current !== null &&
         inFlightDetailProjectIdRef.current !== targetProjectId
       ) {
+        return false;
+      }
+      if (options?.silentOnly && !inFlightSilentRefreshRef.current) {
         return false;
       }
       const abortedSilent = inFlightSilentRefreshRef.current;
@@ -483,8 +494,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         const normalized = normalizeProjectDetail(raw);
         let committed = normalized;
 
-        // Preserve any newer SSE session events that arrived while this HTTP request was in flight.
+        // Preserve any newer SSE session events or model switches that landed while this HTTP request was in flight.
         setProjectDetail((prev) => {
+          const modelSeq = lastSessionModelSeqRef.current.get(projectId) ?? 0;
+          const newerModel =
+            modelSeq > fetchStartSseSeq
+              ? lastSessionModelValueRef.current.get(projectId)
+              : undefined;
+
           if (
             prev &&
             prev.project.id === projectId &&
@@ -493,7 +510,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             sseSeqCounterRef.current > fetchStartSseSeq
           ) {
             const statusSeq = lastSessionStatusSeqRef.current.get(projectId) ?? 0;
-            const modelSeq = lastSessionModelSeqRef.current.get(projectId) ?? 0;
             const mergedSession = {
               ...normalized.session,
               status:
@@ -505,9 +521,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
                   ? prev.session.active_run_id
                   : normalized.session.active_run_id,
               active_model:
-                modelSeq > fetchStartSseSeq
+                newerModel ??
+                (modelSeq > fetchStartSseSeq
                   ? prev.session.active_model
-                  : normalized.session.active_model,
+                  : normalized.session.active_model),
               messages: mergeSessionMessages(
                 normalized.session.messages,
                 prev.session.messages,
@@ -522,6 +539,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               ),
             };
             committed = { ...normalized, session: mergedSession };
+            return committed;
+          }
+          if (normalized.session && newerModel) {
+            committed = {
+              ...normalized,
+              session: {
+                ...normalized.session,
+                active_model: newerModel,
+              },
+            };
             return committed;
           }
           return normalized;
@@ -607,6 +634,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           const stillExists = Boolean(currentId && list.some((p) => p.id === currentId));
           if (!stillExists) {
             const nextId = list[0]?.id ?? null;
+            selectionGenRef.current += 1;
             selectedProjectIdRef.current = nextId;
             projectDetailRef.current = null;
             setSelectedProjectId(nextId);
@@ -709,6 +737,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       ) {
         return;
       }
+      selectionGenRef.current += 1;
       selectedProjectIdRef.current = projectId;
       // Clear stale project detail immediately so the UI cannot display or mutate project A while project B is loading/failing.
       projectDetailRef.current = null;
@@ -741,11 +770,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         setModels(res.models ?? []);
         setDefaultModel(res.default_model ?? '');
         setFirewallModel(res.firewall_model ?? '');
-      } catch {
-        // /api/models may return 503 model_unavailable when started without API keys.
-        if (mountedRef.current) {
-          setModels([]);
-        }
+        setModelsError(null);
+      } catch (err) {
+        if (bootstrapAbort.signal.aborted || !mountedRef.current) return;
+        // Preserve actual error so UI can distinguish 503 model_unavailable from transient transport failures.
+        setModels([]);
+        setModelsError(err instanceof Error ? err : new Error(String(err)));
       } finally {
         if (mountedRef.current) {
           setModelsLoading(false);
@@ -973,6 +1003,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         case 'session.updated': {
           if (isCurrentProject && activeProjectId && ev.data.active_model) {
             lastSessionModelSeqRef.current.set(activeProjectId, receivedSeq);
+            lastSessionModelValueRef.current.set(activeProjectId, ev.data.active_model);
             setProjectDetail((prev) => {
               if (!prev?.session) return prev;
               return {
@@ -1025,6 +1056,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       invalidateInFlightProjectListFetch();
       setProjectsError(null);
       setProjects((prev) => upsertProjectSummary(prev, summarizeProject(created)));
+      selectionGenRef.current += 1;
       selectedProjectIdRef.current = created.id;
       projectDetailRef.current = null;
       setSelectedProjectId(created.id);
@@ -1055,8 +1087,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeek(null);
     setActiveView('board');
     setWorkspaceResetVersion((v) => v + 1);
+    setExplicitResetVersion((v) => v + 1);
     const nextId =
       list.find((p) => p.id === selectedProjectIdRef.current)?.id ?? list[0]?.id ?? null;
+    selectionGenRef.current += 1;
     selectedProjectIdRef.current = nextId;
     projectDetailRef.current = null;
     setSelectedProjectId(nextId);
@@ -1087,15 +1121,26 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (!projectId) {
         throw new Error('未选择当前项目');
       }
+      const originatingGen = selectionGenRef.current;
       const res = await apiClient.setSessionModel(projectId, { model: modelRef });
-      if (selectedProjectIdRef.current !== projectId) {
+      if (!mountedRef.current || selectedProjectIdRef.current !== projectId) {
         return res;
       }
-      const abortedSilent = invalidateInFlightDetailFetch(projectId);
+      const currentSessionId = projectDetailRef.current?.session?.session_id;
+      if (currentSessionId && res.session_id && currentSessionId !== res.session_id) {
+        return res;
+      }
       sseSeqCounterRef.current += 1;
       lastSessionModelSeqRef.current.set(projectId, sseSeqCounterRef.current);
+      lastSessionModelValueRef.current.set(projectId, res.active_model);
+      // Never abort an active foreground initial load (e.g. after switching A -> B -> A while PUT was in flight).
+      const abortedSilent =
+        originatingGen === selectionGenRef.current
+          ? invalidateInFlightDetailFetch(projectId, { silentOnly: true })
+          : false;
       setProjectDetail((prev) => {
         if (!prev?.session || prev.project.id !== projectId) return prev;
+        if (res.session_id && prev.session.session_id !== res.session_id) return prev;
         return {
           ...prev,
           session: {
@@ -1129,6 +1174,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (options?.openCopilot && selectedProjectIdRef.current === projectId) {
         setRightPanelOpen(true);
       }
+      const originatingGen = selectionGenRef.current;
       const submitStartSeq = sseSeqCounterRef.current;
       const prevStatusSeq = lastSessionStatusSeqRef.current.get(projectId) ?? 0;
       const res = await apiClient.submitPrompt(projectId, {
@@ -1145,11 +1191,15 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (res.deduplicated || hasNewerRunEvent) {
         return res;
       }
-      const abortedSilent = invalidateInFlightDetailFetch(projectId);
+      const abortedSilent =
+        originatingGen === selectionGenRef.current
+          ? invalidateInFlightDetailFetch(projectId, { silentOnly: true })
+          : false;
       sseSeqCounterRef.current += 1;
       lastSessionStatusSeqRef.current.set(projectId, sseSeqCounterRef.current);
       setProjectDetail((prev) => {
         if (!prev?.session || prev.project.id !== projectId) return prev;
+        if (res.session_id && prev.session.session_id !== res.session_id) return prev;
         return {
           ...prev,
           session: {
@@ -1437,6 +1487,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       projectError,
       refreshVersion,
       workspaceResetVersion,
+      explicitResetVersion,
       refreshProjects,
       refreshCurrentProject,
       createProject,
@@ -1468,6 +1519,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       defaultModel,
       firewallModel,
       modelsLoading,
+      modelsError,
       sseStatus,
       streamingDrafts,
       mergedSessionActions,
@@ -1499,6 +1551,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       projectError,
       refreshVersion,
       workspaceResetVersion,
+      explicitResetVersion,
       refreshProjects,
       refreshCurrentProject,
       createProject,
@@ -1521,6 +1574,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       defaultModel,
       firewallModel,
       modelsLoading,
+      modelsError,
       sseStatus,
       streamingDrafts,
       mergedSessionActions,

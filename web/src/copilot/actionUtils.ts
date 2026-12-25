@@ -8,7 +8,14 @@ import type { StreamDraft } from '../api/sse';
 import { pathBasename } from '../lib/utils';
 import type { SidePeekTarget } from '../store/WorkbenchContext';
 
-export type ActionTone = 'pending' | 'running' | 'success' | 'intercepted' | 'error' | 'unknown';
+export type ActionTone =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'intercepted'
+  | 'error'
+  | 'unknown'
+  | 'aborted';
 
 export type InterceptionKind = 'firewall' | 'policy' | 'guard_lock' | 'guard_gate' | 'error';
 
@@ -51,6 +58,11 @@ const GUARD_LOCK_PATTERN =
 const GUARD_GATE_PATTERN =
   /guard:|cangting_guard|read-only|read_only|source_immutable|immutable|not permitted|outside visible workspace|candidate content validation|evidence.*not found|quote.*not found/i;
 
+const ABORTED_BLOCKED_PATTERN =
+  /tool execution (?:aborted|halted) (?:before dispatch|while running)|tool call not executed|context canceled/i;
+const POLICY_DENY_PATTERN =
+  /guard:|cangting_guard|denied by policy|not permitted|not registered|read-only|read_only|immutable|side_effect escalated|outside visible workspace/i;
+
 const GUARD_ERROR_CODES = new Set([
   'read_only',
   'source_immutable',
@@ -58,6 +70,24 @@ const GUARD_ERROR_CODES = new Set([
   'firewall_rejected',
   'decision_regression',
 ]);
+
+/** Scopes a `tool_use_id` to its originating `(run_id, step_no)` to prevent cross-step collisions. */
+export function makeToolUseKey(
+  runId: string | undefined | null,
+  stepNo: number,
+  toolUseId: string
+): string {
+  return `${runId ?? ''}::${stepNo}::${toolUseId}`;
+}
+
+/** Looks up the scoped tool context for a `SessionActionView`. */
+export function getToolContext(
+  toolContextMap: ReadonlyMap<string, ToolContextEntry> | undefined,
+  action: Pick<SessionActionView, 'run_id' | 'step_no' | 'tool_use_id'>
+): ToolContextEntry | undefined {
+  if (!toolContextMap || !action.tool_use_id) return undefined;
+  return toolContextMap.get(makeToolUseKey(action.run_id, action.step_no, action.tool_use_id));
+}
 
 /** Strips optional `workspace:` / `./` prefixes and normalizes slashes. */
 export function normalizeWorkspacePath(raw?: string): string {
@@ -220,7 +250,8 @@ export function buildExistingDocPaths(
       !persisted || persisted.state !== 'ACCEPTED' || Boolean(persisted.result_is_error);
     if (!isLiveDelta) continue;
 
-    const argsObject = asRecord(act.args) ?? asRecord(toolContextMap?.get(act.tool_use_id)?.input);
+    const argsObject =
+      asRecord(act.args) ?? asRecord(getToolContext(toolContextMap, act)?.input);
     const rawPath =
       act.resolved_target ||
       act.result_metadata?.path ||
@@ -362,25 +393,49 @@ function classifyFailure(
   };
 }
 
-/** Builds a lookup map of tool inputs and tool outputs indexed by `tool_use_id`. */
+function isAbortBlockedAction(combinedError: string): boolean {
+  if (!combinedError) return false;
+  if (POLICY_DENY_PATTERN.test(combinedError)) return false;
+  return ABORTED_BLOCKED_PATTERN.test(combinedError);
+}
+
+function isStrictDeliverableDocPath(
+  normalizedPath: string,
+  currentProjectId?: string | null
+): boolean {
+  if (!normalizedPath || hasUnsafeOrHiddenSegment(normalizedPath)) return false;
+  const projectRel = currentProjectId
+    ? extractProjectRelPath(normalizedPath, currentProjectId)
+    : /^projects\/[^/]+\/(.+)$/.exec(normalizedPath)?.[1] ?? null;
+  if (!projectRel) return false;
+  return /^deliverables\/[^/]+\/[^/]+\.md$/.test(projectRel);
+}
+
+/** Builds a lookup map of tool inputs and tool outputs indexed by `(run_id, step_no, tool_use_id)`. */
 export function buildToolContextMap(
   messages: SessionMessageView[],
   drafts: StreamDraft[]
 ): Map<string, ToolContextEntry> {
   const map = new Map<string, ToolContextEntry>();
 
-  const ingestBlocks = (blocks: ContentBlock[]) => {
+  const ingestBlocks = (
+    runId: string | undefined,
+    stepNo: number,
+    blocks: ContentBlock[]
+  ) => {
     for (const block of blocks) {
       if (block.type === 'tool_use' && block.tool_use_id) {
-        const prev = map.get(block.tool_use_id) ?? {};
-        map.set(block.tool_use_id, {
+        const key = makeToolUseKey(runId, stepNo, block.tool_use_id);
+        const prev = map.get(key) ?? {};
+        map.set(key, {
           ...prev,
           toolName: block.tool_name ?? prev.toolName,
           input: block.tool_input ?? prev.input,
         });
       } else if (block.type === 'tool_result' && block.tool_use_id) {
-        const prev = map.get(block.tool_use_id) ?? {};
-        map.set(block.tool_use_id, {
+        const key = makeToolUseKey(runId, stepNo, block.tool_use_id);
+        const prev = map.get(key) ?? {};
+        map.set(key, {
           ...prev,
           toolName: block.tool_name ?? prev.toolName,
           output: block.tool_output ?? prev.output,
@@ -391,10 +446,10 @@ export function buildToolContextMap(
   };
 
   for (const msg of messages) {
-    ingestBlocks(msg.content ?? []);
+    ingestBlocks(msg.run_id, msg.step_no, msg.content ?? []);
   }
   for (const draft of drafts) {
-    ingestBlocks(draft.content ?? []);
+    ingestBlocks(draft.run_id, draft.step_no, draft.content ?? []);
   }
   return map;
 }
@@ -427,7 +482,8 @@ export function summarizeSessionAction(
   const isPending = action.state === 'pending';
   const isUnknown = action.state === 'UNKNOWN';
   const isBlocked = action.state === 'BLOCKED';
-  const isError =
+
+  const rawErrorFlag =
     isBlocked ||
     Boolean(action.result_is_error) ||
     Boolean(action.error_message) ||
@@ -436,9 +492,13 @@ export function summarizeSessionAction(
   const errorDetail = [action.error_message, toolContext?.isError ? toolContext.output : '']
     .filter((s): s is string => Boolean(s && s.trim()))
     .filter((val, idx, arr) => arr.indexOf(val) === idx)
-    .join('\n') || (isError ? action.result_summary : undefined);
+    .join('\n') || (rawErrorFlag ? action.result_summary : undefined);
 
-  const outputDetail = !isError
+  const combinedFailureText = [errorDetail, action.result_summary].filter(Boolean).join('\n');
+  const isAbortedBlocked = isBlocked && isAbortBlockedAction(combinedFailureText);
+  const isError = !isUnknown && !isAbortedBlocked && rawErrorFlag;
+
+  const outputDetail = !rawErrorFlag
     ? toolContext?.output || action.result_summary
     : toolContext?.output && toolContext.output !== action.error_message
       ? toolContext.output
@@ -448,16 +508,20 @@ export function summarizeSessionAction(
 
   const isDeliverableWrite =
     (action.tool_name === 'write' || action.tool_name === 'edit') &&
-    /(?:^|\/)deliverables\//.test(normalizedPath.toLowerCase());
+    isStrictDeliverableDocPath(normalizedPath, currentProjectId);
 
-  const combinedFailureText = [errorDetail, action.result_summary].filter(Boolean).join('\n');
   const failureInfo = isError
     ? classifyFailure(action, combinedFailureText, isDeliverableWrite)
     : null;
   const isIntercepted = Boolean(failureInfo && failureInfo.kind !== 'error');
 
+  // Preserve UNKNOWN (ambiguous side effect) and aborted BLOCKED above generic error styling.
   let tone: ActionTone = 'success';
-  if (isIntercepted) {
+  if (isUnknown) {
+    tone = 'unknown';
+  } else if (isAbortedBlocked) {
+    tone = 'aborted';
+  } else if (isIntercepted) {
     tone = 'intercepted';
   } else if (isError) {
     tone = 'error';
@@ -465,16 +529,10 @@ export function summarizeSessionAction(
     tone = 'running';
   } else if (isPending) {
     tone = 'pending';
-  } else if (isUnknown) {
-    tone = 'unknown';
   }
 
-  const combinedSuccessText = [action.result_summary, toolContext?.output]
-    .filter(Boolean)
-    .join('\n');
-  const firewallPassed =
-    tone === 'success' &&
-    (isDeliverableWrite || /firewall audit passed/i.test(combinedSuccessText));
+  // Only confirmed deliverable writes/edits can display the firewall-passed badge.
+  const firewallPassed = tone === 'success' && isDeliverableWrite;
 
   const suffixParts: string[] = [];
   if (action.tool_name === 'grep') {
@@ -491,8 +549,10 @@ export function summarizeSessionAction(
   const durationLabel = formatActionDuration(action.started_at, action.finished_at);
   const isMutating = action.tool_name === 'write' || action.tool_name === 'edit';
   const canPreviewAction =
-    !isError &&
-    !isIntercepted &&
+    tone !== 'error' &&
+    tone !== 'intercepted' &&
+    tone !== 'unknown' &&
+    tone !== 'aborted' &&
     action.tool_name !== 'rm' &&
     (!isMutating || tone === 'success');
 
@@ -556,7 +616,7 @@ export function detectSelfHealedActions(
     const summary = summarizeSessionAction(
       act,
       currentProjectId,
-      toolContextMap?.get(act.tool_use_id)
+      getToolContext(toolContextMap, act)
     );
     if (!summary.normalizedPath) continue;
     const key = `${act.run_id}::${summary.normalizedPath}`;

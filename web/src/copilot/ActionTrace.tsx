@@ -6,6 +6,7 @@ import {
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  StopCircle,
 } from 'lucide-react';
 import type { SessionActionView } from '../api/types';
 import { Badge } from '../components/ui';
@@ -13,6 +14,7 @@ import { cn } from '../lib/utils';
 import type { SidePeekTarget } from '../store/WorkbenchContext';
 import {
   formatCompactArgs,
+  getToolContext,
   summarizeSessionAction,
   type ActionDisplaySummary,
   type ActionTone,
@@ -43,6 +45,8 @@ function statusDotClass(tone: ActionTone): string {
       return 'bg-red-500';
     case 'unknown':
       return 'bg-amber-500';
+    case 'aborted':
+      return 'bg-slate-400';
   }
 }
 
@@ -205,8 +209,23 @@ const ActionDisclosureRow = React.memo(function ActionDisclosureRow({
           )}
 
           {summary.tone === 'unknown' && (
-            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+            <Badge
+              variant="warning"
+              data-testid="action-unknown-badge"
+              className="px-1.5 py-0 text-[10px]"
+            >
               待核实
+            </Badge>
+          )}
+
+          {summary.tone === 'aborted' && (
+            <Badge
+              variant="muted"
+              data-testid="action-aborted-badge"
+              className="px-1.5 py-0 text-[10px] gap-0.5"
+            >
+              <StopCircle className="size-2.5" />
+              已中止未执行
             </Badge>
           )}
 
@@ -275,11 +294,40 @@ const ActionDisclosureRow = React.memo(function ActionDisclosureRow({
             </div>
           )}
 
-          {!summary.isIntercepted && summary.errorDetail && (
-            <pre className="m-0 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md border border-red-200 bg-red-50/60 p-2 font-mono text-[11px] leading-relaxed text-red-800 workbench-scroll">
-              {summary.errorDetail}
-            </pre>
+          {summary.tone === 'unknown' && (
+            <div className="rounded-md border border-amber-200 bg-amber-50/70 p-2 space-y-1">
+              <div className="text-[11px] font-semibold text-amber-800">
+                操作在执行中被中断，是否已落盘待核实
+              </div>
+              {summary.errorDetail && (
+                <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-amber-900">
+                  {summary.errorDetail}
+                </pre>
+              )}
+            </div>
           )}
+
+          {summary.tone === 'aborted' && (
+            <div className="rounded-md border border-border bg-muted/40 p-2 space-y-1">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                该操作在执行前已被手动中止
+              </div>
+              {summary.errorDetail && (
+                <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground">
+                  {summary.errorDetail}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {!summary.isIntercepted &&
+            summary.tone !== 'unknown' &&
+            summary.tone !== 'aborted' &&
+            summary.errorDetail && (
+              <pre className="m-0 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md border border-red-200 bg-red-50/60 p-2 font-mono text-[11px] leading-relaxed text-red-800 workbench-scroll">
+                {summary.errorDetail}
+              </pre>
+            )}
 
           {summary.outputDetail && (
             <div className="space-y-0.5">
@@ -325,7 +373,7 @@ export function ActionTrace({
         const summary = summarizeSessionAction(
           action,
           projectId,
-          toolContextMap?.get(action.tool_use_id),
+          getToolContext(toolContextMap, action),
           existingDocPaths
         );
         return (

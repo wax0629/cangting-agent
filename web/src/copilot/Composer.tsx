@@ -92,10 +92,11 @@ export function Composer({
     : activeModelInfo?.display_name ??
       (activeModelRef || (models.length === 0 ? '模型未配置' : '选择模型'));
 
-  const canSendInput = Boolean(input.trim()) && !sending && !disabled && !isRunning;
-  const canUseCapsules = !sending && !disabled && !isRunning && models.length > 0;
+  const isBusyMutating = sending || switchingModel || isRunning;
+  const canSendInput = Boolean(input.trim()) && !disabled && !isBusyMutating;
+  const canUseCapsules = !disabled && !isBusyMutating && models.length > 0;
   const canSwitchModel =
-    !disabled && !isRunning && !switchingModel && !modelsLoading && models.length > 0;
+    !disabled && !isBusyMutating && !modelsLoading && models.length > 0;
 
   return (
     <div className="shrink-0 border-t border-border bg-muted/20 px-3 py-2.5 space-y-2">
@@ -156,9 +157,13 @@ export function Composer({
               title={
                 isRunning
                   ? '生成结束后可切换模型'
-                  : models.length === 0
-                    ? '服务端暂未配置可用模型'
-                    : `当前模型：${activeModelRef || modelButtonLabel}`
+                  : sending
+                    ? '指令发送中，暂不可切换模型'
+                    : switchingModel
+                      ? '正在切换模型…'
+                      : models.length === 0
+                        ? '当前无可选模型列表'
+                        : `当前模型：${activeModelRef || modelButtonLabel}`
               }
               className={cn(
                 'inline-flex h-7 max-w-48 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-[11px] font-medium text-foreground shadow-2xs transition-colors',
@@ -183,7 +188,7 @@ export function Composer({
             <DropdownMenuRadioGroup
               value={activeModelRef}
               onValueChange={(nextRef) => {
-                if (nextRef && nextRef !== activeModelRef) {
+                if (canSwitchModel && nextRef && nextRef !== activeModelRef) {
                   void onSelectModel(nextRef);
                 }
               }}

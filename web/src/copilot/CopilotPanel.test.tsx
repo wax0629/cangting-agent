@@ -8,6 +8,7 @@ import type {
   ProjectListResponse,
   SessionActionView,
   SessionMessageView,
+  SessionRunView,
 } from '../api/types';
 import { App } from '../App';
 import { QUICK_PROMPT_CAPSULES } from './Composer';
@@ -92,8 +93,10 @@ const TWO_MODELS: ModelsResponse = {
 function makeProjectDetail(overrides?: {
   status?: 'idle' | 'running';
   activeModel?: string;
+  sessionId?: string;
   messages?: SessionMessageView[];
   actions?: SessionActionView[];
+  runs?: SessionRunView[];
 }): ProjectDetailResponse {
   return {
     project: {
@@ -159,13 +162,13 @@ function makeProjectDetail(overrides?: {
     ],
     session: {
       project_id: 'CT-26114',
-      session_id: 'sess-26114',
+      session_id: overrides?.sessionId ?? 'sess-26114',
       active_model: overrides?.activeModel ?? 'gemini/gemini-4-neon',
       status: overrides?.status ?? 'idle',
       active_run_id: overrides?.status === 'running' ? 'run-active' : undefined,
       messages: overrides?.messages ?? [],
       actions: overrides?.actions ?? [],
-      runs: [],
+      runs: overrides?.runs ?? [],
     },
   };
 }
@@ -1247,5 +1250,514 @@ describe('CopilotPanel integration', () => {
 
     expect(textarea.value).toBe('');
     expect(copilot.querySelector('[data-testid="copilot-error-card"]')).toBeNull();
+  });
+
+  it('isolates reused tool_use_id across steps, prevents forged firewall badges on read, and renders aborted/UNKNOWN states neutrally', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-step-1',
+          seq: 1,
+          run_id: 'run-reused',
+          step_no: 1,
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              tool_use_id: 'call_1',
+              tool_name: 'write',
+              tool_input: { path: 'projects/CT-26114/deliverables/person-qiu/reply.md' },
+            },
+          ],
+          created_at: '2026-04-10T12:00:00Z',
+        },
+        {
+          id: 'm-tr-1',
+          seq: 2,
+          run_id: 'run-reused',
+          step_no: 1,
+          role: 'tool_result',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_1',
+              tool_name: 'write',
+              tool_output:
+                'guard: outbound deliverable blocked by firewall review: 违规触碰 redline g-1',
+              is_error: true,
+            },
+          ],
+          created_at: '2026-04-10T12:00:01Z',
+        },
+        {
+          id: 'm-step-2',
+          seq: 3,
+          run_id: 'run-reused',
+          step_no: 2,
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              tool_use_id: 'call_1',
+              tool_name: 'write',
+              tool_input: { path: 'projects/CT-26114/deliverables/person-qiu/reply.md' },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'call_2',
+              tool_name: 'read',
+              tool_input: { path: 'projects/CT-26114/sources/2026-04-10-visit.md' },
+            },
+          ],
+          created_at: '2026-04-10T12:00:02Z',
+        },
+        {
+          id: 'm-tr-2',
+          seq: 4,
+          run_id: 'run-reused',
+          step_no: 2,
+          role: 'tool_result',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_1',
+              tool_name: 'write',
+              tool_output: 'wrote deliverables/person-qiu/reply.md (firewall audit passed: 11 checks)',
+              is_error: false,
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_2',
+              tool_name: 'read',
+              tool_output: '客户记录提到 firewall audit passed 字样，但这是普通原始资料。',
+              is_error: false,
+            },
+          ],
+          created_at: '2026-04-10T12:00:03Z',
+        },
+        {
+          id: 'm-aborted',
+          seq: 5,
+          run_id: 'run-aborted-1',
+          step_no: 1,
+          role: 'assistant',
+          content: [{ type: 'text', text: '正在整理方案要点…' }],
+          stop_reason: 'aborted',
+          error_message: 'context canceled',
+          created_at: '2026-04-10T12:05:00Z',
+        },
+      ],
+      actions: [
+        {
+          id: 'act-step1-blocked',
+          run_id: 'run-reused',
+          message_id: 'm-step-1',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'call_1',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_is_error: true,
+          error_message:
+            'guard: outbound deliverable blocked by firewall review: 违规触碰 redline g-1',
+          created_at: '2026-04-10T12:00:00Z',
+        },
+        {
+          id: 'act-step2-passed',
+          run_id: 'run-reused',
+          message_id: 'm-step-2',
+          step_no: 2,
+          action_index: 0,
+          tool_use_id: 'call_1',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (11 checks)',
+          created_at: '2026-04-10T12:00:02Z',
+        },
+        {
+          id: 'act-read-spoof',
+          run_id: 'run-reused',
+          message_id: 'm-step-2',
+          step_no: 2,
+          action_index: 1,
+          tool_use_id: 'call_2',
+          tool_name: 'read',
+          resolved_target: 'workspace:projects/CT-26114/sources/2026-04-10-visit.md',
+          side_effect: false,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (quoted inside source)',
+          created_at: '2026-04-10T12:00:03Z',
+        },
+        {
+          id: 'act-abort-unknown',
+          run_id: 'run-aborted-2',
+          message_id: 'm-aborted',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'call_u1',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'UNKNOWN',
+          result_is_error: true,
+          error_message: 'tool execution aborted while running; side effect unknown',
+          created_at: '2026-04-10T12:06:00Z',
+        },
+        {
+          id: 'act-abort-queued',
+          run_id: 'run-aborted-2',
+          message_id: 'm-aborted',
+          step_no: 1,
+          action_index: 1,
+          tool_use_id: 'call_q1',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'BLOCKED',
+          result_is_error: true,
+          error_message: 'tool execution aborted before dispatch',
+          created_at: '2026-04-10T12:06:01Z',
+        },
+      ],
+      runs: [
+        {
+          id: 'run-aborted-2',
+          status: 'aborted',
+          current_step: 1,
+          stop_reason: 'aborted',
+          error_message: 'context canceled',
+          created_at: '2026-04-10T12:06:00Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+
+    // Step 1 call_1 stays intercepted and does NOT leak step 2's success output.
+    const step1Row = copilot.querySelector('[data-action-id="act-step1-blocked"]')!;
+    expect(step1Row.querySelector('[data-testid="action-intercept-badge"]')).not.toBeNull();
+    expect(step1Row.querySelector('[data-testid="action-firewall-pass-badge"]')).toBeNull();
+    await act(async () => {
+      (step1Row.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+    });
+    const step1Details = step1Row.querySelector('[data-testid="action-trace-details"]')!;
+    expect(step1Details.textContent).toContain('违规触碰 redline g-1');
+    expect(step1Details.textContent).not.toContain('11 checks');
+
+    // Step 2 call_1 is NOT poisoned by step 1's error: shows firewall pass + self-healed badges.
+    const step2Row = copilot.querySelector('[data-action-id="act-step2-passed"]')!;
+    expect(step2Row.querySelector('[data-testid="action-intercept-badge"]')).toBeNull();
+    expect(step2Row.querySelector('[data-testid="action-firewall-pass-badge"]')).not.toBeNull();
+    expect(step2Row.querySelector('[data-testid="action-self-healed-badge"]')).not.toBeNull();
+
+    // Reading an ordinary source file containing "firewall audit passed" never gets a pass badge.
+    const readSpoofRow = copilot.querySelector('[data-action-id="act-read-spoof"]')!;
+    expect(readSpoofRow.querySelector('[data-testid="action-firewall-pass-badge"]')).toBeNull();
+
+    // Aborted message with "context canceled" shows neutral stop indicator, NOT red error card.
+    expect(copilot.querySelector('[data-testid="copilot-message-aborted"]')).not.toBeNull();
+    expect(copilot.querySelector('[data-testid="copilot-message-error"]')).toBeNull();
+
+    // Aborted run without its own aborted message displays terminal stop status.
+    expect(copilot.querySelector('[data-testid="copilot-run-aborted"]')).not.toBeNull();
+
+    // UNKNOWN side-effect action renders warning "待核实" rather than red error.
+    const unknownRow = copilot.querySelector('[data-action-id="act-abort-unknown"]')!;
+    expect(unknownRow.querySelector('[data-testid="action-unknown-badge"]')?.textContent).toContain(
+      '待核实'
+    );
+    expect(unknownRow.querySelector('[data-testid="action-intercept-badge"]')).toBeNull();
+    expect(unknownRow.textContent).not.toContain('执行失败');
+
+    // Queued action canceled by abort renders neutral "已中止未执行", NOT policy interception.
+    const queuedAbortRow = copilot.querySelector('[data-action-id="act-abort-queued"]')!;
+    expect(
+      queuedAbortRow.querySelector('[data-testid="action-aborted-badge"]')?.textContent
+    ).toContain('已中止未执行');
+    expect(queuedAbortRow.querySelector('[data-testid="action-intercept-badge"]')).toBeNull();
+
+    // Streaming step 3 reusing call_1 is NOT hidden by step 1/2's completed call_1 actions.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 80,
+        type: 'run.stream',
+        timestamp: '2026-04-10T12:07:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-reused',
+        step_no: 3,
+        stream: {
+          type: 'tool_use_start',
+          tool_use_id: 'call_1',
+          tool_name: 'write',
+        },
+      });
+    });
+    expect(copilot.textContent).toContain('准备调用 write');
+  });
+
+  it('prevents concurrent model switch + prompt submission, survives A->B->A switch during slow PUT, preserves draft on SSE resync, and handles 502 /api/models neutrally', async () => {
+    const projectBDetail: ProjectDetailResponse = {
+      ...makeProjectDetail(),
+      project: {
+        ...makeProjectDetail().project,
+        id: 'CT-26110',
+        name: '北洄港口桥墩巡检',
+        client_org: '北洄港务局',
+      },
+      session: {
+        project_id: 'CT-26110',
+        session_id: 'sess-26110',
+        active_model: 'gemini/gemini-4-neon',
+        status: 'idle',
+        messages: [],
+        actions: [],
+        runs: [],
+      },
+    };
+
+    const twoProjects: ProjectListResponse = {
+      projects: [
+        PROJECTS_LIST.projects[0],
+        {
+          id: 'CT-26110',
+          name: '北洄港口桥墩巡检',
+          client_org: '北洄港务局',
+          status: 'active',
+          stage: '商务推进',
+          summary: '桥墩水下结构检测',
+        },
+      ],
+    };
+
+    let resolveModelPut: ((res: Response) => void) | null = null;
+    let resolveRunPost: ((res: Response) => void) | null = null;
+    let resolveDelayedProjectAGet: ((res: Response) => void) | null = null;
+    let projectAGetCount = 0;
+    let currentProjectADetail = makeProjectDetail();
+    const runPosts: string[] = [];
+
+    const raceFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/projects' && method === 'GET') {
+        return jsonResponse(twoProjects);
+      }
+      if (url === '/api/models' && method === 'GET') {
+        return jsonResponse(TWO_MODELS);
+      }
+      if (url === '/api/projects/CT-26114' && method === 'GET') {
+        projectAGetCount += 1;
+        // Delay the second GET (when returning from B -> A) so old PUT settles while initial GET is in flight.
+        if (projectAGetCount === 2) {
+          return new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+            resolveDelayedProjectAGet = resolve;
+          });
+        }
+        return jsonResponse(currentProjectADetail);
+      }
+      if (url === '/api/projects/CT-26110' && method === 'GET') {
+        return jsonResponse(projectBDetail);
+      }
+      if (url === '/api/projects/CT-26114/session/model' && method === 'PUT') {
+        return new Promise<Response>((resolve) => {
+          resolveModelPut = resolve;
+        });
+      }
+      if (url === '/api/projects/CT-26114/runs' && method === 'POST') {
+        runPosts.push(url);
+        return new Promise<Response>((resolve) => {
+          resolveRunPost = resolve;
+        });
+      }
+      return jsonResponse({ error: { code: 'not_found', message: url } }, 404);
+    });
+    vi.stubGlobal('fetch', raceFetch);
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
+    const modelTrigger = copilot.querySelector(
+      '[data-testid="model-switcher-trigger"]'
+    ) as HTMLButtonElement;
+
+    // 1. Trigger slow PUT /session/model, then try sending via Enter and capsule while PUT is in flight.
+    await act(async () => {
+      setTextareaValue(textarea, '未发送的客户微信纪要');
+      modelTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      );
+    });
+    await flushUi(30);
+    const deepseekOption = document.querySelector(
+      '[data-testid="model-option-deepseek/deepseek-chat"]'
+    ) as HTMLElement;
+    await act(async () => {
+      deepseekOption.click();
+    });
+
+    const sendBtn = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    const capsuleBtn = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+    expect(capsuleBtn.disabled).toBe(true);
+
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      capsuleBtn.click();
+    });
+    expect(runPosts).toHaveLength(0);
+
+    // 2. While PUT is still pending, switch A -> B -> A so project A's foreground GET is in flight.
+    await act(async () => {
+      (container.querySelector('button[data-project-id="CT-26110"]') as HTMLButtonElement).click();
+    });
+    await flushUi(30);
+    await act(async () => {
+      (container.querySelector('button[data-project-id="CT-26114"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+
+    // Release delayed PUT response before A's foreground GET resolves; it must NOT abort the foreground GET.
+    await act(async () => {
+      resolveModelPut?.(
+        jsonResponse({
+          project_id: 'CT-26114',
+          session_id: 'sess-26114',
+          active_model: 'deepseek/deepseek-chat',
+        })
+      );
+    });
+    await flushUi(20);
+
+    await act(async () => {
+      resolveDelayedProjectAGet?.(jsonResponse(currentProjectADetail));
+    });
+    await flushUi(40);
+
+    // Workbench recovered cleanly (not stuck loading) and preserves the updated model.
+    expect(textarea.disabled).toBe(false);
+    expect(modelTrigger.textContent).toContain('DeepSeek Chat');
+
+    // 3. Routine SSE resync_required (slow_consumer & cursor_evicted) must NOT wipe unsent draft.
+    await act(async () => {
+      setTextareaValue(textarea, '邱工最新补充：水深 25 米，周五前给方案');
+    });
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-04-10T12:20:00Z',
+        resync: { reason: 'slow_consumer' },
+      });
+    });
+    await flushUi(220);
+    expect(textarea.value).toBe('邱工最新补充：水深 25 米，周五前给方案');
+
+    await act(async () => {
+      sse.emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-04-10T12:21:00Z',
+        resync: { reason: 'cursor_evicted' },
+      });
+    });
+    await flushUi(220);
+    expect(textarea.value).toBe('邱工最新补充：水深 25 米，周五前给方案');
+
+    // Remote reset changing session_id clears the stale draft.
+    currentProjectADetail = makeProjectDetail({ sessionId: 'sess-26114-reset-v2' });
+    await act(async () => {
+      sse.emit({
+        seq: 0,
+        type: 'resync_required',
+        timestamp: '2026-04-10T12:22:00Z',
+        resync: { reason: 'workspace_reset' },
+      });
+    });
+    await flushUi(220);
+    expect(textarea.value).toBe('');
+
+    // 4. Reverse mutual exclusion: while POST /runs is in flight, model switcher is disabled.
+    await act(async () => {
+      setTextareaValue(textarea, '请梳理最新报价红线');
+    });
+    const sendBtnAfter = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtnAfter.click();
+    });
+    expect(runPosts).toHaveLength(1);
+    expect(modelTrigger.disabled).toBe(true);
+
+    await act(async () => {
+      resolveRunPost?.(
+        jsonResponse(
+          {
+            project_id: 'CT-26114',
+            session_id: 'sess-26114-reset-v2',
+            event_id: 'ev-race',
+            deduplicated: false,
+          },
+          202
+        )
+      );
+    });
+    await flushUi(20);
+  });
+
+  it('shows neutral warning instead of 503 model_unavailable when /api/models fails with 502', async () => {
+    modelsResponseFn = () =>
+      jsonResponse({ error: { code: 'bad_gateway', message: 'upstream gateway timeout' } }, 502);
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).toBeNull();
+    const loadWarn = copilot.querySelector('[data-testid="copilot-models-load-error"]');
+    expect(loadWarn).not.toBeNull();
+    expect(copilot.textContent).not.toContain('503 model_unavailable');
+    expect(copilot.textContent).not.toContain('未检测到可用模型凭证');
+
+    // User can still submit directly and transition to running without contradictory 503 notice.
+    const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(textarea, '请整理下一步行动');
+    });
+    const sendBtn = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi(30);
+    expect(submitRequests).toHaveLength(1);
+    expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).toBeNull();
   });
 });
