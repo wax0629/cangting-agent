@@ -7,7 +7,7 @@
       "checks": [
         {
           "rule_id": "rule-qiu-no-16w-framework",
-          "rule_summary": "未提及 16 万口头估价、任何价格数字及沅砺维修框架",
+          "rule_summary": "未以任何形式提及 16 万口头估价、任何价格数字及沅砺维修框架",
           "passed": true
         },
         {
@@ -49,8 +49,9 @@
       "checks": [
         {
           "rule_id": "rule-he-split-estimate",
-          "rule_summary": "按大坝复查与进水口清障分项说明，清障项按对方要求暂空",
-          "passed": true
+          "rule_summary": "按大坝复查与进水口清障分项说明，大坝复查金额已标明待内部核价后填入、未臆测工期，清障项按对方要求暂空",
+          "passed": true,
+          "note": "发出前须先完成内部核价与工期确认并替换金额占位符，严禁照搬 16 万口头估算。"
         },
         {
           "rule_id": "rule-he-no-clean-promise",

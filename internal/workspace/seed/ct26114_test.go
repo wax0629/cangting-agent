@@ -99,16 +99,56 @@ func TestCT26114ProjectCardAndPeople(t *testing.T) {
 		}
 	})
 
-	t.Run("card updates capture 16w oral estimate and framework caveat", func(t *testing.T) {
-		var foundBudgetUpdate bool
+	t.Run("card updates capture 16w oral estimate, framework caveat, and He Xu deadline evidence", func(t *testing.T) {
+		var foundBudgetUpdate, foundHeDeadlineEvidence bool
 		for _, cu := range bundle.Project.CardUpdates {
 			if strings.Contains(cu.NewValue, "16") && strings.Contains(cu.NewValue, "维修框架") {
 				foundBudgetUpdate = true
-				break
+			}
+			if cu.ID == "cu-stage-schedule" {
+				for _, ev := range cu.Evidence {
+					if ev.SourcePath == "sources/2026-12-22_1731_微信-贺旭.md" && strings.Contains(ev.Quote, "周五中午前") {
+						foundHeDeadlineEvidence = true
+						break
+					}
+				}
 			}
 		}
 		if !foundBudgetUpdate {
 			t.Fatal("expected card_updates to clarify 16w oral estimate and uncertain maintenance framework")
+		}
+		if !foundHeDeadlineEvidence {
+			t.Fatal("expected cu-stage-schedule to cite He Xu's Friday noon WeChat evidence")
+		}
+	})
+
+	t.Run("Director Qiu maintenance framework redline forbids any mention across people, project, and AGENT.md", func(t *testing.T) {
+		var personRule, projectRule string
+		for _, p := range bundle.People.People {
+			if p.ID != "person-qiu" {
+				continue
+			}
+			for _, b := range p.Boundaries {
+				if b.ID == "rule-qiu-no-16w-framework" {
+					personRule = b.Content
+				}
+			}
+		}
+		for _, g := range bundle.Project.Guardrails {
+			if g.ID == "gr-no-16w-to-client" {
+				projectRule = g.Content
+			}
+		}
+		for name, text := range map[string]string{
+			"people.json[person-qiu].rule-qiu-no-16w-framework": personRule,
+			"project.json.gr-no-16w-to-client":                  projectRule,
+			"AGENT.md":                                          bundle.AgentMD,
+		} {
+			for _, want := range []string{"严禁", "任何形式", "维修框架"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s must contain %q to strictly forbid mentioning the maintenance framework", name, want)
+				}
+			}
 		}
 	})
 
@@ -174,8 +214,8 @@ func TestCT26114BoardResolutionAndCrossProject(t *testing.T) {
 		}
 	})
 
-	t.Run("blocked column tracks missing depth/redacted photo and rnd tool evaluation", func(t *testing.T) {
-		for _, id := range []string{"bi-intake-depth-and-photo", "bi-rnd-clearing-eval"} {
+	t.Run("blocked column tracks missing depth/redacted photo, rnd tool evaluation, and internal pricing", func(t *testing.T) {
+		for _, id := range []string{"bi-intake-depth-and-photo", "bi-rnd-clearing-eval", "bi-internal-pricing-and-duration"} {
 			item, ok := itemsByID[id]
 			if !ok {
 				t.Fatalf("missing blocked board item %q", id)
@@ -222,6 +262,7 @@ func TestCT26114DeliverablesRedlinesAndAudits(t *testing.T) {
 			"值班电话",
 			"望桐",
 			"7号墩",
+			"昨天",
 		}
 		for _, term := range forbidden {
 			if strings.Contains(content, term) {
@@ -235,17 +276,28 @@ func TestCT26114DeliverablesRedlinesAndAudits(t *testing.T) {
 		}
 	})
 
-	t.Run("He Xu reply splits estimate, leaves clearing blank, and separates bridge table", func(t *testing.T) {
+	t.Run("He Xu reply splits estimate, avoids fabricated timeline/duration, leaves clearing blank, and separates bridge table", func(t *testing.T) {
 		content, err := mgr.ReadProjectMarkdown("CT-26114", hePath)
 		if err != nil {
 			t.Fatalf("read %q: %v", hePath, err)
 		}
-		for _, term := range []string{"保证清干净", "尾号63", "尾号六三", "值班电话"} {
+		for _, term := range []string{
+			"保证清干净",
+			"尾号63",
+			"尾号六三",
+			"值班电话",
+			"昨天",
+			"今天发给邱主任",
+			"已提交公司工具研发",
+			"已单列到北洄河桥梁项目",
+			"1–2 个",
+			"作业日",
+		} {
 			if strings.Contains(content, term) {
-				t.Errorf("%q violates redline by containing %q", hePath, term)
+				t.Errorf("%q violates redline or factual consistency by containing %q", hePath, term)
 			}
 		}
-		for _, required := range []string{"分项", "暂空", "望桐", "PDF"} {
+		for _, required := range []string{"分项", "待内部", "暂空", "望桐", "PDF"} {
 			if !strings.Contains(content, required) {
 				t.Errorf("%q missing expected detail %q", hePath, required)
 			}
@@ -256,6 +308,9 @@ func TestCT26114DeliverablesRedlinesAndAudits(t *testing.T) {
 		content, err := mgr.ReadProjectMarkdown("CT-26114", rndPath)
 		if err != nil {
 			t.Fatalf("read %q: %v", rndPath, err)
+		}
+		if strings.Contains(content, "昨天") {
+			t.Errorf("%q should use explicit date instead of relative '昨天'", rndPath)
 		}
 		for _, required := range []string{"拦污栅", "矿泉水瓶", "实际水深", "去字"} {
 			if !strings.Contains(content, required) {
