@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,11 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"ls",
 		"grep",
 		"rm",
+		"200 行",
+		"truncated",
+		"offset",
+		"expected_version",
+		"create_only",
 		"projects/<project_id>/",
 		"sources/<文件名>.md",
 		"deliverables/<person_id|_shared>/<文件名>.md",
@@ -62,6 +69,8 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"active | on_hold | closed",
 		"active | needs_eval | optional | on_hold",
 		"pending | confirmed | dismissed",
+		"始终保持 \"pending\"",
+		"大小写不敏感唯一",
 		"redline | guideline",
 		"blocked | todo | resolved",
 		"[LOCKED]",
@@ -74,6 +83,9 @@ func TestBuildSystemPrompt(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("BuildSystemPrompt missing required guidance snippet %q", want)
 		}
+	}
+	if strings.Contains(got, "返回带行号的正文") {
+		t.Errorf("BuildSystemPrompt must not claim read returns line-numbered body text")
 	}
 
 	forbiddenSeedTerms := []string{
@@ -114,6 +126,79 @@ func TestNewWorkspaceContextHook_NilManager(t *testing.T) {
 	}
 	if hook != nil {
 		t.Fatalf("expected nil hook on error, got %#v", hook)
+	}
+}
+
+func TestResolveWorkspaceProjectID(t *testing.T) {
+	t.Parallel()
+
+	eriPrjID := store.NewProjectID()
+
+	cases := []struct {
+		name string
+		sess store.Session
+		want string
+	}{
+		{
+			name: "workspace_project_id_wins_over_project_id_and_session",
+			sess: store.Session{
+				ProjectID: eriPrjID,
+				Metadata:  json.RawMessage(`{"workspace_project_id":"CT-26114","project_id":"CT-26110"}`),
+			},
+			want: "CT-26114",
+		},
+		{
+			name: "fallback_to_metadata_project_id_when_workspace_project_id_wrong_type",
+			sess: store.Session{
+				ProjectID: eriPrjID,
+				Metadata:  json.RawMessage(`{"workspace_project_id":123,"project_id":"CT-26110"}`),
+			},
+			want: "CT-26110",
+		},
+		{
+			name: "fallback_to_metadata_project_id_when_workspace_project_id_blank",
+			sess: store.Session{
+				ProjectID: "CT-26107",
+				Metadata:  json.RawMessage(`{"workspace_project_id":"  ","project_id":"CT-26114"}`),
+			},
+			want: "CT-26114",
+		},
+		{
+			name: "fallback_to_session_project_id_on_invalid_metadata_json",
+			sess: store.Session{
+				ProjectID: "CT-26114",
+				Metadata:  json.RawMessage(`{invalid`),
+			},
+			want: "CT-26114",
+		},
+		{
+			name: "eri_internal_prj_id_without_metadata_returns_empty",
+			sess: store.Session{
+				ProjectID: eriPrjID,
+			},
+			want: "",
+		},
+		{
+			name: "direct_workspace_project_id_in_session",
+			sess: store.Session{
+				ProjectID: " CT-26114 ",
+			},
+			want: "CT-26114",
+		},
+		{
+			name: "empty_session_returns_empty",
+			sess: store.Session{},
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ResolveWorkspaceProjectID(tc.sess); got != tc.want {
+				t.Fatalf("ResolveWorkspaceProjectID() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -167,7 +252,7 @@ func TestWorkspaceContextHook_SeedCT26114(t *testing.T) {
 		"projects/CT-26114/project.json",
 		"projects/CT-26114/people.json",
 		"projects/CT-26114/board.json",
-		"projects/CT-26114/AGENT.md",
+		fmt.Sprintf("projects/CT-26114/AGENT.md (%d lines)", readCountLines([]byte(bundle.AgentMD))),
 		"ws-dam-inspection",
 		"ws-intake-clearing",
 		"cu-budget-framework",
@@ -309,6 +394,99 @@ func TestWorkspaceContextHook_CompanyDocsSortedAndAuditBlock(t *testing.T) {
 	}
 }
 
+func TestWorkspaceContextHook_CompanySecurityIsolation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("skips_cross_subdomain_hidden_symlinks_and_binary_files", func(t *testing.T) {
+		t.Parallel()
+		mgr := ctxTestNewSeededManager(t)
+
+		const (
+			secretState  = "SECRET_STATE_DB_TOKEN"
+			secretBinary = "SECRET_BINARY_PAYLOAD"
+		)
+		if err := os.WriteFile(filepath.Join(mgr.DataDir(), "state.db"), []byte(secretState), 0o600); err != nil {
+			t.Fatalf("write state.db: %v", err)
+		}
+
+		companyDir := filepath.Join(mgr.DataDir(), "company")
+		symlinks := map[string]string{
+			"leak-state.md":   "../state.db",
+			"leak-audits.md":  "../projects/CT-26114/.audits.json",
+			"leak-project.md": "../projects/CT-26110/project.json",
+			"leak-dir.md":     "../projects/CT-26114",
+		}
+		for name, target := range symlinks {
+			if err := os.Symlink(target, filepath.Join(companyDir, name)); err != nil {
+				t.Fatalf("Symlink(%s): %v", name, err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(companyDir, "binary-nul.md"), []byte("header\x00"+secretBinary), 0o600); err != nil {
+			t.Fatalf("write binary-nul.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(companyDir, "bad-utf8.md"), []byte{0xff, 0xfe, 'x', 'y'}, 0o600); err != nil {
+			t.Fatalf("write bad-utf8.md: %v", err)
+		}
+
+		hook, err := NewWorkspaceContextHook(mgr)
+		if err != nil {
+			t.Fatalf("NewWorkspaceContextHook: %v", err)
+		}
+		contrib, err := hook.BuildContext(context.Background(), core.ContextHookInput{
+			Session: store.Session{ID: "sess-sec", ProjectID: "CT-26114"},
+		})
+		if err != nil {
+			t.Fatalf("BuildContext: %v", err)
+		}
+		if len(contrib.Layer1Segments) != 3 {
+			t.Fatalf("expected 3 segments, got %d", len(contrib.Layer1Segments))
+		}
+
+		companySeg := contrib.Layer1Segments[0]
+		if !strings.Contains(companySeg, "### company/product-manual.md") {
+			t.Errorf("company segment missing legitimate product-manual.md")
+		}
+		for _, forbidden := range []string{
+			"leak-state.md",
+			"leak-audits.md",
+			"leak-project.md",
+			"leak-dir.md",
+			"binary-nul.md",
+			"bad-utf8.md",
+			secretState,
+			secretBinary,
+			"rule-qiu-no-16w-framework",
+		} {
+			if strings.Contains(companySeg, forbidden) {
+				t.Errorf("company segment leaked forbidden content %q", forbidden)
+			}
+		}
+	})
+
+	t.Run("rejects_symlinked_company_directory", func(t *testing.T) {
+		t.Parallel()
+		mgr, err := workspace.New(t.TempDir())
+		if err != nil {
+			t.Fatalf("workspace.New: %v", err)
+		}
+		targetDir := filepath.Join(mgr.DataDir(), "projects")
+		if err := os.MkdirAll(targetDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink(targetDir, filepath.Join(mgr.DataDir(), "company")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		hook, err := NewWorkspaceContextHook(mgr)
+		if err != nil {
+			t.Fatalf("NewWorkspaceContextHook: %v", err)
+		}
+		if _, err := hook.BuildContext(context.Background(), core.ContextHookInput{}); !errors.Is(err, ErrPathOutsideScope) {
+			t.Fatalf("expected ErrPathOutsideScope for symlinked company dir, got %v", err)
+		}
+	})
+}
+
 func TestWorkspaceContextHook_LiveSyncAndLockedMarkers(t *testing.T) {
 	t.Parallel()
 
@@ -394,7 +572,7 @@ func TestWorkspaceContextHook_GracefulDegradationAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("missing_project_dir_degrades_without_error", func(t *testing.T) {
+	t.Run("missing_project_dir_degrades_without_error_or_current_marker", func(t *testing.T) {
 		t.Parallel()
 		mgr := ctxTestNewSeededManager(t)
 		hook, err := NewWorkspaceContextHook(mgr)
@@ -402,15 +580,47 @@ func TestWorkspaceContextHook_GracefulDegradationAndErrors(t *testing.T) {
 			t.Fatalf("NewWorkspaceContextHook: %v", err)
 		}
 		contrib, err := hook.BuildContext(context.Background(), core.ContextHookInput{
-			Session: store.Session{ID: "sess-missing", ProjectID: "CT-99999"},
+			Session: store.Session{
+				ID:        "sess-missing",
+				ProjectID: store.NewProjectID(),
+				Metadata:  json.RawMessage(`{"workspace_project_id":"CT-99999"}`),
+			},
 		})
 		if err != nil {
 			t.Fatalf("BuildContext: %v", err)
 		}
 		if len(contrib.Layer1Segments) != 2 {
-			t.Fatalf("expected 2 segments on ErrNotFound, got %d", len(contrib.Layer1Segments))
+			t.Fatalf("expected 2 segments on deleted project dir, got %d", len(contrib.Layer1Segments))
+		}
+		if strings.Contains(contrib.Layer1Segments[1], "[CURRENT]") {
+			t.Errorf("index must not mark [CURRENT] when active project dir is missing:\n%s", contrib.Layer1Segments[1])
 		}
 	})
+
+	for _, missingFile := range []string{"project.json", "people.json", "board.json"} {
+		t.Run("missing_core_file_"+missingFile+"_returns_error", func(t *testing.T) {
+			t.Parallel()
+			mgr := ctxTestNewSeededManager(t)
+			target, err := mgr.ResolvePath(filepath.Join("projects", "CT-26114", missingFile))
+			if err != nil {
+				t.Fatalf("ResolvePath: %v", err)
+			}
+			if err := os.Remove(target); err != nil {
+				t.Fatalf("Remove(%s): %v", missingFile, err)
+			}
+
+			hook, err := NewWorkspaceContextHook(mgr)
+			if err != nil {
+				t.Fatalf("NewWorkspaceContextHook: %v", err)
+			}
+			_, err = hook.BuildContext(context.Background(), core.ContextHookInput{
+				Session: store.Session{ID: "sess-corrupt", ProjectID: "CT-26114"},
+			})
+			if !errors.Is(err, workspace.ErrNotFound) {
+				t.Fatalf("expected workspace.ErrNotFound when %s is missing from existing project dir, got %v", missingFile, err)
+			}
+		})
+	}
 
 	t.Run("corrupted_project_json_returns_error", func(t *testing.T) {
 		t.Parallel()
@@ -471,6 +681,104 @@ func TestWorkspaceContextHook_GracefulDegradationAndErrors(t *testing.T) {
 	})
 }
 
+func TestWorkspaceContextHook_ConcurrentReadWriteRace(t *testing.T) {
+	t.Parallel()
+
+	mgr := ctxTestNewSeededManager(t)
+	hook, err := NewWorkspaceContextHook(mgr)
+	if err != nil {
+		t.Fatalf("NewWorkspaceContextHook: %v", err)
+	}
+
+	origManual, err := mgr.ReadCompanyManual()
+	if err != nil {
+		t.Fatalf("ReadCompanyManual: %v", err)
+	}
+	origProj, err := mgr.ReadProject("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadProject: %v", err)
+	}
+	origBoard, err := mgr.ReadBoard("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+
+	const (
+		readers    = 4
+		iterations = 20
+	)
+	var (
+		wg    sync.WaitGroup
+		errCh = make(chan error, (readers+3)*iterations)
+	)
+
+	for r := range readers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range iterations {
+				contrib, berr := hook.BuildContext(context.Background(), core.ContextHookInput{
+					Session: store.Session{ID: fmt.Sprintf("sess-%d", id), ProjectID: "CT-26114"},
+					StepNo:  i + 1,
+				})
+				if berr != nil {
+					errCh <- fmt.Errorf("reader %d iter %d: %w", id, i, berr)
+					return
+				}
+				if len(contrib.Layer1Segments) != 3 {
+					errCh <- fmt.Errorf("reader %d iter %d: got %d segments, want 3", id, i, len(contrib.Layer1Segments))
+					return
+				}
+				if !strings.Contains(contrib.Layer1Segments[2], "gr-no-16w-to-client [REDLINE]") {
+					errCh <- fmt.Errorf("reader %d iter %d: missing redline guardrail", id, i)
+					return
+				}
+			}
+		}(r)
+	}
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			p := origProj
+			p.Stage = fmt.Sprintf("阶段同步-%02d", i)
+			if serr := mgr.SaveProject("CT-26114", p); serr != nil {
+				errCh <- fmt.Errorf("SaveProject iter %d: %w", i, serr)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			b := origBoard
+			items := append([]workspace.BoardItem(nil), origBoard.Items...)
+			items[0].Deadline = fmt.Sprintf("第%d轮核实前", i)
+			b.Items = items
+			if serr := mgr.SaveBoard("CT-26114", b); serr != nil {
+				errCh <- fmt.Errorf("SaveBoard iter %d: %w", i, serr)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			if serr := mgr.WriteCompanyManual(fmt.Sprintf("%s\n<!-- rev %d -->\n", strings.TrimSpace(origManual), i)); serr != nil {
+				errCh <- fmt.Errorf("WriteCompanyManual iter %d: %w", i, serr)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for cerr := range errCh {
+		t.Error(cerr)
+	}
+}
+
 func TestRenderProjectBrief_DeterministicAndPeers(t *testing.T) {
 	t.Parallel()
 
@@ -513,6 +821,9 @@ func TestRenderProjectBrief_DeterministicAndPeers(t *testing.T) {
 	outB := RenderProjectBrief(bundleB, peersB)
 	if outA != outB {
 		t.Fatalf("RenderProjectBrief is not deterministic across input orderings:\n--- A ---\n%s\n--- B ---\n%s", outA, outB)
+	}
+	if !strings.Contains(outA, "projects/CT-30001/AGENT.md (未创建)") {
+		t.Errorf("expected AGENT.md (未创建) label when AgentMD is empty:\n%s", outA)
 	}
 	if strings.Contains(outA, "应被过滤的当前项目") {
 		t.Errorf("peers section must exclude current project")
@@ -593,11 +904,15 @@ func TestWorkspaceContextHook_CoreRuntimeReplayIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
+	metaBytes, err := json.Marshal(map[string]string{SessionMetadataKeyWorkspaceProjectID: "CT-26114"})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
 	sess, err := st.CreateSession(ctx, store.Session{
 		ProjectID:   prj.ID,
 		Title:       "CT-26114",
 		ActiveModel: "mock/replay-v1",
-		Metadata:    json.RawMessage(`{"workspace_project_id":"CT-26114"}`),
+		Metadata:    metaBytes,
 	})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)

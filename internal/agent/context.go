@@ -13,7 +13,14 @@ import (
 	"github.com/wax0629/cangting-agent/internal/workspace"
 	"github.com/wax0629/eri/pkg/core"
 	"github.com/wax0629/eri/pkg/core/store"
+	"github.com/wax0629/eri/pkg/tools"
 )
+
+// SessionMetadataKeyWorkspaceProjectID is the Session.Metadata JSON key used to bind an Eri session
+// to a Cangting workspace project ID when Eri's projects.id FK requires "prj_<24hex>".
+const SessionMetadataKeyWorkspaceProjectID = "workspace_project_id"
+
+const ctxSessionMetadataKeyProjectID = "project_id"
 
 type ctxWorkspaceHook struct {
 	mgr *workspace.Manager
@@ -33,39 +40,82 @@ func NewWorkspaceContextHook(mgr *workspace.Manager) (core.ContextHook, error) {
 	return &ctxWorkspaceHook{mgr: mgr}, nil
 }
 
-func (h *ctxWorkspaceHook) BuildContext(ctx context.Context, in core.ContextHookInput) (core.ContextContribution, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return core.ContextContribution{}, err
+// ResolveWorkspaceProjectID extracts the bound Cangting workspace project ID from sess.
+// It prefers Session.Metadata["workspace_project_id"], falls back to Session.Metadata["project_id"],
+// and finally falls back to sess.ProjectID unless sess.ProjectID is an internal Eri "prj_<24hex>" key.
+func ResolveWorkspaceProjectID(sess store.Session) string {
+	if len(sess.Metadata) > 0 {
+		var meta map[string]any
+		if err := json.Unmarshal(sess.Metadata, &meta); err == nil {
+			for _, key := range []string{SessionMetadataKeyWorkspaceProjectID, ctxSessionMetadataKeyProjectID} {
+				if raw, ok := meta[key].(string); ok {
+					if id := strings.TrimSpace(raw); id != "" {
+						return id
+					}
+				}
+			}
 		}
 	}
+	id := strings.TrimSpace(sess.ProjectID)
+	if id == "" || store.ValidateID(id, store.IDPrefixProject) == nil {
+		return ""
+	}
+	return id
+}
 
-	docs, err := ctxLoadCompanyDocs(h.mgr)
+func (h *ctxWorkspaceHook) BuildContext(ctx context.Context, in core.ContextHookInput) (core.ContextContribution, error) {
+	ctx = readNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return core.ContextContribution{}, err
+	}
+
+	docs, err := ctxLoadCompanyDocs(ctx, h.mgr)
 	if err != nil {
 		return core.ContextContribution{}, err
 	}
 
-	projects, err := h.mgr.ListProjects()
-	if err != nil {
-		return core.ContextContribution{}, err
-	}
-
-	activeProjectID := ctxResolveProjectID(in.Session)
-	segments := make([]string, 0, 3)
-	if companySeg := ctxRenderCompanyDocs(docs); companySeg != "" {
-		segments = append(segments, companySeg)
-	}
-	segments = append(segments, ctxRenderProjectIndex(projects, activeProjectID))
-
+	activeProjectID := ResolveWorkspaceProjectID(in.Session)
+	var (
+		hasActiveBundle  bool
+		activeBundle     workspace.ProjectBundle
+		missingProjectID string
+	)
 	if activeProjectID != "" {
 		bundle, err := h.mgr.GetProjectBundle(activeProjectID)
 		if err != nil {
 			if !errors.Is(err, workspace.ErrNotFound) {
 				return core.ContextContribution{}, err
 			}
+			dirMissing, checkErr := ctxIsProjectDirMissing(h.mgr, activeProjectID)
+			if checkErr != nil {
+				return core.ContextContribution{}, checkErr
+			}
+			if !dirMissing {
+				return core.ContextContribution{}, err
+			}
+			missingProjectID = activeProjectID
+			activeProjectID = ""
 		} else {
-			segments = append(segments, RenderProjectBrief(bundle, nil))
+			activeBundle = bundle
+			hasActiveBundle = true
 		}
+	}
+
+	projects, err := h.mgr.ListProjects()
+	if err != nil {
+		return core.ContextContribution{}, err
+	}
+	if missingProjectID != "" {
+		projects = ctxFilterOutProject(projects, missingProjectID)
+	}
+
+	segments := make([]string, 0, 3)
+	if companySeg := ctxRenderCompanyDocs(docs); companySeg != "" {
+		segments = append(segments, companySeg)
+	}
+	segments = append(segments, ctxRenderProjectIndex(projects, activeProjectID))
+	if hasActiveBundle {
+		segments = append(segments, RenderProjectBrief(activeBundle, nil))
 	}
 
 	return core.ContextContribution{
@@ -78,6 +128,13 @@ func (h *ctxWorkspaceHook) BuildContext(ctx context.Context, in core.ContextHook
 func RenderProjectBrief(bundle workspace.ProjectBundle, peers []workspace.Project) string {
 	var b strings.Builder
 	p := bundle.Project
+
+	agentMDLabel := path.Join("projects", p.ID, "AGENT.md")
+	if strings.TrimSpace(bundle.AgentMD) == "" {
+		agentMDLabel += " (未创建)"
+	} else {
+		agentMDLabel += fmt.Sprintf(" (%d lines)", readCountLines([]byte(bundle.AgentMD)))
+	}
 
 	fmt.Fprintf(&b, "## 当前项目紧凑业务简报：%s｜%s\n", ctxOneLine(p.ID), ctxOneLine(p.Name))
 	fmt.Fprintf(
@@ -95,7 +152,7 @@ func RenderProjectBrief(bundle workspace.ProjectBundle, peers []workspace.Projec
 		path.Join("projects", p.ID, "project.json"),
 		path.Join("projects", p.ID, "people.json"),
 		path.Join("projects", p.ID, "board.json"),
-		path.Join("projects", p.ID, "AGENT.md"),
+		agentMDLabel,
 	)
 
 	ctxRenderWorkstreams(&b, p.Workstreams)
@@ -110,58 +167,91 @@ func RenderProjectBrief(bundle workspace.ProjectBundle, peers []workspace.Projec
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func ctxLoadCompanyDocs(mgr *workspace.Manager) ([]ctxCompanyDoc, error) {
-	companyDir, err := mgr.ResolvePath("company")
+func ctxIsProjectDirMissing(mgr *workspace.Manager, projectID string) (bool, error) {
+	projectDir, err := mgr.ResolvePath(path.Join("projects", projectID))
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(projectDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return true, nil
+		}
+		return false, fmt.Errorf("agent: lstat project dir %q: %w", projectID, err)
+	}
+	return false, nil
+}
+
+func ctxFilterOutProject(projects []workspace.ProjectSummary, excludedID string) []workspace.ProjectSummary {
+	out := make([]workspace.ProjectSummary, 0, len(projects))
+	for _, proj := range projects {
+		if proj.ID == excludedID {
+			continue
+		}
+		out = append(out, proj)
+	}
+	return out
+}
+
+func ctxLoadCompanyDocs(ctx context.Context, mgr *workspace.Manager) ([]ctxCompanyDoc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	companyAbs, canonCompany, err := readResolveVisiblePath(mgr, "company")
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(companyDir)
+	linfo, err := os.Lstat(companyAbs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("agent: read company dir: %w", err)
+		return nil, fmt.Errorf("agent: stat company dir: %w", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: directory symlink company is not allowed", ErrPathOutsideScope)
+	}
+	if !linfo.IsDir() {
+		return nil, fmt.Errorf("agent: company path is not a directory")
 	}
 
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if IsHiddenSegment(name) || !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		names = append(names, name)
+	root, err := os.OpenRoot(mgr.DataDir())
+	if err != nil {
+		return nil, fmt.Errorf("agent: open workspace root: %w", err)
 	}
-	slices.Sort(names)
+	defer func() { _ = root.Close() }()
 
-	docs := make([]ctxCompanyDoc, 0, len(names))
-	for _, name := range names {
-		relPath := path.Join("company", name)
-		absPath, err := mgr.ResolvePath(relPath)
-		if err != nil {
-			return nil, err
+	var docs []ctxCompanyDoc
+	err = readWalkVisibleDir(ctx, mgr, companyAbs, canonCompany, "company", 1, func(entry readWalkEntry) (bool, bool, error) {
+		if entry.info.IsDir() {
+			return false, false, nil
 		}
-		info, err := os.Stat(absPath)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+		if !strings.HasSuffix(entry.displayRel, ".md") {
+			return false, false, nil
+		}
+		if entry.info.Size() > readMaxFileBytes {
+			return false, false, nil
+		}
+		data, _, rerr := readVisibleFileBytes(root, entry.canonRel, entry.displayRel)
+		if rerr != nil {
+			var tooLargeErr readFileTooLargeError
+			if errors.Is(rerr, os.ErrNotExist) ||
+				errors.As(rerr, &tooLargeErr) ||
+				errors.Is(rerr, tools.ErrInvalidResourceTarget) {
+				return false, false, nil
 			}
-			return nil, fmt.Errorf("agent: stat %s: %w", relPath, err)
+			return false, false, rerr
 		}
-		if info.IsDir() {
-			continue
-		}
-		//nolint:gosec // Path is canonicalized and confined to workspace root by mgr.ResolvePath.
-		data, err := os.ReadFile(absPath)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("agent: read %s: %w", relPath, err)
+		if readIsBinaryOrInvalidUTF8(data) {
+			return false, false, nil
 		}
 		docs = append(docs, ctxCompanyDoc{
-			relPath: relPath,
+			relPath: entry.displayRel,
 			content: strings.TrimSpace(string(data)),
 		})
+		return false, false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return docs, nil
 }
@@ -514,26 +604,4 @@ func ctxFallbackDash(s string) string {
 		return cleaned
 	}
 	return "-"
-}
-
-type ctxSessionMetadata struct {
-	WorkspaceProjectID string `json:"workspace_project_id"`
-	ProjectID          string `json:"project_id"`
-}
-
-// ctxResolveProjectID prefers workspace_project_id/project_id in Session.Metadata because
-// Eri's SQLite projects.id FK requires "prj_<24hex>", then falls back to Session.ProjectID.
-func ctxResolveProjectID(sess store.Session) string {
-	if len(sess.Metadata) > 0 {
-		var meta ctxSessionMetadata
-		if err := json.Unmarshal(sess.Metadata, &meta); err == nil {
-			if id := strings.TrimSpace(meta.WorkspaceProjectID); id != "" {
-				return id
-			}
-			if id := strings.TrimSpace(meta.ProjectID); id != "" {
-				return id
-			}
-		}
-	}
-	return strings.TrimSpace(sess.ProjectID)
 }
