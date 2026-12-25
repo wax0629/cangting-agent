@@ -21,17 +21,37 @@ import (
 )
 
 const (
-	guardProjectsDir     = "projects"
-	guardCompanyDir      = "company"
-	guardSourcesDir      = "sources"
-	guardDeliverablesDir = "deliverables"
-	guardAgentMDFile     = "AGENT.md"
-	guardProjectJSON     = "project.json"
-	guardPeopleJSON      = "people.json"
-	guardBoardJSON       = "board.json"
-	guardAuditsJSON      = ".audits.json"
-	guardLastDiffJSON    = ".last_diff.json"
+	guardProjectsDir       = "projects"
+	guardCompanyDir        = "company"
+	guardSourcesDir        = "sources"
+	guardDeliverablesDir   = "deliverables"
+	guardAgentMDFile       = "AGENT.md"
+	guardProjectJSON       = "project.json"
+	guardPeopleJSON        = "people.json"
+	guardBoardJSON         = "board.json"
+	guardAuditsJSON        = ".audits.json"
+	guardLastDiffJSON      = ".last_diff.json"
+	noticeNoCompanyManual  = "notice_company_manual_missing"
+	noticeNoManualSummary  = "公司产品手册缺失提示"
+	noticeNoManualNoteText = "未找到 company/product-manual.md，本次仅依据项目守则与个人沟通边界审校；请补充公司产品手册或由用户确认无需手册"
 )
+
+var (
+	workspaceLocksMu sync.Mutex
+	workspaceLocks   = map[string]*sync.RWMutex{}
+)
+
+func lockForWorkspace(dataDir string) *sync.RWMutex {
+	workspaceLocksMu.Lock()
+	defer workspaceLocksMu.Unlock()
+
+	if mu, ok := workspaceLocks[dataDir]; ok {
+		return mu
+	}
+	mu := &sync.RWMutex{}
+	workspaceLocks[dataDir] = mu
+	return mu
+}
 
 // Option configures a Guard instance.
 type Option func(*Guard)
@@ -51,7 +71,7 @@ type Guard struct {
 	mgr      *workspace.Manager
 	reviewer Reviewer
 	now      func() time.Time
-	mu       sync.RWMutex
+	mu       *sync.RWMutex
 }
 
 // New constructs a Guard backed by mgr and an optional outbound deliverable reviewer.
@@ -63,6 +83,7 @@ func New(mgr *workspace.Manager, reviewer Reviewer, opts ...Option) (*Guard, err
 		mgr:      mgr,
 		reviewer: reviewer,
 		now:      time.Now,
+		mu:       lockForWorkspace(mgr.DataDir()),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -89,6 +110,7 @@ type resolvedTarget struct {
 	relPath        string
 	projectRelPath string
 	absPath        string
+	subParts       []string
 }
 
 // CheckTargetAllowed performs a side-effect-free preflight check on whether an agent may write or edit relPath.
@@ -106,6 +128,10 @@ func (g *Guard) Write(ctx context.Context, req WriteRequest) (MutationResult, er
 		return MutationResult{}, err
 	}
 
+	if isDeliverablePathCandidate(req.RelPath) {
+		return g.executeDeliverableWrite(ctx, req)
+	}
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -120,13 +146,17 @@ func (g *Guard) Write(ctx context.Context, req WriteRequest) (MutationResult, er
 	if req.CreateOnly && exists {
 		return MutationResult{}, fmt.Errorf("%w: %s already exists", workspace.ErrAlreadyExists, target.relPath)
 	}
-	return g.validateAndCommit(ctx, target, req.Content, !exists, 0)
+	return g.commitNonDeliverable(target, req.Content, !exists, 0)
 }
 
 // Edit applies exact text replacement in memory and runs the same validation and commit pipeline as Write.
 func (g *Guard) Edit(ctx context.Context, req EditRequest) (MutationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return MutationResult{}, err
+	}
+
+	if isDeliverablePathCandidate(req.RelPath) {
+		return g.executeDeliverableEdit(ctx, req)
 	}
 
 	g.mu.Lock()
@@ -140,46 +170,321 @@ func (g *Guard) Edit(ctx context.Context, req EditRequest) (MutationResult, erro
 	if err != nil {
 		return MutationResult{}, err
 	}
-	if req.OldText == "" {
-		return MutationResult{}, fmt.Errorf("%w: edit old_text must not be empty", ErrValidationFailed)
-	}
-	if req.OldText == req.NewText {
-		return MutationResult{}, fmt.Errorf("%w: edit old_text and new_text must differ", ErrValidationFailed)
-	}
-	if !exists {
-		return MutationResult{}, fmt.Errorf("%w: %s", workspace.ErrNotFound, target.relPath)
-	}
-
-	existing, err := g.readManagedText(target)
+	candidate, replacements, _, err := g.prepareEditCandidate(target, exists, req)
 	if err != nil {
 		return MutationResult{}, err
 	}
+	return g.commitNonDeliverable(target, candidate, false, replacements)
+}
 
-	matches := strings.Count(existing, req.OldText)
-	if matches == 0 {
-		return MutationResult{}, fmt.Errorf(
+func (g *Guard) prepareEditCandidate(
+	target resolvedTarget,
+	exists bool,
+	req EditRequest,
+) (candidate string, replacements int, existing string, err error) {
+	if req.OldText == "" {
+		return "", 0, "", fmt.Errorf("%w: edit old_text must not be empty", ErrValidationFailed)
+	}
+	if req.OldText == req.NewText {
+		return "", 0, "", fmt.Errorf("%w: edit old_text and new_text must differ", ErrValidationFailed)
+	}
+	if !exists {
+		return "", 0, "", fmt.Errorf("%w: %s", workspace.ErrNotFound, target.relPath)
+	}
+
+	existing, err = g.readManagedText(target)
+	if err != nil {
+		return "", 0, "", err
+	}
+
+	if req.ReplaceAll {
+		matches := strings.Count(existing, req.OldText)
+		if matches == 0 {
+			return "", 0, "", fmt.Errorf(
+				"%w: edit target text not found in %s; re-read the file and provide an exact snippet",
+				ErrValidationFailed, target.relPath,
+			)
+		}
+		return strings.ReplaceAll(existing, req.OldText, req.NewText), matches, existing, nil
+	}
+
+	overlapMatches := countOverlappingMatches(existing, req.OldText)
+	if overlapMatches == 0 {
+		return "", 0, "", fmt.Errorf(
 			"%w: edit target text not found in %s; re-read the file and provide an exact snippet",
 			ErrValidationFailed, target.relPath,
 		)
 	}
-	if !req.ReplaceAll && matches > 1 {
-		return MutationResult{}, fmt.Errorf(
+	if overlapMatches > 1 {
+		return "", 0, "", fmt.Errorf(
 			"%w: edit target text has ambiguous match (%d occurrences) in %s; include more surrounding context or set replace_all=true",
-			ErrValidationFailed, matches, target.relPath,
+			ErrValidationFailed, overlapMatches, target.relPath,
+		)
+	}
+	return strings.Replace(existing, req.OldText, req.NewText, 1), 1, existing, nil
+}
+
+type deliverableSnapshot struct {
+	target        resolvedTarget
+	existedBefore bool
+	existingText  string
+	candidate     string
+	replacements  int
+	recipientID   string
+	input         FirewallReviewInput
+	manualMissing bool
+}
+
+func (g *Guard) executeDeliverableWrite(ctx context.Context, req WriteRequest) (MutationResult, error) {
+	snap, err := g.captureDeliverableWriteSnapshot(req)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	return g.runDeliverableCommit(ctx, req.RelPath, false, req.CreateOnly, snap)
+}
+
+func (g *Guard) executeDeliverableEdit(ctx context.Context, req EditRequest) (MutationResult, error) {
+	snap, err := g.captureDeliverableEditSnapshot(req)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	return g.runDeliverableCommit(ctx, req.RelPath, true, false, snap)
+}
+
+func (g *Guard) captureDeliverableWriteSnapshot(req WriteRequest) (deliverableSnapshot, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	target, exists, err := g.prepareTarget(req.RelPath, false)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+	if req.CreateOnly && exists {
+		return deliverableSnapshot{}, fmt.Errorf("%w: %s already exists", workspace.ErrAlreadyExists, target.relPath)
+	}
+
+	var existingText string
+	if exists {
+		existingText, err = g.readManagedText(target)
+		if err != nil {
+			return deliverableSnapshot{}, err
+		}
+	}
+
+	return g.buildDeliverableSnapshot(target, exists, existingText, req.Content, 0)
+}
+
+func (g *Guard) captureDeliverableEditSnapshot(req EditRequest) (deliverableSnapshot, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	target, exists, err := g.prepareTarget(req.RelPath, true)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+	candidate, replacements, existingText, err := g.prepareEditCandidate(target, exists, req)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+
+	return g.buildDeliverableSnapshot(target, true, existingText, candidate, replacements)
+}
+
+func (g *Guard) buildDeliverableSnapshot(
+	target resolvedTarget,
+	existedBefore bool,
+	existingText string,
+	candidate string,
+	replacements int,
+) (deliverableSnapshot, error) {
+	if err := validatePureMarkdown(candidate); err != nil {
+		return deliverableSnapshot{}, err
+	}
+
+	people, err := g.readPeopleOrEmpty(target.projectID)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+	recipientID, err := workspace.ValidateDeliverableRelPath(target.projectRelPath, people)
+	if err != nil {
+		return deliverableSnapshot{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
+	}
+
+	if g.reviewer == nil {
+		return deliverableSnapshot{}, fmt.Errorf("%w: outbound reviewer is nil", ErrReviewerUnavailable)
+	}
+
+	input, manualMissing, err := g.buildOutboundInput(target.projectID, target.projectRelPath, recipientID, people, candidate)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+
+	return deliverableSnapshot{
+		target:        target,
+		existedBefore: existedBefore,
+		existingText:  existingText,
+		candidate:     candidate,
+		replacements:  replacements,
+		recipientID:   recipientID,
+		input:         input,
+		manualMissing: manualMissing,
+	}, nil
+}
+
+// runDeliverableCommit runs the external reviewer outside the workspace lock and re-verifies all
+// workspace inputs under the write lock before committing, preventing stale audits or dangling refs.
+func (g *Guard) runDeliverableCommit(
+	ctx context.Context,
+	rawRelPath string,
+	isEdit bool,
+	createOnly bool,
+	snap deliverableSnapshot,
+) (MutationResult, error) {
+	verdict, err := g.reviewer.ReviewDeliverable(ctx, snap.input)
+	if err != nil {
+		return MutationResult{}, fmt.Errorf("%w: %w", ErrReviewerUnavailable, err)
+	}
+	if rejectErr := evaluateOutboundVerdict(snap.target.projectRelPath, snap.input, verdict); rejectErr != nil {
+		return MutationResult{}, rejectErr
+	}
+
+	if err := ctx.Err(); err != nil {
+		return MutationResult{}, err
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return MutationResult{}, err
+	}
+
+	target, existsNow, err := g.prepareTarget(rawRelPath, isEdit)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	if createOnly && existsNow {
+		return MutationResult{}, fmt.Errorf("%w: %s already exists", workspace.ErrAlreadyExists, target.relPath)
+	}
+	if isEdit && !existsNow {
+		return MutationResult{}, fmt.Errorf("%w: %s", workspace.ErrNotFound, target.relPath)
+	}
+	if existsNow != snap.existedBefore {
+		return MutationResult{}, fmt.Errorf(
+			"%w: %s changed on disk during outbound review; re-read the workspace and retry",
+			ErrValidationFailed, target.relPath,
+		)
+	}
+	if existsNow {
+		currentText, rerr := g.readManagedText(target)
+		if rerr != nil {
+			return MutationResult{}, rerr
+		}
+		if currentText != snap.existingText {
+			return MutationResult{}, fmt.Errorf(
+				"%w: %s was modified on disk during outbound review; re-read the file and retry",
+				ErrValidationFailed, target.relPath,
+			)
+		}
+	}
+
+	people, err := g.readPeopleOrEmpty(target.projectID)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	recipientID, err := workspace.ValidateDeliverableRelPath(target.projectRelPath, people)
+	if err != nil {
+		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
+	}
+	latestInput, latestManualMissing, err := g.buildOutboundInput(target.projectID, target.projectRelPath, recipientID, people, snap.candidate)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	if recipientID != snap.recipientID || latestManualMissing != snap.manualMissing || !outboundInputsEqual(snap.input, latestInput) {
+		return MutationResult{}, fmt.Errorf(
+			"%w: workspace rules, recipient profile, or manual changed during outbound review for %s; retry with updated context",
+			ErrValidationFailed, target.relPath,
 		)
 	}
 
-	var candidate string
-	var replacements int
-	if req.ReplaceAll {
-		candidate = strings.ReplaceAll(existing, req.OldText, req.NewText)
-		replacements = matches
-	} else {
-		candidate = strings.Replace(existing, req.OldText, req.NewText, 1)
-		replacements = 1
+	audits, err := g.mgr.ReadAudits(target.projectID)
+	if err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			return MutationResult{}, err
+		}
+		audits = workspace.AuditsFile{Records: map[string]workspace.FirewallAuditRecord{}}
+	}
+	if audits.Records == nil {
+		audits.Records = map[string]workspace.FirewallAuditRecord{}
 	}
 
-	return g.validateAndCommit(ctx, target, candidate, false, replacements)
+	checks := make([]workspace.FirewallRuleCheck, len(verdict.Checks))
+	copy(checks, verdict.Checks)
+	if latestManualMissing && !hasCheckRuleID(checks, noticeNoCompanyManual) {
+		checks = append(checks, workspace.FirewallRuleCheck{
+			RuleID:      noticeNoCompanyManual,
+			RuleSummary: noticeNoManualSummary,
+			Passed:      true,
+			Note:        noticeNoManualNoteText,
+		})
+	}
+	record := workspace.FirewallAuditRecord{
+		CheckedAt:   g.now().UTC().Format(time.RFC3339),
+		RecipientID: recipientID,
+		Passed:      true,
+		Checks:      checks,
+	}
+	audits.Records[target.projectRelPath] = record
+
+	if err := g.mgr.WriteProjectMarkdown(target.projectID, target.projectRelPath, snap.candidate); err != nil {
+		return MutationResult{}, err
+	}
+
+	if saveErr := g.mgr.SaveAudits(target.projectID, audits); saveErr != nil {
+		rollbackErr := g.rollbackDeliverableBody(target, snap.existedBefore, snap.existingText)
+		if rollbackErr != nil {
+			return MutationResult{}, errors.Join(
+				saveErr,
+				fmt.Errorf("guard: rollback %s failed: %w", target.relPath, rollbackErr),
+			)
+		}
+		return MutationResult{}, saveErr
+	}
+
+	recordCopy := record
+	recordCopy.Checks = slices.Clone(record.Checks)
+	return MutationResult{
+		RelPath:      target.relPath,
+		Created:      !snap.existedBefore,
+		BytesWritten: len(snap.candidate),
+		TotalLines:   countTextLines(snap.candidate),
+		Replacements: snap.replacements,
+		AuditRecord:  &recordCopy,
+	}, nil
+}
+
+func (g *Guard) rollbackDeliverableBody(target resolvedTarget, existedBefore bool, existingText string) error {
+	if !existedBefore {
+		err := g.mgr.DeleteProjectMarkdown(target.projectID, target.projectRelPath)
+		if errors.Is(err, workspace.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return g.mgr.WriteProjectMarkdown(target.projectID, target.projectRelPath, existingText)
+}
+
+func isDeliverablePathCandidate(relPath string) bool {
+	parts, err := splitManagedParts(relPath)
+	if err != nil {
+		return false
+	}
+	return len(parts) == 5 &&
+		parts[0] == guardProjectsDir &&
+		isSafeProjectID(parts[1]) &&
+		parts[2] == guardDeliverablesDir &&
+		isSafeBucketSegment(parts[3]) &&
+		isValidMarkdownName(parts[4])
 }
 
 func (g *Guard) prepareTarget(relPath string, isEdit bool) (resolvedTarget, bool, error) {
@@ -207,9 +512,21 @@ func (g *Guard) prepareTarget(relPath string, isEdit bool) (resolvedTarget, bool
 		return resolvedTarget{}, false, fmt.Errorf("%w: %w: target escapes project %q", ErrReadOnlyTarget, workspace.ErrPathEscape, target.projectID)
 	}
 
-	exists, err := inspectTargetFile(target.absPath, target.relPath)
+	exists, aliasConflict, err := inspectExactCasePath(projectDir, target.subParts, target.relPath)
 	if err != nil {
 		return resolvedTarget{}, false, err
+	}
+	if aliasConflict != "" {
+		if target.kind == targetKindSource {
+			return resolvedTarget{}, false, fmt.Errorf(
+				"%w: %s collides with existing %q differing only by case; append a distinct sources/<name>.md filename instead",
+				ErrSourceImmutable, target.relPath, aliasConflict,
+			)
+		}
+		return resolvedTarget{}, false, fmt.Errorf(
+			"%w: %s conflicts with existing path component %q differing only by case; use exact casing",
+			ErrValidationFailed, target.relPath, aliasConflict,
+		)
 	}
 
 	if target.kind == targetKindSource && (isEdit || exists) {
@@ -267,6 +584,7 @@ func classifyTarget(parts []string, canonicalRel, absPath string) (resolvedTarge
 		relPath:        canonicalRel,
 		projectRelPath: projectRel,
 		absPath:        absPath,
+		subParts:       slices.Clone(sub),
 	}
 
 	switch len(sub) {
@@ -307,6 +625,28 @@ func classifyTarget(parts []string, canonicalRel, absPath string) (resolvedTarge
 }
 
 func (g *Guard) ensureProjectDirExists(projectID string) (string, error) {
+	projectsRoot, err := g.mgr.ResolvePath(guardProjectsDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrReadOnlyTarget, err)
+	}
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %w: project %q does not exist", ErrReadOnlyTarget, workspace.ErrNotFound, projectID)
+		}
+		return "", fmt.Errorf("guard: read projects dir: %w", err)
+	}
+	exactFound := false
+	for _, entry := range entries {
+		if entry.Name() == projectID {
+			exactFound = true
+			break
+		}
+	}
+	if !exactFound {
+		return "", fmt.Errorf("%w: %w: project %q does not exist", ErrReadOnlyTarget, workspace.ErrNotFound, projectID)
+	}
+
 	projectDir, err := g.mgr.ResolvePath(path.Join(guardProjectsDir, projectID))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrReadOnlyTarget, err)
@@ -324,26 +664,67 @@ func (g *Guard) ensureProjectDirExists(projectID string) (string, error) {
 	return projectDir, nil
 }
 
+// inspectExactCasePath verifies directory entries segment-by-segment so case-insensitive filesystems
+// cannot alias distinct paths or person buckets onto the same physical file.
+func inspectExactCasePath(baseDir string, subParts []string, relPath string) (exists bool, aliasConflict string, err error) {
+	cur := baseDir
+	for i, seg := range subParts {
+		entries, rerr := os.ReadDir(cur)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				return false, "", nil
+			}
+			return false, "", fmt.Errorf("guard: read dir for %s: %w", relPath, rerr)
+		}
+
+		exactMatch := false
+		caseAlias := ""
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == seg {
+				exactMatch = true
+				break
+			}
+			if caseAlias == "" && strings.EqualFold(name, seg) {
+				caseAlias = name
+			}
+		}
+		if !exactMatch {
+			if caseAlias != "" {
+				return false, caseAlias, nil
+			}
+			return false, "", nil
+		}
+
+		next := filepath.Join(cur, seg)
+		info, serr := os.Stat(next)
+		if serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				return false, "", nil
+			}
+			return false, "", fmt.Errorf("guard: stat %s: %w", relPath, serr)
+		}
+		isLast := i == len(subParts)-1
+		if isLast {
+			if info.IsDir() {
+				return false, "", fmt.Errorf("%w: %s is a directory", ErrReadOnlyTarget, relPath)
+			}
+			return true, "", nil
+		}
+		if !info.IsDir() {
+			return false, "", fmt.Errorf("%w: parent component of %s is not a directory", ErrReadOnlyTarget, relPath)
+		}
+		cur = next
+	}
+	return false, "", nil
+}
+
 func isWithinBaseDir(baseDir, candidate string) bool {
 	rel, err := filepath.Rel(baseDir, candidate)
 	if err != nil {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func inspectTargetFile(absPath, relPath string) (bool, error) {
-	info, err := os.Stat(absPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("guard: stat %s: %w", relPath, err)
-	}
-	if info.IsDir() {
-		return false, fmt.Errorf("%w: %s is a directory", ErrReadOnlyTarget, relPath)
-	}
-	return true, nil
 }
 
 func (g *Guard) readManagedText(target resolvedTarget) (string, error) {
@@ -365,8 +746,7 @@ func (g *Guard) readManagedText(target resolvedTarget) (string, error) {
 	}
 }
 
-func (g *Guard) validateAndCommit(
-	ctx context.Context,
+func (g *Guard) commitNonDeliverable(
 	target resolvedTarget,
 	candidate string,
 	created bool,
@@ -396,9 +776,6 @@ func (g *Guard) validateAndCommit(
 
 	case targetKindBoardJSON:
 		return g.commitBoardJSON(target, candidate, created, replacements)
-
-	case targetKindDeliverable:
-		return g.commitDeliverable(ctx, target, candidate, created, replacements)
 
 	default:
 		return MutationResult{}, fmt.Errorf("%w: %s", ErrReadOnlyTarget, target.relPath)
@@ -434,20 +811,33 @@ func (g *Guard) commitProjectJSON(
 		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
 	}
 
+	var existingUpdates []workspace.CardUpdate
 	existing, err := g.mgr.ReadProject(target.projectID)
 	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
 		return MutationResult{}, err
 	}
 	if err == nil {
-		if err := checkCardUpdateDecisions(existing.CardUpdates, proj.CardUpdates); err != nil {
-			return MutationResult{}, err
-		}
+		existingUpdates = existing.CardUpdates
 	}
-
-	if err := g.mgr.SaveProject(target.projectID, proj); err != nil {
+	if err := checkCardUpdateDecisions(existingUpdates, proj.CardUpdates); err != nil {
 		return MutationResult{}, err
 	}
-	return g.jsonMutationResult(target, created, replacements)
+
+	normalized := normalizeProjectForJSONStats(proj)
+	bytesWritten, totalLines, err := serializedJSONStats(normalized)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	if err := g.mgr.SaveProject(target.projectID, normalized); err != nil {
+		return MutationResult{}, err
+	}
+	return MutationResult{
+		RelPath:      target.relPath,
+		Created:      created,
+		BytesWritten: bytesWritten,
+		TotalLines:   totalLines,
+		Replacements: replacements,
+	}, nil
 }
 
 func (g *Guard) commitPeopleJSON(
@@ -468,14 +858,28 @@ func (g *Guard) commitPeopleJSON(
 	if err := workspace.ValidatePeople(people, sources); err != nil {
 		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
 	}
+	if err := checkCaseFoldPersonIDs(people); err != nil {
+		return MutationResult{}, err
+	}
 	if err := g.checkPeopleReferences(target.projectID, people); err != nil {
 		return MutationResult{}, err
 	}
 
-	if err := g.mgr.SavePeople(target.projectID, people); err != nil {
+	normalized := normalizePeopleForJSONStats(people)
+	bytesWritten, totalLines, err := serializedJSONStats(normalized)
+	if err != nil {
 		return MutationResult{}, err
 	}
-	return g.jsonMutationResult(target, created, replacements)
+	if err := g.mgr.SavePeople(target.projectID, normalized); err != nil {
+		return MutationResult{}, err
+	}
+	return MutationResult{
+		RelPath:      target.relPath,
+		Created:      created,
+		BytesWritten: bytesWritten,
+		TotalLines:   totalLines,
+		Replacements: replacements,
+	}, nil
 }
 
 func (g *Guard) commitBoardJSON(
@@ -501,98 +905,32 @@ func (g *Guard) commitBoardJSON(
 		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
 	}
 
+	var existingItems []workspace.BoardItem
 	existing, err := g.mgr.ReadBoard(target.projectID)
 	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
 		return MutationResult{}, err
 	}
 	if err == nil {
-		if err := checkBoardDecisions(existing.Items, board.Items); err != nil {
-			return MutationResult{}, err
-		}
+		existingItems = existing.Items
 	}
-
-	if err := g.mgr.SaveBoard(target.projectID, board); err != nil {
-		return MutationResult{}, err
-	}
-	return g.jsonMutationResult(target, created, replacements)
-}
-
-func (g *Guard) commitDeliverable(
-	ctx context.Context,
-	target resolvedTarget,
-	candidate string,
-	created bool,
-	replacements int,
-) (MutationResult, error) {
-	if err := validatePureMarkdown(candidate); err != nil {
+	if err := checkBoardDecisions(existingItems, board.Items); err != nil {
 		return MutationResult{}, err
 	}
 
-	people, err := g.readPeopleOrEmpty(target.projectID)
+	normalized := normalizeBoardForJSONStats(board)
+	bytesWritten, totalLines, err := serializedJSONStats(normalized)
 	if err != nil {
 		return MutationResult{}, err
 	}
-	recipientID, err := workspace.ValidateDeliverableRelPath(target.projectRelPath, people)
-	if err != nil {
-		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
-	}
-
-	if g.reviewer == nil {
-		return MutationResult{}, fmt.Errorf("%w: outbound reviewer is nil", ErrReviewerUnavailable)
-	}
-
-	input, err := g.buildOutboundInput(target.projectID, target.projectRelPath, recipientID, people, candidate)
-	if err != nil {
+	if err := g.mgr.SaveBoard(target.projectID, normalized); err != nil {
 		return MutationResult{}, err
 	}
-
-	verdict, err := g.reviewer.ReviewDeliverable(ctx, input)
-	if err != nil {
-		return MutationResult{}, fmt.Errorf("%w: %w", ErrReviewerUnavailable, err)
-	}
-
-	if rejectErr := evaluateOutboundVerdict(target.projectRelPath, input, verdict); rejectErr != nil {
-		return MutationResult{}, rejectErr
-	}
-
-	audits, err := g.mgr.ReadAudits(target.projectID)
-	if err != nil {
-		if !errors.Is(err, workspace.ErrNotFound) {
-			return MutationResult{}, err
-		}
-		audits = workspace.AuditsFile{Records: map[string]workspace.FirewallAuditRecord{}}
-	}
-	if audits.Records == nil {
-		audits.Records = map[string]workspace.FirewallAuditRecord{}
-	}
-
-	if err := g.mgr.WriteProjectMarkdown(target.projectID, target.projectRelPath, candidate); err != nil {
-		return MutationResult{}, err
-	}
-
-	checks := make([]workspace.FirewallRuleCheck, len(verdict.Checks))
-	copy(checks, verdict.Checks)
-	record := workspace.FirewallAuditRecord{
-		CheckedAt:   g.now().UTC().Format(time.RFC3339),
-		RecipientID: recipientID,
-		Passed:      true,
-		Checks:      checks,
-	}
-	audits.Records[target.projectRelPath] = record
-
-	if err := g.mgr.SaveAudits(target.projectID, audits); err != nil {
-		return MutationResult{}, err
-	}
-
-	recordCopy := record
-	recordCopy.Checks = slices.Clone(record.Checks)
 	return MutationResult{
 		RelPath:      target.relPath,
 		Created:      created,
-		BytesWritten: len(candidate),
-		TotalLines:   countTextLines(candidate),
+		BytesWritten: bytesWritten,
+		TotalLines:   totalLines,
 		Replacements: replacements,
-		AuditRecord:  &recordCopy,
 	}, nil
 }
 
@@ -600,20 +938,24 @@ func (g *Guard) buildOutboundInput(
 	projectID, projectRelPath, recipientID string,
 	people workspace.PeopleFile,
 	candidate string,
-) (FirewallReviewInput, error) {
+) (FirewallReviewInput, bool, error) {
+	manualMissing := false
 	companyManual, err := g.mgr.ReadCompanyManual()
-	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
-		return FirewallReviewInput{}, err
+	if err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			return FirewallReviewInput{}, false, err
+		}
+		manualMissing = true
 	}
 
 	proj, err := g.mgr.ReadProject(projectID)
 	if err != nil {
-		return FirewallReviewInput{}, err
+		return FirewallReviewInput{}, false, err
 	}
 
 	agentMD, err := g.mgr.ReadAgentMD(projectID)
 	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
-		return FirewallReviewInput{}, err
+		return FirewallReviewInput{}, false, err
 	}
 
 	in := FirewallReviewInput{
@@ -632,14 +974,14 @@ func (g *Guard) buildOutboundInput(
 	if recipientID != "" {
 		person, ok := findPersonByID(people, recipientID)
 		if !ok {
-			return FirewallReviewInput{}, fmt.Errorf("%w: %w %q", ErrValidationFailed, workspace.ErrUnknownPerson, recipientID)
+			return FirewallReviewInput{}, false, fmt.Errorf("%w: %w %q", ErrValidationFailed, workspace.ErrUnknownPerson, recipientID)
 		}
 		cloned := clonePerson(person)
 		in.Recipient = &cloned
 		in.RoleTips = workspace.DefaultRoleTips(cloned.Role)
 	}
 
-	return in, nil
+	return in, manualMissing, nil
 }
 
 func evaluateOutboundVerdict(deliverablePath string, in FirewallReviewInput, verdict FirewallVerdict) error {
@@ -711,6 +1053,10 @@ func formatOutboundRejection(
 }
 
 func checkCardUpdateDecisions(existing, candidate []workspace.CardUpdate) error {
+	oldByID := make(map[string]workspace.CardUpdate, len(existing))
+	for _, cu := range existing {
+		oldByID[cu.ID] = cu
+	}
 	nextByID := make(map[string]workspace.CardUpdate, len(candidate))
 	for _, cu := range candidate {
 		nextByID[cu.ID] = cu
@@ -737,10 +1083,28 @@ func checkCardUpdateDecisions(existing, candidate []workspace.CardUpdate) error 
 			)
 		}
 	}
+
+	for _, next := range candidate {
+		if next.Status != workspace.CardUpdateStatusConfirmed && next.Status != workspace.CardUpdateStatusDismissed {
+			continue
+		}
+		old, existed := oldByID[next.ID]
+		if !existed || old.Status != next.Status {
+			return fmt.Errorf(
+				"%w: card_update %q cannot be set to %q by agent; 仅用户可在工作台手动采纳或忽略，AI 新增或更新的 CardUpdate 必须保持 status=\"pending\"",
+				ErrDecisionRegression, next.ID, next.Status,
+			)
+		}
+	}
+
 	return nil
 }
 
 func checkBoardDecisions(existing, candidate []workspace.BoardItem) error {
+	oldByID := make(map[string]workspace.BoardItem, len(existing))
+	for _, item := range existing {
+		oldByID[item.ID] = item
+	}
 	nextByID := make(map[string]workspace.BoardItem, len(candidate))
 	for _, item := range candidate {
 		nextByID[item.ID] = item
@@ -763,6 +1127,41 @@ func checkBoardDecisions(existing, candidate []workspace.BoardItem) error {
 				ErrDecisionRegression, old.ID,
 			)
 		}
+	}
+
+	for _, next := range candidate {
+		if !next.ResolvedByUser {
+			continue
+		}
+		old, existed := oldByID[next.ID]
+		if !existed || !old.ResolvedByUser {
+			return fmt.Errorf(
+				"%w: board item %q cannot set resolved_by_user=true by agent; 仅用户可在工作台手动标记人工已解决，AI 依据新证据消解事项时请保持 resolved_by_user=false 并将 column 设为 \"resolved\"",
+				ErrDecisionRegression, next.ID,
+			)
+		}
+		if next.Column != workspace.BoardColumnResolved {
+			return fmt.Errorf(
+				"%w: board item %q has resolved_by_user=true and must be in column \"resolved\"",
+				ErrDecisionRegression, next.ID,
+			)
+		}
+	}
+
+	return nil
+}
+
+func checkCaseFoldPersonIDs(pf workspace.PeopleFile) error {
+	seenFold := make(map[string]string, len(pf.People))
+	for i, p := range pf.People {
+		fold := strings.ToLower(p.ID)
+		if prev, dup := seenFold[fold]; dup {
+			return fmt.Errorf(
+				"%w: people[%d].id %q conflicts case-insensitively with existing person id %q",
+				ErrValidationFailed, i, p.ID, prev,
+			)
+		}
+		seenFold[fold] = p.ID
 	}
 	return nil
 }
@@ -858,21 +1257,6 @@ func (g *Guard) readPeopleOrEmpty(projectID string) (workspace.PeopleFile, error
 	return people, nil
 }
 
-func (g *Guard) jsonMutationResult(target resolvedTarget, created bool, replacements int) (MutationResult, error) {
-	//nolint:gosec // absPath is canonicalized and verified within workspace root via workspace.Manager.ResolvePath.
-	data, err := os.ReadFile(target.absPath)
-	if err != nil {
-		return MutationResult{}, fmt.Errorf("guard: stat written %s: %w", target.relPath, err)
-	}
-	return MutationResult{
-		RelPath:      target.relPath,
-		Created:      created,
-		BytesWritten: len(data),
-		TotalLines:   countTextLines(string(data)),
-		Replacements: replacements,
-	}, nil
-}
-
 func validatePureMarkdown(content string) error {
 	if !utf8.ValidString(content) {
 		return fmt.Errorf("%w: content must be valid UTF-8", ErrValidationFailed)
@@ -918,6 +1302,176 @@ func decodeStrictGuardJSON(content, filename string, dst any) error {
 		return fmt.Errorf("%w: decode %s: %w", ErrValidationFailed, filename, err)
 	}
 	return nil
+}
+
+func countOverlappingMatches(text, needle string) int {
+	if needle == "" || len(needle) > len(text) {
+		return 0
+	}
+	count := 0
+	offset := 0
+	for offset <= len(text)-len(needle) {
+		idx := strings.Index(text[offset:], needle)
+		if idx < 0 {
+			break
+		}
+		count++
+		_, width := utf8.DecodeRuneInString(text[offset+idx:])
+		if width < 1 {
+			width = 1
+		}
+		offset += idx + width
+	}
+	return count
+}
+
+func hasCheckRuleID(checks []workspace.FirewallRuleCheck, ruleID string) bool {
+	for _, chk := range checks {
+		if chk.RuleID == ruleID {
+			return true
+		}
+	}
+	return false
+}
+
+func outboundInputsEqual(a, b FirewallReviewInput) bool {
+	if a.CompanyManual != b.CompanyManual ||
+		a.ProjectID != b.ProjectID ||
+		a.ProjectName != b.ProjectName ||
+		a.ClientOrg != b.ClientOrg ||
+		a.PartnerOrg != b.PartnerOrg ||
+		a.ProjectSummary != b.ProjectSummary ||
+		a.AgentMD != b.AgentMD ||
+		a.DeliverablePath != b.DeliverablePath ||
+		a.CandidateMarkdown != b.CandidateMarkdown ||
+		!slices.Equal(a.RoleTips, b.RoleTips) ||
+		!ruleItemsEqual(a.ProjectGuardrails, b.ProjectGuardrails) {
+		return false
+	}
+	if (a.Recipient == nil) != (b.Recipient == nil) {
+		return false
+	}
+	if a.Recipient != nil {
+		return personsEqual(*a.Recipient, *b.Recipient)
+	}
+	return true
+}
+
+func personsEqual(a, b workspace.Person) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.Org == b.Org &&
+		a.Role == b.Role &&
+		a.Title == b.Title &&
+		slices.Equal(a.Concerns, b.Concerns) &&
+		ruleItemsEqual(a.Boundaries, b.Boundaries)
+}
+
+func ruleItemsEqual(a, b []workspace.RuleItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Level != b[i].Level ||
+			a[i].Content != b[i].Content ||
+			!slices.Equal(a[i].Evidence, b[i].Evidence) {
+			return false
+		}
+	}
+	return true
+}
+
+func serializedJSONStats(v any) (bytesWritten int, totalLines int, err error) {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return 0, 0, fmt.Errorf("guard: marshal json stats: %w", err)
+	}
+	raw = append(raw, '\n')
+	return len(raw), countTextLines(string(raw)), nil
+}
+
+func normalizeProjectForJSONStats(p workspace.Project) workspace.Project {
+	if p.Workstreams == nil {
+		p.Workstreams = []workspace.Workstream{}
+	} else {
+		p.Workstreams = slices.Clone(p.Workstreams)
+	}
+	if p.CardUpdates == nil {
+		p.CardUpdates = []workspace.CardUpdate{}
+	} else {
+		updates := make([]workspace.CardUpdate, len(p.CardUpdates))
+		for i, u := range p.CardUpdates {
+			if u.Evidence == nil {
+				u.Evidence = []workspace.EvidenceRef{}
+			} else {
+				u.Evidence = slices.Clone(u.Evidence)
+			}
+			updates[i] = u
+		}
+		p.CardUpdates = updates
+	}
+	if p.Conflicts == nil {
+		p.Conflicts = []workspace.Conflict{}
+	} else {
+		conflicts := make([]workspace.Conflict, len(p.Conflicts))
+		for i, c := range p.Conflicts {
+			if c.Sides == nil {
+				c.Sides = []workspace.ConflictSide{}
+			} else {
+				sides := make([]workspace.ConflictSide, len(c.Sides))
+				for j, s := range c.Sides {
+					if s.Evidence == nil {
+						s.Evidence = []workspace.EvidenceRef{}
+					} else {
+						s.Evidence = slices.Clone(s.Evidence)
+					}
+					sides[j] = s
+				}
+				c.Sides = sides
+			}
+			conflicts[i] = c
+		}
+		p.Conflicts = conflicts
+	}
+	p.Guardrails = cloneRuleItems(p.Guardrails)
+	return p
+}
+
+func normalizePeopleForJSONStats(pf workspace.PeopleFile) workspace.PeopleFile {
+	if pf.People == nil {
+		pf.People = []workspace.Person{}
+		return pf
+	}
+	people := make([]workspace.Person, len(pf.People))
+	for i, p := range pf.People {
+		people[i] = clonePerson(p)
+	}
+	pf.People = people
+	return pf
+}
+
+func normalizeBoardForJSONStats(bf workspace.BoardFile) workspace.BoardFile {
+	if bf.Items == nil {
+		bf.Items = []workspace.BoardItem{}
+		return bf
+	}
+	items := make([]workspace.BoardItem, len(bf.Items))
+	for i, item := range bf.Items {
+		if item.RaisedEvidence == nil {
+			item.RaisedEvidence = []workspace.EvidenceRef{}
+		} else {
+			item.RaisedEvidence = slices.Clone(item.RaisedEvidence)
+		}
+		if item.ResolvedEvidence == nil {
+			item.ResolvedEvidence = []workspace.EvidenceRef{}
+		} else {
+			item.ResolvedEvidence = slices.Clone(item.ResolvedEvidence)
+		}
+		items[i] = item
+	}
+	bf.Items = items
+	return bf
 }
 
 func collectRedlineIDs(in FirewallReviewInput) map[string]struct{} {

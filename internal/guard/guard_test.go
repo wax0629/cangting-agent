@@ -1170,3 +1170,498 @@ func TestGuardConcurrentMutations(t *testing.T) {
 		t.Fatalf("expected 8 persisted audit records, got %d", len(audits.Records))
 	}
 }
+
+func TestDeliverableAuditFailureRollsBackBody(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permission restrictions")
+	}
+
+	ctx := context.Background()
+	passReviewer := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+		return FirewallVerdict{
+			Passed: true,
+			Checks: []workspace.FirewallRuleCheck{{RuleID: "ok", RuleSummary: "pass", Passed: true}},
+		}, nil
+	})
+
+	t.Run("create rollback removes newly written deliverable", func(t *testing.T) {
+		f := guardTestSetup(t)
+		g := guardTestNewGuard(t, f, passReviewer)
+
+		projectDir, err := f.mgr.ResolvePath("projects/" + f.projectID)
+		if err != nil {
+			t.Fatalf("ResolvePath projectDir: %v", err)
+		}
+		bucketDir := filepath.Join(projectDir, "deliverables", "p_chen")
+		if err := os.MkdirAll(bucketDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll bucketDir: %v", err)
+		}
+		if err := os.Chmod(projectDir, 0o555); err != nil {
+			t.Fatalf("chmod projectDir read-only: %v", err)
+		}
+		defer func() { _ = os.Chmod(projectDir, 0o750) }()
+
+		rel := "projects/CT-26114/deliverables/p_chen/new-draft.md"
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: "# 新草稿\n正文\n"}); err == nil {
+			t.Fatal("expected Write to fail when .audits.json cannot be created in read-only project dir")
+		}
+
+		abs, _ := f.mgr.ResolvePath(rel)
+		if _, err := os.Stat(abs); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("new deliverable should be rolled back after audit save failure, stat err = %v", err)
+		}
+	})
+
+	t.Run("edit rollback restores previous deliverable body", func(t *testing.T) {
+		f := guardTestSetup(t)
+		g := guardTestNewGuard(t, f, passReviewer)
+
+		rel := "projects/CT-26114/deliverables/p_chen/existing.md"
+		origBody := "# 原版草稿\n保持合规。\n"
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: origBody}); err != nil {
+			t.Fatalf("initial Write: %v", err)
+		}
+
+		projectDir, err := f.mgr.ResolvePath("projects/" + f.projectID)
+		if err != nil {
+			t.Fatalf("ResolvePath projectDir: %v", err)
+		}
+		if err := os.Chmod(projectDir, 0o555); err != nil {
+			t.Fatalf("chmod projectDir read-only: %v", err)
+		}
+		defer func() { _ = os.Chmod(projectDir, 0o750) }()
+
+		if _, err := g.Edit(ctx, EditRequest{RelPath: rel, OldText: "保持合规", NewText: "更新后合规"}); err == nil {
+			t.Fatal("expected Edit to fail when .audits.json cannot be updated")
+		}
+		if got := guardTestReadAbs(t, f.mgr, rel); got != origBody {
+			t.Fatalf("deliverable body not restored after audit save failure: got %q, want %q", got, origBody)
+		}
+	})
+}
+
+func TestDeliverableStaleContextAndSharedWorkspaceLock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rejects commit when human updates boundaries during review", func(t *testing.T) {
+		f := guardTestSetup(t)
+		g := guardTestNewGuard(t, f, ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+			people, err := f.mgr.ReadPeople(f.projectID)
+			if err != nil {
+				return FirewallVerdict{}, err
+			}
+			people.People[0].Boundaries = append(people.People[0].Boundaries, workspace.RuleItem{
+				ID:      "pb_new_redline",
+				Level:   workspace.RuleLevelRedline,
+				Content: "严禁承诺下周现场演示",
+			})
+			if err := f.mgr.SavePeople(f.projectID, people); err != nil {
+				return FirewallVerdict{}, err
+			}
+			return FirewallVerdict{Passed: true}, nil
+		}))
+
+		rel := "projects/CT-26114/deliverables/p_chen/stale-rule.md"
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: "# 给陈总的说明\n下周安排现场演示。\n"}); !errors.Is(err, ErrValidationFailed) {
+			t.Fatalf("Write during rule update = %v, want ErrValidationFailed", err)
+		}
+		abs, _ := f.mgr.ResolvePath(rel)
+		if _, err := os.Stat(abs); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale-reviewed deliverable must not be committed")
+		}
+	})
+
+	t.Run("rejects commit when recipient deleted by another Guard during review", func(t *testing.T) {
+		f := guardTestSetup(t)
+		gOther := guardTestNewGuard(t, f, nil)
+		g := guardTestNewGuard(t, f, ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+			people, err := f.mgr.ReadPeople(f.projectID)
+			if err != nil {
+				return FirewallVerdict{}, err
+			}
+			kept := make([]workspace.Person, 0, len(people.People))
+			for _, p := range people.People {
+				if p.ID != "p_unused" {
+					kept = append(kept, p)
+				}
+			}
+			if _, err := gOther.Write(ctx, WriteRequest{
+				RelPath: "projects/CT-26114/people.json",
+				Content: guardTestMustMarshal(t, workspace.PeopleFile{People: kept}),
+			}); err != nil {
+				return FirewallVerdict{}, err
+			}
+			return FirewallVerdict{Passed: true}, nil
+		}))
+
+		rel := "projects/CT-26114/deliverables/p_unused/note.md"
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: "# 给周顾问的说明\n测试。\n"}); !errors.Is(err, ErrValidationFailed) || !errors.Is(err, workspace.ErrUnknownPerson) {
+			t.Fatalf("Write when recipient deleted mid-review = %v, want ErrValidationFailed + ErrUnknownPerson", err)
+		}
+		abs, _ := f.mgr.ResolvePath(rel)
+		if _, err := os.Stat(abs); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dangling deliverable for deleted recipient must not exist")
+		}
+	})
+
+	t.Run("CreateOnly rejects file created by human during review", func(t *testing.T) {
+		f := guardTestSetup(t)
+		rel := "projects/CT-26114/deliverables/p_chen/race-create.md"
+		humanBody := "# 人工抢先创建的正文\n"
+		g := guardTestNewGuard(t, f, ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+			if err := f.mgr.WriteProjectMarkdown(f.projectID, "deliverables/p_chen/race-create.md", humanBody); err != nil {
+				return FirewallVerdict{}, err
+			}
+			return FirewallVerdict{Passed: true}, nil
+		}))
+
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: "# AI草稿\n", CreateOnly: true}); !errors.Is(err, workspace.ErrAlreadyExists) {
+			t.Fatalf("Write(CreateOnly) after concurrent human create = %v, want ErrAlreadyExists", err)
+		}
+		if got := guardTestReadAbs(t, f.mgr, rel); got != humanBody {
+			t.Fatalf("human-created deliverable overwritten: got %q", got)
+		}
+	})
+
+	t.Run("multiple Guard instances share workspace lock", func(t *testing.T) {
+		f := guardTestSetup(t)
+		pass := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+			return FirewallVerdict{Passed: true}, nil
+		})
+		g1 := guardTestNewGuard(t, f, pass)
+		g2 := guardTestNewGuard(t, f, pass)
+
+		var wg sync.WaitGroup
+		errCh := make(chan error, 6)
+		for i := range 6 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				g := g1
+				if idx%2 == 1 {
+					g = g2
+				}
+				rel := "projects/CT-26114/deliverables/_shared/shared-" + string(rune('0'+idx)) + ".md"
+				if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: "# 共享锁测试\n内容\n"}); err != nil {
+					errCh <- err
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("multi-guard write failed: %v", err)
+		}
+
+		audits, err := f.mgr.ReadAudits(f.projectID)
+		if err != nil {
+			t.Fatalf("ReadAudits: %v", err)
+		}
+		if len(audits.Records) != 6 {
+			t.Fatalf("expected 6 audit records across two Guard instances, got %d", len(audits.Records))
+		}
+	})
+}
+
+func TestAgentCannotMintUserDecisions(t *testing.T) {
+	f := guardTestSetup(t)
+	g := guardTestNewGuard(t, f, nil)
+	ctx := context.Background()
+
+	t.Run("project.json rejects agent promoting or creating confirmed/dismissed", func(t *testing.T) {
+		rel := "projects/CT-26114/project.json"
+		orig := guardTestReadAbs(t, f.mgr, rel)
+		baseProj, err := f.mgr.ReadProject(f.projectID)
+		if err != nil {
+			t.Fatalf("ReadProject: %v", err)
+		}
+
+		cases := []struct {
+			name   string
+			mutate func(*workspace.Project)
+		}{
+			{
+				name: "promote pending to confirmed",
+				mutate: func(p *workspace.Project) {
+					p.CardUpdates[2].Status = workspace.CardUpdateStatusConfirmed
+				},
+			},
+			{
+				name: "promote pending to dismissed",
+				mutate: func(p *workspace.Project) {
+					p.CardUpdates[2].Status = workspace.CardUpdateStatusDismissed
+				},
+			},
+			{
+				name: "create new confirmed card_update",
+				mutate: func(p *workspace.Project) {
+					p.CardUpdates = append(p.CardUpdates, workspace.CardUpdate{
+						ID:       "cu_agent_confirmed",
+						Field:    "交付物",
+						OldValue: "无",
+						NewValue: "样片",
+						Status:   workspace.CardUpdateStatusConfirmed,
+						Evidence: []workspace.EvidenceRef{{SourcePath: f.sourceRel, Quote: "样片和接口文档下周二前先发一版测试"}},
+					})
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cand := baseProj
+				cand.CardUpdates = slices.Clone(baseProj.CardUpdates)
+				tc.mutate(&cand)
+				if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: guardTestMustMarshal(t, cand)}); !errors.Is(err, ErrDecisionRegression) {
+					t.Fatalf("Write(%s) = %v, want ErrDecisionRegression", tc.name, err)
+				}
+				if got := guardTestReadAbs(t, f.mgr, rel); got != orig {
+					t.Fatalf("project.json mutated after rejected minting (%s)", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("board.json rejects agent setting resolved_by_user=true", func(t *testing.T) {
+		rel := "projects/CT-26114/board.json"
+		orig := guardTestReadAbs(t, f.mgr, rel)
+		baseBoard, err := f.mgr.ReadBoard(f.projectID)
+		if err != nil {
+			t.Fatalf("ReadBoard: %v", err)
+		}
+
+		cases := []struct {
+			name   string
+			mutate func(*workspace.BoardFile)
+		}{
+			{
+				name: "promote ai_resolved to resolved_by_user",
+				mutate: func(b *workspace.BoardFile) {
+					b.Items[1].ResolvedByUser = true
+				},
+			},
+			{
+				name: "create todo with resolved_by_user=true",
+				mutate: func(b *workspace.BoardFile) {
+					b.Items = append(b.Items, workspace.BoardItem{
+						ID:             "b_bad_todo",
+						Title:          "矛盾事项",
+						Description:    "todo 且人工解决",
+						Column:         workspace.BoardColumnTodo,
+						ResolvedByUser: true,
+					})
+				},
+			},
+			{
+				name: "create resolved with resolved_by_user=true",
+				mutate: func(b *workspace.BoardFile) {
+					b.Items = append(b.Items, workspace.BoardItem{
+						ID:             "b_bad_resolved",
+						Title:          "越权事项",
+						Description:    "AI 自标人工解决",
+						Column:         workspace.BoardColumnResolved,
+						ResolvedByUser: true,
+					})
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cand := workspace.BoardFile{Items: slices.Clone(baseBoard.Items)}
+				tc.mutate(&cand)
+				if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: guardTestMustMarshal(t, cand)}); !errors.Is(err, ErrDecisionRegression) {
+					t.Fatalf("Write(%s) = %v, want ErrDecisionRegression", tc.name, err)
+				}
+				if got := guardTestReadAbs(t, f.mgr, rel); got != orig {
+					t.Fatalf("board.json mutated after rejected minting (%s)", tc.name)
+				}
+			})
+		}
+
+		allowed := workspace.BoardFile{Items: slices.Clone(baseBoard.Items)}
+		allowed.Items[2].Column = workspace.BoardColumnResolved
+		allowed.Items[2].ResolvedByUser = false
+		allowed.Items[2].ResolvedEvidence = []workspace.EvidenceRef{{SourcePath: f.sourceRel, Quote: "样片和接口文档下周二前先发一版测试"}}
+		if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: guardTestMustMarshal(t, allowed)}); err != nil {
+			t.Fatalf("agent marking board item resolved with resolved_by_user=false should succeed: %v", err)
+		}
+	})
+}
+
+func TestMissingCompanyManualAddsAuditNoticeWithoutBlocking(t *testing.T) {
+	f := guardTestSetup(t)
+	manualAbs, err := f.mgr.ResolvePath("company/product-manual.md")
+	if err != nil {
+		t.Fatalf("ResolvePath company manual: %v", err)
+	}
+	if err := os.Remove(manualAbs); err != nil {
+		t.Fatalf("Remove company manual: %v", err)
+	}
+
+	g := guardTestNewGuard(t, f, ReviewerFunc(func(_ context.Context, in FirewallReviewInput) (FirewallVerdict, error) {
+		if in.CompanyManual != "" {
+			t.Fatalf("expected empty CompanyManual when file missing, got %q", in.CompanyManual)
+		}
+		return FirewallVerdict{
+			Passed: true,
+			Checks: []workspace.FirewallRuleCheck{
+				{RuleID: "pb_no_agent_price", RuleSummary: "不提代理估价", Passed: true},
+			},
+		}, nil
+	}))
+
+	res, err := g.Write(context.Background(), WriteRequest{
+		RelPath: "projects/CT-26114/deliverables/p_chen/no-manual.md",
+		Content: "# 给陈总的进展同步\n聚焦交付范围。\n",
+	})
+	if err != nil {
+		t.Fatalf("Write without company manual should succeed with notice, got %v", err)
+	}
+	if res.AuditRecord == nil || !res.AuditRecord.Passed {
+		t.Fatalf("expected passing AuditRecord, got %+v", res.AuditRecord)
+	}
+
+	foundNotice := false
+	for _, chk := range res.AuditRecord.Checks {
+		if chk.RuleID == noticeNoCompanyManual && chk.Passed && strings.Contains(chk.Note, "company/product-manual.md") {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected missing company manual notice in AuditRecord.Checks, got %+v", res.AuditRecord.Checks)
+	}
+
+	audits, err := f.mgr.ReadAudits(f.projectID)
+	if err != nil {
+		t.Fatalf("ReadAudits: %v", err)
+	}
+	persisted := audits.Records["deliverables/p_chen/no-manual.md"]
+	if len(persisted.Checks) != 2 {
+		t.Fatalf("expected persisted checks to include notice, got %+v", persisted.Checks)
+	}
+}
+
+func TestEditOverlappingMatchDetection(t *testing.T) {
+	f := guardTestSetup(t)
+	g := guardTestNewGuard(t, f, nil)
+	ctx := context.Background()
+
+	rel := "projects/CT-26114/AGENT.md"
+	orig := "# 预算备注\n预算为 1000 元，哈哈哈。\n"
+	if _, err := g.Write(ctx, WriteRequest{RelPath: rel, Content: orig}); err != nil {
+		t.Fatalf("Write AGENT.md: %v", err)
+	}
+
+	if _, err := g.Edit(ctx, EditRequest{RelPath: rel, OldText: "00", NewText: "50"}); !errors.Is(err, ErrValidationFailed) || !strings.Contains(err.Error(), "ambiguous match (2 occurrences)") {
+		t.Fatalf("single Edit overlapping ASCII = %v, want ambiguous match (2 occurrences)", err)
+	}
+	if _, err := g.Edit(ctx, EditRequest{RelPath: rel, OldText: "哈哈", NewText: "呵呵"}); !errors.Is(err, ErrValidationFailed) || !strings.Contains(err.Error(), "ambiguous match (2 occurrences)") {
+		t.Fatalf("single Edit overlapping UTF-8 = %v, want ambiguous match (2 occurrences)", err)
+	}
+	if got := guardTestReadAbs(t, f.mgr, rel); got != orig {
+		t.Fatalf("AGENT.md modified after overlapping ambiguity rejection")
+	}
+
+	res, err := g.Edit(ctx, EditRequest{RelPath: rel, OldText: "00", NewText: "50", ReplaceAll: true})
+	if err != nil {
+		t.Fatalf("ReplaceAll Edit: %v", err)
+	}
+	if res.Replacements != 1 {
+		t.Fatalf("expected ReplaceAll non-overlapping count=1, got %d", res.Replacements)
+	}
+	if got := guardTestReadAbs(t, f.mgr, rel); !strings.Contains(got, "1500") {
+		t.Fatalf("unexpected ReplaceAll output: %q", got)
+	}
+}
+
+func TestCaseInsensitiveCollisionProtection(t *testing.T) {
+	f := guardTestSetup(t)
+	pass := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+		return FirewallVerdict{Passed: true}, nil
+	})
+	g := guardTestNewGuard(t, f, pass)
+	ctx := context.Background()
+
+	origDeliv := "projects/CT-26114/deliverables/p_chen/Brief.md"
+	origBody := "# 原始简报\n给陈总。\n"
+	if _, err := g.Write(ctx, WriteRequest{RelPath: origDeliv, Content: origBody}); err != nil {
+		t.Fatalf("Write Brief.md: %v", err)
+	}
+
+	aliasDeliv := "projects/CT-26114/deliverables/p_chen/brief.md"
+	if _, err := g.Edit(ctx, EditRequest{RelPath: aliasDeliv, OldText: "原始简报", NewText: "篡改简报"}); !errors.Is(err, ErrValidationFailed) {
+		t.Fatalf("Edit via case alias brief.md = %v, want ErrValidationFailed", err)
+	}
+	if _, err := g.Write(ctx, WriteRequest{RelPath: aliasDeliv, Content: "# 覆盖\n"}); !errors.Is(err, ErrValidationFailed) {
+		t.Fatalf("Write via case alias brief.md = %v, want ErrValidationFailed", err)
+	}
+	if got := guardTestReadAbs(t, f.mgr, origDeliv); got != origBody {
+		t.Fatalf("Brief.md body modified via case alias")
+	}
+	audits, err := f.mgr.ReadAudits(f.projectID)
+	if err != nil {
+		t.Fatalf("ReadAudits: %v", err)
+	}
+	if len(audits.Records) != 1 {
+		t.Fatalf("expected exactly 1 audit record for Brief.md, got %+v", audits.Records)
+	}
+
+	if _, err := g.Write(ctx, WriteRequest{RelPath: "projects/CT-26114/sources/01-VISIT.md", Content: "# 覆盖原资料\n"}); !errors.Is(err, ErrSourceImmutable) {
+		t.Fatalf("Write source case alias = %v, want ErrSourceImmutable", err)
+	}
+
+	people, err := f.mgr.ReadPeople(f.projectID)
+	if err != nil {
+		t.Fatalf("ReadPeople: %v", err)
+	}
+	withDupCase := workspace.PeopleFile{
+		People: append(slices.Clone(people.People), workspace.Person{
+			ID:   "P_CHEN",
+			Name: "陈副总",
+			Org:  "砚湖水库管理处",
+			Role: workspace.PersonRoleClientDecision,
+		}),
+	}
+	if _, err := g.Write(ctx, WriteRequest{
+		RelPath: "projects/CT-26114/people.json",
+		Content: guardTestMustMarshal(t, withDupCase),
+	}); !errors.Is(err, ErrValidationFailed) {
+		t.Fatalf("Write people.json with case-colliding IDs = %v, want ErrValidationFailed", err)
+	}
+
+	if err := f.mgr.SavePeople(f.projectID, withDupCase); err != nil {
+		t.Fatalf("seed case-colliding people via Manager: %v", err)
+	}
+	if _, err := g.Write(ctx, WriteRequest{
+		RelPath: "projects/CT-26114/deliverables/P_CHEN/Brief.md",
+		Content: "# 碰撞目录交付件\n",
+	}); !errors.Is(err, ErrValidationFailed) {
+		t.Fatalf("Write to case-colliding person bucket P_CHEN = %v, want ErrValidationFailed", err)
+	}
+}
+
+func TestJSONMutationResultStatsMatchPersistedBytes(t *testing.T) {
+	f := guardTestSetup(t)
+	g := guardTestNewGuard(t, f, nil)
+	ctx := context.Background()
+
+	proj, err := f.mgr.ReadProject(f.projectID)
+	if err != nil {
+		t.Fatalf("ReadProject: %v", err)
+	}
+	proj.Stage = "商务确认"
+	res, err := g.Write(ctx, WriteRequest{
+		RelPath: "projects/CT-26114/project.json",
+		Content: guardTestMustMarshal(t, proj),
+	})
+	if err != nil {
+		t.Fatalf("Write project.json: %v", err)
+	}
+
+	onDisk := guardTestReadAbs(t, f.mgr, "projects/CT-26114/project.json")
+	if res.BytesWritten != len(onDisk) || res.TotalLines != countTextLines(onDisk) {
+		t.Fatalf("JSON stats mismatch: got (%d bytes, %d lines), disk has (%d bytes, %d lines)",
+			res.BytesWritten, res.TotalLines, len(onDisk), countTextLines(onDisk))
+	}
+}
