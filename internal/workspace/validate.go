@@ -33,6 +33,8 @@ var (
 	ErrInvalidDeliverablePath = errors.New("invalid deliverable path")
 	// ErrUnknownPerson indicates a referenced person_id does not exist in people.json.
 	ErrUnknownPerson = errors.New("unknown person id")
+	// ErrInvalidUTF8 indicates source content or an evidence quote contains invalid UTF-8 bytes.
+	ErrInvalidUTF8 = errors.New("invalid utf-8 text")
 )
 
 // NormalizeQuoteText strips all Unicode whitespace characters from s for cross-line quote matching.
@@ -49,6 +51,12 @@ func NormalizeQuoteText(s string) string {
 
 // MatchEvidenceQuote verifies that quote is an exact substring of sourceContent after stripping all Unicode whitespace.
 func MatchEvidenceQuote(sourceContent, quote string) error {
+	if !utf8.ValidString(sourceContent) {
+		return fmt.Errorf("%w: source content", ErrInvalidUTF8)
+	}
+	if !utf8.ValidString(quote) {
+		return fmt.Errorf("%w: quote", ErrInvalidUTF8)
+	}
 	normQuote := NormalizeQuoteText(quote)
 	if n := utf8.RuneCountInString(normQuote); n < MinEvidenceQuoteRunes {
 		return fmt.Errorf("%w: got %d runes, minimum %d", ErrQuoteTooShort, n, MinEvidenceQuoteRunes)
@@ -81,7 +89,7 @@ func ValidateEvidenceRefs(refs []EvidenceRef, sources map[string]string) error {
 // ValidateDeliverableRelPath checks that relPath matches deliverables/<person_id>/<name>.md
 // or deliverables/_shared/<name>.md and returns the recipient person ID (or "" for _shared).
 func ValidateDeliverableRelPath(relPath string, people PeopleFile) (string, error) {
-	if relPath == "" || strings.Contains(relPath, "\\") || strings.Contains(relPath, "..") || path.Clean(relPath) != relPath {
+	if relPath == "" || strings.IndexByte(relPath, 0) >= 0 || strings.Contains(relPath, "\\") || strings.Contains(relPath, "..") || path.Clean(relPath) != relPath {
 		return "", fmt.Errorf("%w: %q", ErrInvalidDeliverablePath, relPath)
 	}
 	parts := strings.Split(relPath, "/")
@@ -159,8 +167,8 @@ func ValidateProject(p Project, people PeopleFile, sources map[string]string) er
 		if isBlank(cu.Field) {
 			return fmt.Errorf("project.card_updates[%d] (%s).field: required", i, cu.ID)
 		}
-		if isBlank(cu.NewValue) {
-			return fmt.Errorf("project.card_updates[%d] (%s).new_value: required", i, cu.ID)
+		if isBlank(cu.OldValue) && isBlank(cu.NewValue) {
+			return fmt.Errorf("project.card_updates[%d] (%s): old_value and new_value cannot both be empty", i, cu.ID)
 		}
 		if !cu.Status.IsValid() {
 			return fmt.Errorf("project.card_updates[%d] (%s).status: invalid status %q", i, cu.ID, cu.Status)
@@ -289,7 +297,7 @@ func ValidateBoardForProject(currentProjectID string, bf BoardFile, people Peopl
 }
 
 func validateSourceRelPath(relPath string) error {
-	if relPath == "" || strings.Contains(relPath, "\\") || strings.Contains(relPath, "..") || path.Clean(relPath) != relPath {
+	if relPath == "" || strings.IndexByte(relPath, 0) >= 0 || strings.Contains(relPath, "\\") || strings.Contains(relPath, "..") || path.Clean(relPath) != relPath {
 		return fmt.Errorf("%w: %q", ErrInvalidSourcePath, relPath)
 	}
 	parts := strings.Split(relPath, "/")
@@ -331,13 +339,14 @@ func isSafePathSegment(seg string) bool {
 	return seg != "" &&
 		seg != "." &&
 		seg != ".." &&
+		strings.IndexByte(seg, 0) < 0 &&
 		strings.TrimSpace(seg) == seg &&
 		!strings.ContainsAny(seg, "/\\") &&
 		!strings.Contains(seg, "..")
 }
 
 func isValidMarkdownFilename(name string) bool {
-	if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
+	if name == "" || strings.IndexByte(name, 0) >= 0 || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
 		return false
 	}
 	if !strings.HasSuffix(name, ".md") {

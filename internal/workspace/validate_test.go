@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -107,6 +108,18 @@ func TestMatchEvidenceQuote(t *testing.T) {
 			source:  "",
 			quote:   "不要跟邱主任提16万",
 			wantErr: ErrQuoteNotFound,
+		},
+		{
+			name:    "invalid utf-8 source rejected instead of matching replacement char",
+			source:  "甲乙丙\xff",
+			quote:   "甲乙丙\ufffd",
+			wantErr: ErrInvalidUTF8,
+		},
+		{
+			name:    "invalid utf-8 quote rejected",
+			source:  "甲乙丙丁戊",
+			quote:   "甲乙丙\xff",
+			wantErr: ErrInvalidUTF8,
 		},
 	}
 
@@ -231,6 +244,22 @@ func TestValidateEvidenceRefs(t *testing.T) {
 			sources: sources,
 			wantErr: ErrQuoteNotFound,
 		},
+		{
+			name: "nul byte in source path rejected",
+			refs: []EvidenceRef{
+				{SourcePath: "sources/记录\x00稿.md", Quote: "水深大约十八米"},
+			},
+			sources: map[string]string{"sources/记录\x00稿.md": "水深大约十八米"},
+			wantErr: ErrInvalidSourcePath,
+		},
+		{
+			name: "invalid utf-8 source content rejected",
+			refs: []EvidenceRef{
+				{SourcePath: "sources/2026-12-22_损坏.md", Quote: "甲乙丙\ufffd"},
+			},
+			sources: map[string]string{"sources/2026-12-22_损坏.md": "甲乙丙\xff"},
+			wantErr: ErrInvalidUTF8,
+		},
 	}
 
 	for _, tc := range tests {
@@ -348,6 +377,16 @@ func TestValidateDeliverableRelPath(t *testing.T) {
 			relPath:  "sources/person-qiu/清单.md",
 			wantErrs: []error{ErrInvalidDeliverablePath},
 		},
+		{
+			name:     "nul byte in filename rejected",
+			relPath:  "deliverables/person-qiu/记录\x00稿.md",
+			wantErrs: []error{ErrInvalidDeliverablePath},
+		},
+		{
+			name:     "nul byte in bucket rejected",
+			relPath:  "deliverables/person\x00qiu/清单.md",
+			wantErrs: []error{ErrInvalidDeliverablePath},
+		},
 	}
 
 	for _, tc := range tests {
@@ -406,6 +445,13 @@ func TestValidatePeople(t *testing.T) {
 			name: "path unsafe person id rejected",
 			pf: PeopleFile{People: []Person{
 				{ID: "../qiu", Name: "邱主任", Org: "砚湖水库", Role: PersonRoleClientDecision},
+			}},
+			wantErr: true,
+		},
+		{
+			name: "nul byte person id rejected",
+			pf: PeopleFile{People: []Person{
+				{ID: "person\x00qiu", Name: "邱主任", Org: "砚湖水库", Role: PersonRoleClientDecision},
 			}},
 			wantErr: true,
 		},
@@ -645,9 +691,51 @@ func TestValidateProject(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "card_update empty new_value rejected",
+			name: "card_update clearing optional field passes across all statuses",
 			mutate: func(p *Project) {
-				p.CardUpdates[0].NewValue = " "
+				p.CardUpdates = []CardUpdate{
+					{
+						ID:       "cu-clear-pending",
+						Field:    "partner_org",
+						OldValue: "代理甲",
+						NewValue: "",
+						Reason:   "项目改为直销，取消原代理",
+						Status:   CardUpdateStatusPending,
+						Evidence: []EvidenceRef{{SourcePath: "sources/2026-12-22_现场录音.md", Quote: "只看东岸坝前拦污栅"}},
+					},
+					{
+						ID:       "cu-clear-confirmed",
+						Field:    "partner_org",
+						OldValue: "代理甲",
+						NewValue: "",
+						Reason:   "项目改为直销，取消原代理",
+						Status:   CardUpdateStatusConfirmed,
+						Evidence: []EvidenceRef{{SourcePath: "sources/2026-12-22_现场录音.md", Quote: "只看东岸坝前拦污栅"}},
+					},
+					{
+						ID:       "cu-clear-dismissed",
+						Field:    "partner_org",
+						OldValue: "代理甲",
+						NewValue: "",
+						Reason:   "项目改为直销，取消原代理",
+						Status:   CardUpdateStatusDismissed,
+						Evidence: []EvidenceRef{{SourcePath: "sources/2026-12-22_现场录音.md", Quote: "只看东岸坝前拦污栅"}},
+					},
+				}
+			},
+		},
+		{
+			name: "card_update adding new fact with empty old_value passes",
+			mutate: func(p *Project) {
+				p.CardUpdates[0].OldValue = ""
+				p.CardUpdates[0].NewValue = "仅东岸坝前拦污栅"
+			},
+		},
+		{
+			name: "card_update empty old_value and new_value rejected",
+			mutate: func(p *Project) {
+				p.CardUpdates[0].OldValue = "  "
+				p.CardUpdates[0].NewValue = ""
 			},
 			wantErr: true,
 		},
@@ -901,6 +989,44 @@ func TestValidateBoard(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateRejectsJSONEscapedNUL(t *testing.T) {
+	people := sampleValidPeople()
+	sources := sampleValidationSources()
+
+	t.Run("deliverable_path with json escaped nul", func(t *testing.T) {
+		var bf BoardFile
+		raw := `{"items":[{"id":"i-1","title":"草稿","description":"描述","column":"todo","deliverable_path":"deliverables/person-qiu/记录\u0000稿.md"}]}`
+		if err := json.Unmarshal([]byte(raw), &bf); err != nil {
+			t.Fatalf("json.Unmarshal() unexpected error: %v", err)
+		}
+		if err := ValidateBoard(bf, people, sources); !errors.Is(err, ErrInvalidDeliverablePath) {
+			t.Fatalf("ValidateBoard() error = %v, want %v", err, ErrInvalidDeliverablePath)
+		}
+	})
+
+	t.Run("person id with json escaped nul", func(t *testing.T) {
+		var pf PeopleFile
+		raw := `{"people":[{"id":"person-\u0000qiu","name":"邱主任","org":"砚湖水库","role":"client_decision"}]}`
+		if err := json.Unmarshal([]byte(raw), &pf); err != nil {
+			t.Fatalf("json.Unmarshal() unexpected error: %v", err)
+		}
+		if err := ValidatePeople(pf, sources); err == nil {
+			t.Fatalf("ValidatePeople() expected error for NUL person id, got nil")
+		}
+	})
+
+	t.Run("project id with json escaped nul", func(t *testing.T) {
+		var p Project
+		raw := `{"id":"CT-\u000026114","name":"砚湖","client_org":"管理处","status":"active","stage":"初访","summary":"简述"}`
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatalf("json.Unmarshal() unexpected error: %v", err)
+		}
+		if err := ValidateProject(p, people, sources); err == nil {
+			t.Fatalf("ValidateProject() expected error for NUL project id, got nil")
+		}
+	})
 }
 
 func sampleValidationSources() map[string]string {
