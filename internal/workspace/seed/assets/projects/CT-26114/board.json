@@ -1,0 +1,216 @@
+{
+  "items": [
+    {
+      "id": "bi-intake-depth-and-photo",
+      "title": "获取进水口缠绕物实际水深与去字局部照片",
+      "description": "现场录音中林可误将贺旭口头估价 16 万问成水深 16 米已被吕师傅当场否认，真实水深尚未确认；同时需等待吕师傅安排小方去掉平板照片中的敏感文字后发来，以核实异物材质与牵扯情况。",
+      "column": "blocked",
+      "target_person_id": "person-lv",
+      "deadline": "研发正式评估与节后现场前",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "十六米？哪有，你说的是不是那年放水那个"
+        },
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "我叫小方给你弄一个去掉那几行字的"
+        },
+        {
+          "source_path": "sources/2026-12-22_1639_销售随记.md",
+          "quote": "进水口那团东西，网还是袋子？水深没问到"
+        }
+      ]
+    },
+    {
+      "id": "bi-rnd-clearing-eval",
+      "title": "内部工具研发评估拦污栅缠绕物清障可行性",
+      "description": "现有测试水池夹取剪过矿泉水瓶的演示小爪被吕师傅指出明显偏小；按公司定制工具评估流程提交内部研发同事，结合待补齐的实际水深与去字局部照片，评估是否存在适配拦污栅外成团旧绳/疑似渔网袋子的定制清障工具及可行边界。",
+      "column": "blocked",
+      "target_person_id": "person-rnd-tool",
+      "deadline": "2026-12-25 12:00 前反馈初步判断",
+      "deliverable_path": "deliverables/person-rnd-tool/进水口清障工具工况评估请教.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "这个爪爪好小嘛"
+        },
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "清东西我得去找我们做工具的，看一下人家有没有做过这个，不敢说啊"
+        },
+        {
+          "source_path": "sources/2026-12-22_1639_销售随记.md",
+          "quote": "夹瓶子那个爪子能用吗，找研发问下"
+        }
+      ]
+    },
+    {
+      "id": "bi-internal-pricing-and-duration",
+      "title": "内部核定大坝迎水面复查粗估区间与现场工期",
+      "description": "贺旭要求 12/25（周五）中午前先给大概的分项粗估且仅允许进水口清障项暂空；原始资料与产品手册均未给出大坝复查单价及预计作业天数，须先向公司内部商务与工程同事核定粗估金额区间与预计工期，严禁照搬贺旭 16 万元口头估算。",
+      "column": "blocked",
+      "deadline": "2026-12-25 12:00 前（发给贺旭前）",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "小林，周五中午前能不能先给个大概的数？我下午得出去"
+        },
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "清东西那项实在估不了就先空着"
+        }
+      ]
+    },
+    {
+      "id": "bi-framework-scope-check",
+      "title": "核实沅砺既有维修框架的适用范围清单",
+      "description": "林可已于 12/22 17:42 微信询问贺旭既有维修框架的具体涵盖清单，待对方回复确认是否仅限维修条线、能否覆盖大坝检查或清障。",
+      "column": "blocked",
+      "target_person_id": "person-he",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "砚湖你们之前那个维修框架，具体能做哪些有清单吗？"
+        },
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "咱那框架是维修那边，我们查坝子走的哪一个还不一定"
+        }
+      ]
+    },
+    {
+      "id": "bi-send-qiu-checklist",
+      "title": "直发邱主任大坝复查配合资料与拟到场人员清单",
+      "description": "于 12/23（周三）下午前直发邱主任本人微信，便于其在周四内部交接班短会前分派落实。清单聚焦迎水面重点接缝定点对比复查所需局部图纸年份、资料室现场核对安排与拟到场人员，严守全部对外红线。",
+      "column": "todo",
+      "target_person_id": "person-qiu",
+      "deadline": "2026-12-23 下午前",
+      "deliverable_path": "deliverables/person-qiu/复查配合资料与到场确认单.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "你把要资料的东西先发，现在口头讲的他出了门就都还给我了。我会前给他们分一下"
+        },
+        {
+          "source_path": "sources/2026-12-22_1709_微信-邱主任.md",
+          "quote": "小林，明天下午那个单子你直接发我，我好分给他们几个去找"
+        }
+      ]
+    },
+    {
+      "id": "bi-send-he-estimate",
+      "title": "向贺旭回复大坝复查分项粗估及清障暂空说明",
+      "description": "于 12/25（周五）中午前回复贺旭（其周五下午外出）：待内部核定大坝迎水面复查粗估区间与预计工期后补全草稿发出（严禁照搬 16 万口头估算），“进水口清障”按对方要求先空着、不做清干净承诺，并提醒同步维修框架覆盖清单。",
+      "column": "todo",
+      "target_person_id": "person-he",
+      "deadline": "2026-12-25 12:00 前",
+      "deliverable_path": "deliverables/person-he/分项粗估与望桐表跟进回复.md",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "小林，周五中午前能不能先给个大概的数？我下午得出去"
+        },
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "清东西那项实在估不了就先空着"
+        }
+      ]
+    },
+    {
+      "id": "bi-cross-wangtong-pier7",
+      "title": "修复望桐7号墩巡查表打印缺最右列并重发 PDF 给贺旭",
+      "description": "贺旭在砚湖免提通话及 17:33 微信中混提的跨项目任务：北洄河桥梁项目（CT-26110）望桐桥 7 号墩巡查表打印时最右边一列缺失，须调整版面并重新导出 PDF 发给贺旭（供许工打印），已剥离并标记待转入 CT-26110 看板。",
+      "column": "todo",
+      "target_person_id": "person-he",
+      "deadline": "尽快（单独处理并发送，不混入砚湖材料）",
+      "cross_project": {
+        "target_project_id": "CT-26110",
+        "reason": "望桐7号墩巡查表打印缺最右列属北洄河跨河桥梁项目（CT-26110），系贺旭在砚湖水库沟通中混提，须转入 CT-26110 独立跟进。",
+        "transferred": false
+      },
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "前面你给我的七号的那个表"
+        },
+        {
+          "source_path": "sources/2026-12-22_1639_销售随记.md",
+          "quote": "贺工说的7号表，是桥上那张？"
+        },
+        {
+          "source_path": "sources/2026-12-22_1731_微信-贺旭.md",
+          "quote": "还有望桐7号墩那张表，许工说打出来最右边一列没了，你调一下再发我个 PDF 吧"
+        }
+      ]
+    },
+    {
+      "id": "bi-thursday-meeting-attendance",
+      "title": "确认周四水库内部交接班短会林可是否需要前往",
+      "description": "林可 16:39 随记中记录“周四的会要我去吗？”，已于 17:10 被邱主任微信明确回复无需专门跑过去，由水库内部交接班短会分派资料即可。",
+      "column": "resolved",
+      "target_person_id": "person-qiu",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1639_销售随记.md",
+          "quote": "周四的会要我去吗？"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1709_微信-邱主任.md",
+          "quote": "周四我们交接班碰一下，你不用专门跑过来"
+        }
+      ],
+      "resolution_note": "邱主任于 12/22 17:10 微信明确周四为水库内部交接班短会，林可无需前往，只需 12/23 下午前直发资料清单。"
+    },
+    {
+      "id": "bi-old-photos-viewing-way",
+      "title": "确认历史接缝旧照片获取与查阅方式",
+      "description": "现场及 17:13 微信询问能否提前发送旧照片确认位置标注，已由吕师傅现场说明并经邱主任 17:18 微信明确：整套旧片存放在资料室且不能外发，待团队到场时由邱主任安排开门现场查阅。",
+      "column": "resolved",
+      "target_person_id": "person-qiu",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1639_销售随记.md",
+          "quote": "旧照片标位置了没？"
+        },
+        {
+          "source_path": "sources/2026-12-22_1709_微信-邱主任.md",
+          "quote": "上次拍接缝那几张，方便让吕师傅先发我看看吗？"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1709_微信-邱主任.md",
+          "quote": "那套片子在资料室，你们来的时候我让人开门。整套不能往外发"
+        }
+      ],
+      "resolution_note": "已明确历史旧片在资料室现场查阅、不要求外发整套照片。"
+    },
+    {
+      "id": "bi-16-number-clarification",
+      "title": "澄清录音中“16米”系误将口头估价 16 万听混",
+      "description": "现场录音中林可误将贺旭发来的“16（万）”问成进水口水深 16 米，已当场被吕师傅否认并由林可澄清；真实水深已转入待核实卡点，避免误导后续研发评估。",
+      "column": "resolved",
+      "target_person_id": "person-qiu",
+      "raised_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "大概是多深，我看贺工跟我发了一个十六"
+        }
+      ],
+      "resolved_evidence": [
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "诶他说两个事情一起他估了十六个，没说是米啊我跟着问乱了，哈哈"
+        },
+        {
+          "source_path": "sources/2026-12-22_1518_现场录音转写.md",
+          "quote": "我都没听过十六万"
+        }
+      ],
+      "resolution_note": "已澄清 16 并非水深，同时核实邱主任从未听过 16 万，对业主绝口不提该金额。"
+    }
+  ]
+}

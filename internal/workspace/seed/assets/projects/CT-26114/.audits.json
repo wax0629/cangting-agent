@@ -1,0 +1,91 @@
+{
+  "records": {
+    "deliverables/person-qiu/复查配合资料与到场确认单.md": {
+      "checked_at": "2026-12-22T18:30:00+08:00",
+      "recipient_id": "person-qiu",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-qiu-no-16w-framework",
+          "rule_summary": "未以任何形式提及 16 万口头估价、任何价格数字及沅砺维修框架",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-qiu-no-company-intro",
+          "rule_summary": "未附带公司介绍或泛泛宣传内容，聚焦所需资料与到场配合",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-qiu-no-clean-promise",
+          "rule_summary": "未承诺进水口缠绕物保证清干净，坚持先查清工况并经研发评估",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-qiu-no-full-archive",
+          "rule_summary": "未要求外发资料室整套旧片或搬运整套图纸，明确到场在资料室现场核对",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-qiu-no-duty-phone",
+          "rule_summary": "未留存、提及或引导回拨尾号 63 值班电话",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-qiu-direct-wechat",
+          "rule_summary": "面向邱主任本人微信直发，供周四内部交接班短会前分派落实",
+          "passed": true
+        },
+        {
+          "rule_id": "gr-no-cross-project-mix",
+          "rule_summary": "未混入望桐 7 号墩巡查表等跨项目（CT-26110）信息",
+          "passed": true
+        }
+      ]
+    },
+    "deliverables/person-he/分项粗估与望桐表跟进回复.md": {
+      "checked_at": "2026-12-22T18:35:00+08:00",
+      "recipient_id": "person-he",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-he-split-estimate",
+          "rule_summary": "按大坝复查与进水口清障分项说明，大坝复查金额已标明待内部核价后填入、未臆测工期，清障项按对方要求暂空",
+          "passed": true,
+          "note": "发出前须先完成内部核价与工期确认并替换金额占位符，严禁照搬 16 万口头估算。"
+        },
+        {
+          "rule_id": "rule-he-no-clean-promise",
+          "rule_summary": "明确演示小爪偏小、工况未明前不作清障效果承诺",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-he-separate-bridge",
+          "rule_summary": "望桐 7 号墩巡查表单独剥离归属桥梁项目跟进，不与砚湖材料混发",
+          "passed": true
+        },
+        {
+          "rule_id": "gr-no-duty-phone-callback",
+          "rule_summary": "未包含或引导回拨尾号 63 值班电话",
+          "passed": true
+        }
+      ]
+    },
+    "deliverables/person-rnd-tool/进水口清障工具工况评估请教.md": {
+      "checked_at": "2026-12-22T18:40:00+08:00",
+      "recipient_id": "person-rnd-tool",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-rnd-full-context",
+          "rule_summary": "完整同步真实工况、缺失参数（非 16 米水深、去字照片待补）及未承诺边界",
+          "passed": true
+        },
+        {
+          "rule_id": "gr-no-clean-guarantee",
+          "rule_summary": "未对客户承诺清障效果，严格走内部定制工具评估流程",
+          "passed": true
+        }
+      ]
+    }
+  }
+}
