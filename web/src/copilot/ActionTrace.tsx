@@ -23,6 +23,7 @@ export interface ActionTraceProps {
   actions: SessionActionView[];
   projectId?: string | null;
   toolContextMap?: Map<string, ToolContextEntry>;
+  existingDocPaths?: ReadonlySet<string>;
   healedByActionId?: Set<string>;
   recoveredBlockedIds?: Set<string>;
   onOpenSidePeek: (target: SidePeekTarget) => void;
@@ -308,6 +309,7 @@ export function ActionTrace({
   actions,
   projectId,
   toolContextMap,
+  existingDocPaths,
   healedByActionId,
   recoveredBlockedIds,
   onOpenSidePeek,
@@ -323,7 +325,8 @@ export function ActionTrace({
         const summary = summarizeSessionAction(
           action,
           projectId,
-          toolContextMap?.get(action.tool_use_id)
+          toolContextMap?.get(action.tool_use_id),
+          existingDocPaths
         );
         return (
           <ActionDisclosureRow

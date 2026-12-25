@@ -12,6 +12,7 @@ import type {
 import { App } from '../App';
 import { QUICK_PROMPT_CAPSULES } from './Composer';
 import {
+  buildExistingDocPaths,
   detectSelfHealedActions,
   normalizeWorkspacePath,
   resolveSidePeekTarget,
@@ -219,14 +220,24 @@ describe('actionUtils', () => {
     expect(resolveSidePeekTarget('projects/CT-26114/AGENT.md', 'CT-26114')).toEqual({
       kind: 'agent_md',
     });
-    // Cross-project file must not open against active project CT-26114.
+    // Cross-project, missing project context, bare paths, and traversal/hidden segments must return null.
     expect(
       resolveSidePeekTarget('projects/CT-26110/sources/bridge.md', 'CT-26114')
+    ).toBeNull();
+    expect(
+      resolveSidePeekTarget('projects/CT-26114/sources/2026-04-10-visit.md', null)
+    ).toBeNull();
+    expect(resolveSidePeekTarget('sources/2026-04-10-visit.md', 'CT-26114')).toBeNull();
+    expect(
+      resolveSidePeekTarget('projects/CT-26114/deliverables/../AGENT.md', 'CT-26114')
+    ).toBeNull();
+    expect(
+      resolveSidePeekTarget('projects/CT-26114/deliverables/.hidden/reply.md', 'CT-26114')
     ).toBeNull();
     expect(resolveSidePeekTarget('projects/CT-26114/board.json', 'CT-26114')).toBeNull();
   });
 
-  it('classifies firewall rejections, PolicyHook blocks, and detects self-healed rewrites', () => {
+  it('classifies firewall vs deterministic guard vs generic errors accurately and suppresses broken SidePeek links', () => {
     const actions: SessionActionView[] = [
       {
         id: 'a-blocked',
@@ -272,20 +283,132 @@ describe('actionUtils', () => {
         error_message: 'guard: target path is read-only for agent',
         created_at: '2026-04-10T12:00:06Z',
       },
+      {
+        id: 'a-json-gate',
+        run_id: 'run-1',
+        message_id: 'm-2',
+        step_no: 2,
+        action_index: 2,
+        tool_use_id: 'tu-4',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/project.json',
+        side_effect: true,
+        state: 'ACCEPTED',
+        result_is_error: true,
+        error_message:
+          'guard: candidate content validation failed: guardrails[0] redline 违规原文证据未匹配',
+        created_at: '2026-04-10T12:00:07Z',
+      },
+      {
+        id: 'a-read-missing',
+        run_id: 'run-1',
+        message_id: 'm-2',
+        step_no: 2,
+        action_index: 3,
+        tool_use_id: 'tu-5',
+        tool_name: 'read',
+        resolved_target: 'workspace:projects/CT-26114/sources/redline-notes.md',
+        side_effect: false,
+        state: 'ACCEPTED',
+        result_is_error: true,
+        error_message: 'open redline-notes.md: no such file or directory',
+        created_at: '2026-04-10T12:00:08Z',
+      },
+      {
+        id: 'a-write-running',
+        run_id: 'run-1',
+        message_id: 'm-2',
+        step_no: 2,
+        action_index: 4,
+        tool_use_id: 'tu-6',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/new-draft.md',
+        side_effect: true,
+        state: 'running',
+        created_at: '2026-04-10T12:00:09Z',
+      },
     ];
 
-    const blockedSummary = summarizeSessionAction(actions[0], 'CT-26114');
+    const existingPaths = new Set(['deliverables/person-qiu/reply.md']);
+
+    const blockedSummary = summarizeSessionAction(actions[0], 'CT-26114', undefined, existingPaths);
     expect(blockedSummary.isIntercepted).toBe(true);
     expect(blockedSummary.interceptionKind).toBe('firewall');
     expect(blockedSummary.badgeText).toBe('防火墙/门禁已拦截');
+    expect(blockedSummary.sidePeekTarget).toBeNull();
 
-    const healedSummary = summarizeSessionAction(actions[1], 'CT-26114');
+    const healedSummary = summarizeSessionAction(actions[1], 'CT-26114', undefined, existingPaths);
     expect(healedSummary.firewallPassed).toBe(true);
     expect(healedSummary.isIntercepted).toBe(false);
+    expect(healedSummary.sidePeekTarget).toEqual({
+      kind: 'deliverable',
+      path: 'deliverables/person-qiu/reply.md',
+    });
 
-    const policySummary = summarizeSessionAction(actions[2], 'CT-26114');
+    const policySummary = summarizeSessionAction(actions[2], 'CT-26114', undefined, existingPaths);
     expect(policySummary.isIntercepted).toBe(true);
     expect(policySummary.interceptionKind).toBe('policy');
+    expect(policySummary.sidePeekTarget).toBeNull();
+
+    // JSON validation errors mentioning "redline" / "违规" must stay guard_gate, not firewall.
+    const jsonGateSummary = summarizeSessionAction(actions[3], 'CT-26114', undefined, existingPaths);
+    expect(jsonGateSummary.isIntercepted).toBe(true);
+    expect(jsonGateSummary.interceptionKind).toBe('guard_gate');
+    expect(jsonGateSummary.interceptionTitle).toBe('落盘确定性门禁已拦截');
+
+    // Missing file read mentioning "redline" in filename stays plain tool error without SidePeek link.
+    const readMissingSummary = summarizeSessionAction(
+      actions[4],
+      'CT-26114',
+      undefined,
+      existingPaths
+    );
+    expect(readMissingSummary.isIntercepted).toBe(false);
+    expect(readMissingSummary.tone).toBe('error');
+    expect(readMissingSummary.sidePeekTarget).toBeNull();
+
+    // In-flight write must not expose a SidePeek link before commit succeeds.
+    const runningWriteSummary = summarizeSessionAction(
+      actions[5],
+      'CT-26114',
+      undefined,
+      existingPaths
+    );
+    expect(runningWriteSummary.tone).toBe('running');
+    expect(runningWriteSummary.sidePeekTarget).toBeNull();
+
+    // Live write adds to existingDocPaths while live rm removes it.
+    const detail = makeProjectDetail();
+    const livePaths = buildExistingDocPaths(detail, [
+      {
+        id: 'live-write',
+        run_id: 'run-live',
+        message_id: 'm-live',
+        step_no: 1,
+        action_index: 0,
+        tool_use_id: 'tu-lw',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/fresh.md',
+        side_effect: true,
+        state: 'ACCEPTED',
+        created_at: '2026-04-10T12:05:00Z',
+      },
+      {
+        id: 'live-rm',
+        run_id: 'run-live',
+        message_id: 'm-live',
+        step_no: 1,
+        action_index: 1,
+        tool_use_id: 'tu-lr',
+        tool_name: 'rm',
+        resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+        side_effect: true,
+        state: 'ACCEPTED',
+        created_at: '2026-04-10T12:05:01Z',
+      },
+    ]);
+    expect(livePaths.has('deliverables/person-qiu/fresh.md')).toBe(true);
+    expect(livePaths.has('deliverables/person-qiu/reply.md')).toBe(false);
 
     const { healedByActionId, recoveredBlockedIds } = detectSelfHealedActions(
       actions,
@@ -425,7 +548,10 @@ describe('CopilotPanel integration', () => {
           role: 'assistant',
           content: [
             { type: 'thinking', text: '先检查拜访纪要里的单一来源限额。' },
-            { type: 'text', text: '已核对：**16 万以内**可走单一来源。' },
+            {
+              type: 'text',
+              text: '已核对：**16 万以内**可走单一来源。\n\n| 项 | 结论 |\n| --- | --- |\n| 限额 | 16 万 |',
+            },
           ],
           created_at: '2026-04-10T10:00:05Z',
         },
@@ -433,13 +559,15 @@ describe('CopilotPanel integration', () => {
     });
 
     await act(async () => {
+      await import('../components/ui/markdown-renderer');
       root.render(<App />);
     });
     await flushUi(40);
 
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
     expect(copilot.textContent).toContain('请帮我核对邱工预算口径');
-    expect(copilot.textContent).toContain('16 万以内');
+    expect(copilot.querySelector('strong')?.textContent).toBe('16 万以内');
+    expect(copilot.querySelector('table')).not.toBeNull();
 
     // Historical thinking block starts collapsed and expands on click.
     const histThinkingBtn = copilot.querySelector(
@@ -465,6 +593,9 @@ describe('CopilotPanel integration', () => {
         stream: { type: 'thinking_delta', delta: '正在比对最新水深记录…' },
       });
     });
+    const thinkingBtns = copilot.querySelectorAll('[data-testid="copilot-thinking-block"] button');
+    const liveThinkingBtn = thinkingBtns[thinkingBtns.length - 1] as HTMLButtonElement;
+    expect(liveThinkingBtn.getAttribute('aria-expanded')).toBe('true');
     expect(copilot.textContent).toContain('正在思考…');
     expect(copilot.textContent).toContain('正在比对最新水深记录…');
 
@@ -496,6 +627,7 @@ describe('CopilotPanel integration', () => {
     expect(
       copilot.querySelector('[data-testid="copilot-stream-draft"]')?.textContent
     ).toBe('已完成水深核查。');
+    expect(liveThinkingBtn.getAttribute('aria-expanded')).toBe('false');
     expect(listEl.scrollTop).toBe(100);
 
     // Clicking jump-to-bottom scrolls back to bottom.
@@ -605,11 +737,25 @@ describe('CopilotPanel integration', () => {
           created_at: '2026-04-10T12:00:06Z',
         },
         {
-          id: 'act-rm',
+          id: 'act-write-obsolete',
           run_id: 'run-trace',
           message_id: 'm-asst-trace',
           step_no: 1,
           action_index: 6,
+          tool_use_id: 'tu-write-obs',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/obsolete.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (1 checks)',
+          created_at: '2026-04-10T12:00:06Z',
+        },
+        {
+          id: 'act-rm',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 7,
           tool_use_id: 'tu-rm',
           tool_name: 'rm',
           resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/obsolete.md',
@@ -636,8 +782,9 @@ describe('CopilotPanel integration', () => {
     expect(copilot.textContent).toContain('修订交付件');
     expect(copilot.textContent).toContain('清理交付件');
 
-    // Firewall-blocked row shows interception badge and expands to reveal details + auto-recovery note.
+    // Firewall-blocked row suppresses SidePeek link (never committed) and expands to reveal details + auto-recovery note.
     const blockedRow = copilot.querySelector('[data-action-id="act-fw-block"]')!;
+    expect(blockedRow.querySelector('[data-testid="action-trace-path-link"]')).toBeNull();
     expect(
       blockedRow.querySelector('[data-testid="action-intercept-badge"]')?.textContent
     ).toContain('防火墙/门禁已拦截');
@@ -660,7 +807,9 @@ describe('CopilotPanel integration', () => {
       passRow.querySelector('[data-testid="action-self-healed-badge"]')?.textContent
     ).toContain('自动修正重写');
 
-    // Deleted file (succeeded rm) must NOT render a broken SidePeek link.
+    // Both the rm row and the earlier write row targeting a subsequently deleted file suppress SidePeek links.
+    const obsoleteWriteRow = copilot.querySelector('[data-action-id="act-write-obsolete"]')!;
+    expect(obsoleteWriteRow.querySelector('[data-testid="action-trace-path-link"]')).toBeNull();
     const rmRow = copilot.querySelector('[data-action-id="act-rm"]')!;
     expect(rmRow.querySelector('[data-testid="action-trace-path-link"]')).toBeNull();
 
@@ -899,7 +1048,12 @@ describe('CopilotPanel integration', () => {
     expect(errorCard.textContent).toContain('请配置 GEMINI_API_KEY 后重试');
     expect(textarea.value).toBe('请生成汇报提纲');
 
-    // Emitting SSE stream error renders inline stream error card.
+    // Emitting SSE stream error renders inline stream error card and pins scroll to bottom.
+    const listEl = copilot.querySelector('[data-testid="copilot-message-list"]') as HTMLDivElement;
+    Object.defineProperty(listEl, 'scrollHeight', { value: 900, configurable: true });
+    Object.defineProperty(listEl, 'clientHeight', { value: 400, configurable: true });
+    listEl.scrollTop = 0;
+
     const sse = MockEventSource.instances[0];
     await act(async () => {
       sse.emit({
@@ -916,5 +1070,182 @@ describe('CopilotPanel integration', () => {
     const streamErr = copilot.querySelector('[data-testid="copilot-stream-error"]')!;
     expect(streamErr).not.toBeNull();
     expect(streamErr.textContent).toContain('上游模型连接超时');
+    expect(listEl.scrollTop).toBe(900);
+  });
+
+  it('clears unsent draft and transient error on project switch and same-project workspace reset, while isolating per-project sending state', async () => {
+    const secondProjectDetail: ProjectDetailResponse = {
+      ...makeProjectDetail(),
+      project: {
+        ...makeProjectDetail().project,
+        id: 'CT-26110',
+        name: '北洄港口桥墩巡检',
+        client_org: '北洄港务局',
+      },
+      session: {
+        project_id: 'CT-26110',
+        session_id: 'sess-26110',
+        active_model: 'gemini/gemini-4-neon',
+        status: 'idle',
+        messages: [],
+        actions: [],
+        runs: [],
+      },
+    };
+
+    let resolveSlowSubmit: ((res: Response) => void) | null = null;
+    const twoProjects: ProjectListResponse = {
+      projects: [
+        PROJECTS_LIST.projects[0],
+        {
+          id: 'CT-26110',
+          name: '北洄港口桥墩巡检',
+          client_org: '北洄港务局',
+          status: 'active',
+          stage: '商务推进',
+          summary: '桥墩水下结构检测',
+        },
+      ],
+    };
+
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/projects' && method === 'GET') {
+        return jsonResponse(twoProjects);
+      }
+      if (url === '/api/models' && method === 'GET') {
+        return jsonResponse(TWO_MODELS);
+      }
+      if (url === '/api/projects/CT-26114' && method === 'GET') {
+        return jsonResponse(detailPayload);
+      }
+      if (url === '/api/projects/CT-26110' && method === 'GET') {
+        return jsonResponse(secondProjectDetail);
+      }
+      if (url === '/api/projects/CT-26114/runs' && method === 'POST') {
+        if (!resolveSlowSubmit) {
+          return new Promise<Response>((resolve) => {
+            resolveSlowSubmit = resolve;
+          });
+        }
+        return jsonResponse(
+          { error: { code: 'agent_busy', message: '请稍后重试' } },
+          409
+        );
+      }
+      if (url === '/api/projects/CT-26110/runs' && method === 'POST') {
+        return jsonResponse(
+          { error: { code: 'agent_busy', message: '请稍后重试' } },
+          409
+        );
+      }
+      if (url === '/api/reset' && method === 'POST') {
+        return jsonResponse({ reset: true, projects: twoProjects.projects });
+      }
+      return jsonResponse({ error: { code: 'not_found', message: url } }, 404);
+    });
+    vi.stubGlobal('fetch', customFetch);
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
+
+    // Start a slow send on CT-26114 and immediately switch to CT-26110 before it settles.
+    await act(async () => {
+      setTextareaValue(textarea, '留在项目 A 的草稿');
+    });
+    const sendBtnA = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtnA.click();
+    });
+
+    const projectBBtn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      projectBBtn.click();
+    });
+    await flushUi(40);
+
+    // Switching projects clears draft and does NOT inherit project A's in-flight sending lock.
+    expect(textarea.value).toBe('');
+    await act(async () => {
+      setTextareaValue(textarea, '项目 B 的新指令');
+    });
+    const sendBtnB = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    expect(sendBtnB.disabled).toBe(false);
+
+    // Trigger an error card on CT-26110, then switch back to CT-26114 and test same-project reset cleanup.
+    await act(async () => {
+      sendBtnB.click();
+    });
+    await flushUi(30);
+    expect(copilot.querySelector('[data-testid="copilot-error-card"]')).not.toBeNull();
+
+    // Settle project A's old request cleanly, then switch back to CT-26114 so reset stays on the same project ID.
+    await act(async () => {
+      resolveSlowSubmit?.(
+        jsonResponse(
+          {
+            project_id: 'CT-26114',
+            session_id: 'sess-26114',
+            event_id: 'ev-a',
+            deduplicated: false,
+          },
+          202
+        )
+      );
+    });
+    await flushUi(20);
+
+    const projectABtn = container.querySelector(
+      'button[data-project-id="CT-26114"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      projectABtn.click();
+    });
+    await flushUi(40);
+
+    // Populate draft + error card on CT-26114, then trigger workspace reset staying on CT-26114.
+    await act(async () => {
+      setTextareaValue(textarea, '重置前残留草稿');
+    });
+    const sendBtnA2 = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtnA2.click();
+    });
+    await flushUi(30);
+    expect(textarea.value).toBe('重置前残留草稿');
+    expect(copilot.querySelector('[data-testid="copilot-error-card"]')).not.toBeNull();
+
+    const resetTrigger = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('恢复初始演示状态')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      resetTrigger.click();
+    });
+    await flushUi(20);
+    const confirmResetBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认重置')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmResetBtn.click();
+    });
+    await flushUi(40);
+
+    expect(textarea.value).toBe('');
+    expect(copilot.querySelector('[data-testid="copilot-error-card"]')).toBeNull();
   });
 });

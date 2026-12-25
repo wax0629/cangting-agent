@@ -1,4 +1,9 @@
-import type { ContentBlock, SessionActionView, SessionMessageView } from '../api/types';
+import type {
+  ContentBlock,
+  ProjectDetailResponse,
+  SessionActionView,
+  SessionMessageView,
+} from '../api/types';
 import type { StreamDraft } from '../api/sse';
 import { pathBasename } from '../lib/utils';
 import type { SidePeekTarget } from '../store/WorkbenchContext';
@@ -37,12 +42,14 @@ export interface ActionDisplaySummary {
 
 const WORKSPACE_PREFIX = 'workspace:';
 
-const FIREWALL_PATTERN =
-  /firewall|防火墙|redline|违规|审校未通过|审校判定未通过|outbound deliverable blocked|fail-closed/i;
+const FIREWALL_EXACT_PATTERN =
+  /outbound deliverable blocked by firewall review|outbound firewall reviewer unavailable|firewall_rejected|reviewer unavailable/i;
+const FIREWALL_DELIVERABLE_PATTERN =
+  /firewall|防火墙|审校未通过|审校判定未通过|fail-closed/i;
 const GUARD_LOCK_PATTERN =
-  /cannot revert|overwrite user-decided|decision regression|resolved_by_user|人工已锁定|不可回退|禁退回/i;
+  /cannot revert or overwrite user-decided status|cannot revert|overwrite user-decided|decision regression|resolved_by_user|人工已锁定|不可回退|禁退回/i;
 const GUARD_GATE_PATTERN =
-  /guard:|cangting_guard|read-only|read_only|source_immutable|immutable|not permitted|outside visible workspace|reviewer unavailable|candidate content validation|evidence.*not found|quote.*not found/i;
+  /guard:|cangting_guard|read-only|read_only|source_immutable|immutable|not permitted|outside visible workspace|candidate content validation|evidence.*not found|quote.*not found/i;
 
 const GUARD_ERROR_CODES = new Set([
   'read_only',
@@ -117,29 +124,46 @@ export function formatActionDuration(startedAt?: string | null, finishedAt?: str
   return `${mins}m${secs}s`;
 }
 
+function hasUnsafeOrHiddenSegment(relPath: string): boolean {
+  const segments = relPath.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractProjectRelPath(
+  normalizedPath: string,
+  currentProjectId?: string | null
+): string | null {
+  if (!normalizedPath || !currentProjectId || hasUnsafeOrHiddenSegment(normalizedPath)) {
+    return null;
+  }
+  const projMatch = /^projects\/([^/]+)\/(.+)$/.exec(normalizedPath);
+  if (!projMatch || projMatch[1] !== currentProjectId) {
+    return null;
+  }
+  return projMatch[2];
+}
+
 /**
- * Extracts a Side Peek target when a workspace path points to a previewable document
- * belonging to the active project (or the global company manual).
+ * Extracts a Side Peek target when a workspace path points to a valid previewable document
+ * belonging strictly to the active project (or the global company manual).
  */
 export function resolveSidePeekTarget(
   normalizedPath: string,
   currentProjectId?: string | null
 ): SidePeekTarget | null {
-  if (!normalizedPath) return null;
+  if (!normalizedPath || hasUnsafeOrHiddenSegment(normalizedPath)) return null;
 
   if (normalizedPath === 'company/product-manual.md') {
     return { kind: 'company_manual' };
   }
 
-  let projectRel = normalizedPath;
-  const projMatch = /^projects\/([^/]+)\/(.+)$/.exec(normalizedPath);
-  if (projMatch) {
-    const [, pathProjectId, rest] = projMatch;
-    if (currentProjectId && pathProjectId !== currentProjectId) {
-      return null;
-    }
-    projectRel = rest;
-  }
+  const projectRel = extractProjectRelPath(normalizedPath, currentProjectId);
+  if (!projectRel) return null;
 
   if (projectRel === 'AGENT.md') {
     return { kind: 'agent_md' };
@@ -151,6 +175,68 @@ export function resolveSidePeekTarget(
     return { kind: 'deliverable', path: projectRel };
   }
   return null;
+}
+
+/**
+ * Computes the set of currently previewable project-relative document paths (`sources/*.md`
+ * and `deliverables/*\/*.md`) by combining the latest workspace snapshot with newer live SSE
+ * write/rm transitions.
+ */
+export function buildExistingDocPaths(
+  projectDetail: ProjectDetailResponse | null,
+  mergedActions: SessionActionView[],
+  toolContextMap?: Map<string, ToolContextEntry>
+): Set<string> {
+  const existing = new Set<string>();
+  if (!projectDetail) return existing;
+
+  const projectId = projectDetail.project.id;
+  for (const entry of projectDetail.sources ?? []) {
+    const rel = normalizeWorkspacePath(entry.rel_path);
+    if (rel && !hasUnsafeOrHiddenSegment(rel)) {
+      existing.add(rel);
+    }
+  }
+  for (const entry of projectDetail.deliverables ?? []) {
+    const rel = normalizeWorkspacePath(entry.rel_path);
+    if (rel && !hasUnsafeOrHiddenSegment(rel)) {
+      existing.add(rel);
+    }
+  }
+
+  const persistedById = new Map<string, SessionActionView>();
+  for (const act of projectDetail.session?.actions ?? []) {
+    persistedById.set(act.id, act);
+  }
+
+  for (const act of mergedActions) {
+    if (act.tool_name !== 'write' && act.tool_name !== 'rm') continue;
+    const isSucceeded =
+      act.state === 'ACCEPTED' && !act.result_is_error && !act.error_message;
+    if (!isSucceeded) continue;
+
+    const persisted = persistedById.get(act.id);
+    const isLiveDelta =
+      !persisted || persisted.state !== 'ACCEPTED' || Boolean(persisted.result_is_error);
+    if (!isLiveDelta) continue;
+
+    const argsObject = asRecord(act.args) ?? asRecord(toolContextMap?.get(act.tool_use_id)?.input);
+    const rawPath =
+      act.resolved_target ||
+      act.result_metadata?.path ||
+      act.result_metadata?.target ||
+      getStringField(argsObject, ['path']);
+    const projectRel = extractProjectRelPath(normalizeWorkspacePath(rawPath), projectId);
+    if (!projectRel) continue;
+
+    if (act.tool_name === 'write') {
+      existing.add(projectRel);
+    } else if (act.tool_name === 'rm') {
+      existing.delete(projectRel);
+    }
+  }
+
+  return existing;
 }
 
 /** Formats a workspace-relative path for compact single-row display. */
@@ -228,7 +314,8 @@ function resolveSemanticVerb(toolName: string, normalizedPath: string): string {
 
 function classifyFailure(
   action: SessionActionView,
-  combinedError: string
+  combinedError: string,
+  isDeliverableMutation: boolean
 ): { kind: InterceptionKind; title: string; badgeText: string } {
   if (action.state === 'BLOCKED') {
     return {
@@ -239,21 +326,28 @@ function classifyFailure(
   }
 
   const errorCode = action.result_metadata?.error_code?.trim().toLowerCase() ?? '';
-  if (FIREWALL_PATTERN.test(combinedError) || errorCode === 'firewall_rejected') {
+  if (errorCode === 'firewall_rejected' || FIREWALL_EXACT_PATTERN.test(combinedError)) {
     return {
       kind: 'firewall',
       title: '独立防火墙审校已拦截',
       badgeText: '防火墙/门禁已拦截',
     };
   }
-  if (GUARD_LOCK_PATTERN.test(combinedError) || errorCode === 'decision_regression') {
+  if (errorCode === 'decision_regression' || GUARD_LOCK_PATTERN.test(combinedError)) {
     return {
       kind: 'guard_lock',
       title: '人工决策防回退门禁已拦截',
       badgeText: '防火墙/门禁已拦截',
     };
   }
-  if (GUARD_GATE_PATTERN.test(combinedError) || GUARD_ERROR_CODES.has(errorCode)) {
+  if (isDeliverableMutation && FIREWALL_DELIVERABLE_PATTERN.test(combinedError)) {
+    return {
+      kind: 'firewall',
+      title: '独立防火墙审校已拦截',
+      badgeText: '防火墙/门禁已拦截',
+    };
+  }
+  if (GUARD_ERROR_CODES.has(errorCode) || GUARD_GATE_PATTERN.test(combinedError)) {
     return {
       kind: 'guard_gate',
       title: '落盘确定性门禁已拦截',
@@ -309,7 +403,8 @@ export function buildToolContextMap(
 export function summarizeSessionAction(
   action: SessionActionView,
   currentProjectId?: string | null,
-  toolContext?: ToolContextEntry
+  toolContext?: ToolContextEntry,
+  existingDocPaths?: ReadonlySet<string>
 ): ActionDisplaySummary {
   const argsObject = asRecord(action.args) ?? asRecord(toolContext?.input);
   const rawPath =
@@ -351,8 +446,14 @@ export function summarizeSessionAction(
         ? action.result_summary
         : undefined;
 
+  const isDeliverableWrite =
+    (action.tool_name === 'write' || action.tool_name === 'edit') &&
+    /(?:^|\/)deliverables\//.test(normalizedPath.toLowerCase());
+
   const combinedFailureText = [errorDetail, action.result_summary].filter(Boolean).join('\n');
-  const failureInfo = isError ? classifyFailure(action, combinedFailureText) : null;
+  const failureInfo = isError
+    ? classifyFailure(action, combinedFailureText, isDeliverableWrite)
+    : null;
   const isIntercepted = Boolean(failureInfo && failureInfo.kind !== 'error');
 
   let tone: ActionTone = 'success';
@@ -368,9 +469,6 @@ export function summarizeSessionAction(
     tone = 'unknown';
   }
 
-  const isDeliverableWrite =
-    (action.tool_name === 'write' || action.tool_name === 'edit') &&
-    /(?:^|\/)deliverables\//.test(normalizedPath.toLowerCase());
   const combinedSuccessText = [action.result_summary, toolContext?.output]
     .filter(Boolean)
     .join('\n');
@@ -391,10 +489,30 @@ export function summarizeSessionAction(
   }
 
   const durationLabel = formatActionDuration(action.started_at, action.finished_at);
-  const canPreviewTarget = !(action.tool_name === 'rm' && tone === 'success');
-  const sidePeekTarget = canPreviewTarget
+  const isMutating = action.tool_name === 'write' || action.tool_name === 'edit';
+  const canPreviewAction =
+    !isError &&
+    !isIntercepted &&
+    action.tool_name !== 'rm' &&
+    (!isMutating || tone === 'success');
+
+  let sidePeekTarget = canPreviewAction
     ? resolveSidePeekTarget(normalizedPath, currentProjectId)
     : null;
+
+  if (sidePeekTarget && existingDocPaths) {
+    if (
+      sidePeekTarget.kind === 'evidence' &&
+      !existingDocPaths.has(sidePeekTarget.sourcePath)
+    ) {
+      sidePeekTarget = null;
+    } else if (
+      sidePeekTarget.kind === 'deliverable' &&
+      !existingDocPaths.has(sidePeekTarget.path)
+    ) {
+      sidePeekTarget = null;
+    }
+  }
 
   const title = [verb, queryLabel ?? (normalizedPath || undefined)].filter(Boolean).join(' · ');
 

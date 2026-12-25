@@ -198,6 +198,7 @@ export interface MessageListProps {
   actions: SessionActionView[];
   runs: SessionRunView[];
   streamingDrafts: StreamDraft[];
+  existingDocPaths?: ReadonlySet<string>;
   isRunning: boolean;
   scrollToBottomSignal: number;
   onOpenSidePeek: (target: SidePeekTarget) => void;
@@ -212,11 +213,13 @@ export function MessageList({
   actions,
   runs,
   streamingDrafts,
+  existingDocPaths,
   isRunning,
   scrollToBottomSignal,
   onOpenSidePeek,
 }: MessageListProps) {
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = React.useRef(true);
   const [showJumpToBottom, setShowJumpToBottom] = React.useState(false);
 
@@ -348,12 +351,13 @@ export function MessageList({
   const streamSignature = React.useMemo(
     () =>
       visibleDrafts
-        .map((d) =>
-          d.content
+        .map((d) => {
+          const blocksSig = d.content
             .map((b) => `${b.type}:${b.text?.length ?? 0}:${b.arguments_delta?.length ?? 0}`)
-            .join(',')
-        )
-        .join('|'),
+            .join(',');
+          return `${blocksSig}|err:${d.error ?? ''}|stop:${d.stop_reason ?? ''}`;
+        })
+        .join('||'),
     [visibleDrafts]
   );
 
@@ -369,6 +373,18 @@ export function MessageList({
     scrollToBottom,
   ]);
 
+  React.useEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
+
   const hasTimelineContent =
     visibleMessages.length > 0 ||
     visibleDrafts.length > 0 ||
@@ -381,8 +397,9 @@ export function MessageList({
         ref={scrollRef}
         onScroll={handleScroll}
         data-testid="copilot-message-list"
-        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 space-y-3 workbench-scroll"
+        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 workbench-scroll"
       >
+        <div ref={contentRef} className="space-y-3">
         {!hasTimelineContent ? (
           <div className="rounded-xl border border-dashed border-border bg-muted/25 p-4 text-xs text-muted-foreground space-y-2">
             <div className="flex items-center gap-2 font-medium text-foreground">
@@ -452,6 +469,7 @@ export function MessageList({
                       actions={attachedActions}
                       projectId={projectId}
                       toolContextMap={toolContextMap}
+                      existingDocPaths={existingDocPaths}
                       healedByActionId={healedByActionId}
                       recoveredBlockedIds={recoveredBlockedIds}
                       onOpenSidePeek={onOpenSidePeek}
@@ -515,6 +533,7 @@ export function MessageList({
                       actions={attachedActions}
                       projectId={projectId}
                       toolContextMap={toolContextMap}
+                      existingDocPaths={existingDocPaths}
                       healedByActionId={healedByActionId}
                       recoveredBlockedIds={recoveredBlockedIds}
                       onOpenSidePeek={onOpenSidePeek}
@@ -538,6 +557,7 @@ export function MessageList({
                 actions={trailingActions}
                 projectId={projectId}
                 toolContextMap={toolContextMap}
+                existingDocPaths={existingDocPaths}
                 healedByActionId={healedByActionId}
                 recoveredBlockedIds={recoveredBlockedIds}
                 onOpenSidePeek={onOpenSidePeek}
@@ -563,6 +583,7 @@ export function MessageList({
             )}
           </>
         )}
+        </div>
       </div>
 
       {showJumpToBottom && (

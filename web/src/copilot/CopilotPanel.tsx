@@ -6,6 +6,21 @@ import { Badge, Banner } from '../components/ui';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 import { Composer } from './Composer';
 import { MessageList, describeCopilotError } from './MessageList';
+import { buildExistingDocPaths, buildToolContextMap } from './actionUtils';
+
+function updateProjectIdSet(
+  set: ReadonlySet<string>,
+  projectId: string,
+  present: boolean
+): Set<string> {
+  const next = new Set(set);
+  if (present) {
+    next.add(projectId);
+  } else {
+    next.delete(projectId);
+  }
+  return next;
+}
 
 interface PanelErrorState {
   title: string;
@@ -37,6 +52,7 @@ export function CopilotPanel() {
   const {
     selectedProjectId,
     projectDetail,
+    workspaceResetVersion,
     models,
     defaultModel,
     modelsLoading,
@@ -51,38 +67,60 @@ export function CopilotPanel() {
   } = useWorkbench();
 
   const [input, setInput] = React.useState('');
-  const [sending, setSending] = React.useState(false);
-  const [aborting, setAborting] = React.useState(false);
-  const [switchingModel, setSwitchingModel] = React.useState(false);
+  const [sendingProjects, setSendingProjects] = React.useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [abortingProjects, setAbortingProjects] = React.useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [switchingProjects, setSwitchingProjects] = React.useState<ReadonlySet<string>>(
+    () => new Set()
+  );
   const [panelError, setPanelError] = React.useState<PanelErrorState | null>(null);
   const [scrollToBottomSignal, setScrollToBottomSignal] = React.useState(0);
 
+  const activeProjectId = projectDetail?.project.id ?? selectedProjectId;
   const activeProjectIdRef = React.useRef(selectedProjectId);
   activeProjectIdRef.current = selectedProjectId;
 
   const session = projectDetail?.session ?? null;
   const isRunning = session?.status === 'running';
+  const sending = Boolean(activeProjectId && sendingProjects.has(activeProjectId));
+  const aborting = Boolean(activeProjectId && abortingProjects.has(activeProjectId));
+  const switchingModel = Boolean(activeProjectId && switchingProjects.has(activeProjectId));
   const activeModelRef = session?.active_model || defaultModel || '';
   const showModelUnavailableNotice = !modelsLoading && models.length === 0;
   const sseIndicator = renderSseStatus(sseStatus);
 
-  // Clear transient composer error and unsent draft when switching between projects.
+  const existingDocPaths = React.useMemo(() => {
+    const contextMap = buildToolContextMap(session?.messages ?? [], streamingDrafts);
+    return buildExistingDocPaths(projectDetail, mergedSessionActions, contextMap);
+  }, [mergedSessionActions, projectDetail, session?.messages, streamingDrafts]);
+
+  // Clear transient composer error and unsent draft on project switch or global demo reset.
   const prevProjectIdRef = React.useRef<string | null>(selectedProjectId);
+  const prevResetVersionRef = React.useRef(workspaceResetVersion);
   React.useEffect(() => {
+    const projectChanged =
+      prevProjectIdRef.current !== null && prevProjectIdRef.current !== selectedProjectId;
+    const workspaceReset = prevResetVersionRef.current !== workspaceResetVersion;
     setPanelError(null);
-    if (prevProjectIdRef.current && prevProjectIdRef.current !== selectedProjectId) {
+    if (projectChanged || workspaceReset) {
       setInput('');
     }
     prevProjectIdRef.current = selectedProjectId;
-  }, [selectedProjectId]);
+    prevResetVersionRef.current = workspaceResetVersion;
+  }, [selectedProjectId, workspaceResetVersion]);
 
   const handleSend = React.useCallback(
     async (rawPrompt: string, options?: { clearInput?: boolean }) => {
       const trimmed = rawPrompt.trim();
-      if (!trimmed || sending || !projectDetail) return;
+      if (!trimmed || !projectDetail) return;
 
       const originatingProjectId = projectDetail.project.id;
-      setSending(true);
+      if (sendingProjects.has(originatingProjectId)) return;
+
+      setSendingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
       setPanelError(null);
       setScrollToBottomSignal((n) => n + 1);
 
@@ -106,16 +144,18 @@ export function CopilotPanel() {
           description: described.description,
         });
       } finally {
-        setSending(false);
+        setSendingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, false));
       }
     },
-    [projectDetail, pushToast, sending, submitPrompt]
+    [projectDetail, pushToast, sendingProjects, submitPrompt]
   );
 
   const handleAbort = React.useCallback(async () => {
-    if (aborting || !projectDetail) return;
+    if (!projectDetail) return;
     const originatingProjectId = projectDetail.project.id;
-    setAborting(true);
+    if (abortingProjects.has(originatingProjectId)) return;
+
+    setAbortingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
     try {
       const res = await abortRun();
       if (res.aborted) {
@@ -138,15 +178,17 @@ export function CopilotPanel() {
         description: desc,
       });
     } finally {
-      setAborting(false);
+      setAbortingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, false));
     }
-  }, [abortRun, aborting, projectDetail, pushToast]);
+  }, [abortRun, abortingProjects, projectDetail, pushToast]);
 
   const handleSelectModel = React.useCallback(
     async (nextRef: string) => {
-      if (switchingModel || !projectDetail) return;
+      if (!projectDetail) return;
       const originatingProjectId = projectDetail.project.id;
-      setSwitchingModel(true);
+      if (switchingProjects.has(originatingProjectId)) return;
+
+      setSwitchingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
       setPanelError(null);
       try {
         const res = await setSessionModel(nextRef);
@@ -171,10 +213,10 @@ export function CopilotPanel() {
           description: described.description,
         });
       } finally {
-        setSwitchingModel(false);
+        setSwitchingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, false));
       }
     },
-    [models, projectDetail, pushToast, setSessionModel, switchingModel]
+    [models, projectDetail, pushToast, setSessionModel, switchingProjects]
   );
 
   return (
@@ -231,12 +273,13 @@ export function CopilotPanel() {
       )}
 
       <MessageList
-        projectId={projectDetail?.project.id ?? selectedProjectId}
+        projectId={activeProjectId}
         projectName={projectDetail?.project.name}
         messages={session?.messages ?? []}
         actions={mergedSessionActions}
         runs={session?.runs ?? []}
         streamingDrafts={streamingDrafts}
+        existingDocPaths={existingDocPaths}
         isRunning={isRunning}
         scrollToBottomSignal={scrollToBottomSignal}
         onOpenSidePeek={openSidePeek}
