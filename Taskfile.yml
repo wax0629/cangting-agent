@@ -1,0 +1,42 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  build:api:
+    desc: Build zero-CGO backend binary without embedded web assets
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go build -o ./bin/cangting ./cmd/cangting
+
+  test:
+    desc: Run all Go unit and package tests (zero CGO)
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go test ./internal/... ./cmd/...
+
+  test:race:
+    desc: Run Go tests with race detector enabled
+    env:
+      CGO_ENABLED: '1'
+    cmds:
+      - go test -race ./internal/... ./cmd/...
+
+  vet:
+    desc: Run go vet across all packages
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go vet ./...
+
+  check:
+    desc: Pre-PR verification gate (vet + build + race tests)
+    cmds:
+      - task: vet
+      - task: build:api
+      - task: test:race
