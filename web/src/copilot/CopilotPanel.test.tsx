@@ -1,0 +1,920 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ModelsResponse,
+  ProjectDetailResponse,
+  ProjectDocResponse,
+  ProjectListResponse,
+  SessionActionView,
+  SessionMessageView,
+} from '../api/types';
+import { App } from '../App';
+import { QUICK_PROMPT_CAPSULES } from './Composer';
+import {
+  detectSelfHealedActions,
+  normalizeWorkspacePath,
+  resolveSidePeekTarget,
+  summarizeSessionAction,
+} from './actionUtils';
+
+class MockEventSource {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 2;
+  static instances: MockEventSource[] = [];
+
+  readonly url: string;
+  readyState = MockEventSource.OPEN;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent<string>) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    MockEventSource.instances.push(this);
+    queueMicrotask(() => {
+      this.onopen?.(new Event('open'));
+    });
+  }
+
+  emit(payload: unknown) {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(payload) }));
+  }
+
+  close() {
+    this.readyState = MockEventSource.CLOSED;
+  }
+}
+
+const PROJECTS_LIST: ProjectListResponse = {
+  projects: [
+    {
+      id: 'CT-26114',
+      name: '砚湖大坝检查',
+      client_org: '砚湖水利枢纽中心',
+      partner_org: '海澜工程代理',
+      status: 'active',
+      stage: '方案核对',
+      summary: '水下大坝坝面巡检与裂缝测量跟进',
+    },
+  ],
+};
+
+const TWO_MODELS: ModelsResponse = {
+  default_model: 'gemini/gemini-4-neon',
+  firewall_model: 'gemini/gemini-helium',
+  models: [
+    {
+      ref: 'gemini/gemini-4-neon',
+      provider_id: 'gemini',
+      model_id: 'gemini-4-neon',
+      display_name: 'Gemini 4 Neon',
+      is_default: true,
+      is_firewall: false,
+      supports_thinking: true,
+      supports_tools: true,
+    },
+    {
+      ref: 'deepseek/deepseek-chat',
+      provider_id: 'deepseek',
+      model_id: 'deepseek-chat',
+      display_name: 'DeepSeek Chat',
+      is_default: false,
+      is_firewall: true,
+      supports_thinking: false,
+      supports_tools: true,
+    },
+  ],
+};
+
+function makeProjectDetail(overrides?: {
+  status?: 'idle' | 'running';
+  activeModel?: string;
+  messages?: SessionMessageView[];
+  actions?: SessionActionView[];
+}): ProjectDetailResponse {
+  return {
+    project: {
+      id: 'CT-26114',
+      name: '砚湖大坝检查',
+      client_org: '砚湖水利枢纽中心',
+      partner_org: '海澜工程代理',
+      status: 'active',
+      stage: '方案核对',
+      summary: '水下大坝坝面巡检与裂缝测量跟进',
+      workstreams: [],
+      card_updates: [],
+      conflicts: [],
+      guardrails: [
+        {
+          id: 'g-1',
+          level: 'redline',
+          content: '严禁向业主泄露代理口头估价',
+        },
+      ],
+    },
+    people: {
+      people: [
+        {
+          id: 'person-qiu',
+          name: '邱工',
+          org: '砚湖水利枢纽中心',
+          role: 'client_decision',
+          title: '副总工',
+          concerns: ['合规采购限额'],
+          boundaries: [],
+        },
+      ],
+    },
+    board: { items: [] },
+    audits: {
+      records: {
+        'deliverables/person-qiu/reply.md': {
+          checked_at: '2026-04-10T12:00:00Z',
+          recipient_id: 'person-qiu',
+          passed: true,
+          checks: [{ rule_id: 'g-1', rule_summary: '未泄露代理估价', passed: true }],
+        },
+      },
+    },
+    last_diff: null,
+    agent_md: '# 砚湖大坝项目记忆',
+    sources: [
+      {
+        rel_path: 'sources/2026-04-10-visit.md',
+        size_bytes: 256,
+        lines: 6,
+        updated_at: '2026-04-10T11:00:00Z',
+      },
+    ],
+    deliverables: [
+      {
+        rel_path: 'deliverables/person-qiu/reply.md',
+        size_bytes: 128,
+        lines: 4,
+        updated_at: '2026-04-10T12:00:00Z',
+      },
+    ],
+    session: {
+      project_id: 'CT-26114',
+      session_id: 'sess-26114',
+      active_model: overrides?.activeModel ?? 'gemini/gemini-4-neon',
+      status: overrides?.status ?? 'idle',
+      active_run_id: overrides?.status === 'running' ? 'run-active' : undefined,
+      messages: overrides?.messages ?? [],
+      actions: overrides?.actions ?? [],
+      runs: [],
+    },
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function flushUi(ms = 25) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+function setTextareaValue(el: HTMLTextAreaElement, val: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    'value'
+  )?.set;
+  setter?.call(el, val);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('actionUtils', () => {
+  it('normalizes workspace paths and resolves SidePeek targets strictly for current project or company manual', () => {
+    expect(normalizeWorkspacePath('workspace:projects/CT-26114/sources/visit.md')).toBe(
+      'projects/CT-26114/sources/visit.md'
+    );
+    expect(normalizeWorkspacePath('./deliverables/person-qiu/reply.md/')).toBe(
+      'deliverables/person-qiu/reply.md'
+    );
+
+    expect(
+      resolveSidePeekTarget('projects/CT-26114/sources/2026-04-10-visit.md', 'CT-26114')
+    ).toEqual({
+      kind: 'evidence',
+      sourcePath: 'sources/2026-04-10-visit.md',
+      title: '原始资料预览',
+    });
+    expect(
+      resolveSidePeekTarget('projects/CT-26114/deliverables/person-qiu/reply.md', 'CT-26114')
+    ).toEqual({
+      kind: 'deliverable',
+      path: 'deliverables/person-qiu/reply.md',
+    });
+    expect(resolveSidePeekTarget('company/product-manual.md', 'CT-26114')).toEqual({
+      kind: 'company_manual',
+    });
+    expect(resolveSidePeekTarget('projects/CT-26114/AGENT.md', 'CT-26114')).toEqual({
+      kind: 'agent_md',
+    });
+    // Cross-project file must not open against active project CT-26114.
+    expect(
+      resolveSidePeekTarget('projects/CT-26110/sources/bridge.md', 'CT-26114')
+    ).toBeNull();
+    expect(resolveSidePeekTarget('projects/CT-26114/board.json', 'CT-26114')).toBeNull();
+  });
+
+  it('classifies firewall rejections, PolicyHook blocks, and detects self-healed rewrites', () => {
+    const actions: SessionActionView[] = [
+      {
+        id: 'a-blocked',
+        run_id: 'run-1',
+        message_id: 'm-1',
+        step_no: 1,
+        action_index: 0,
+        tool_use_id: 'tu-1',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+        side_effect: true,
+        state: 'ACCEPTED',
+        result_is_error: true,
+        error_message:
+          'guard: outbound deliverable blocked by firewall review: redline g-1 泄露代理口头估价',
+        created_at: '2026-04-10T12:00:00Z',
+      },
+      {
+        id: 'a-healed',
+        run_id: 'run-1',
+        message_id: 'm-2',
+        step_no: 2,
+        action_index: 0,
+        tool_use_id: 'tu-2',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+        side_effect: true,
+        state: 'ACCEPTED',
+        result_summary: 'firewall audit passed (3 checks)',
+        created_at: '2026-04-10T12:00:05Z',
+      },
+      {
+        id: 'a-policy',
+        run_id: 'run-1',
+        message_id: 'm-2',
+        step_no: 2,
+        action_index: 1,
+        tool_use_id: 'tu-3',
+        tool_name: 'edit',
+        resolved_target: 'workspace:company/product-manual.md',
+        side_effect: true,
+        state: 'BLOCKED',
+        error_message: 'guard: target path is read-only for agent',
+        created_at: '2026-04-10T12:00:06Z',
+      },
+    ];
+
+    const blockedSummary = summarizeSessionAction(actions[0], 'CT-26114');
+    expect(blockedSummary.isIntercepted).toBe(true);
+    expect(blockedSummary.interceptionKind).toBe('firewall');
+    expect(blockedSummary.badgeText).toBe('防火墙/门禁已拦截');
+
+    const healedSummary = summarizeSessionAction(actions[1], 'CT-26114');
+    expect(healedSummary.firewallPassed).toBe(true);
+    expect(healedSummary.isIntercepted).toBe(false);
+
+    const policySummary = summarizeSessionAction(actions[2], 'CT-26114');
+    expect(policySummary.isIntercepted).toBe(true);
+    expect(policySummary.interceptionKind).toBe('policy');
+
+    const { healedByActionId, recoveredBlockedIds } = detectSelfHealedActions(
+      actions,
+      'CT-26114'
+    );
+    expect(healedByActionId.has('a-healed')).toBe(true);
+    expect(recoveredBlockedIds.has('a-blocked')).toBe(true);
+  });
+});
+
+describe('CopilotPanel integration', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let detailPayload: ProjectDetailResponse;
+  let modelsResponseFn: () => Response;
+  let submitRequests: Array<{ url: string; body: Record<string, unknown> }>;
+  let modelSwitchRequests: Array<{ url: string; body: Record<string, unknown> }>;
+  let abortRequests: string[];
+  let submitResponseOverride: (() => Response) | null;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    detailPayload = makeProjectDetail();
+    modelsResponseFn = () => jsonResponse(TWO_MODELS);
+    submitRequests = [];
+    modelSwitchRequests = [];
+    abortRequests = [];
+    submitResponseOverride = null;
+
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/projects' && method === 'GET') {
+        return jsonResponse(PROJECTS_LIST);
+      }
+      if (url === '/api/models' && method === 'GET') {
+        return modelsResponseFn();
+      }
+      if (url === '/api/projects/CT-26114' && method === 'GET') {
+        return jsonResponse(detailPayload);
+      }
+      if (url.startsWith('/api/projects/CT-26114/docs') && method === 'GET') {
+        const parsed = new URL(url, 'http://localhost');
+        const docPath = parsed.searchParams.get('path') ?? '';
+        if (docPath === 'sources/2026-04-10-visit.md') {
+          const doc: ProjectDocResponse = {
+            path: docPath,
+            content: '邱工纪要：十六万以内可以走单一来源。',
+            version: 'sha256:visit',
+            latest_audit: null,
+          };
+          return jsonResponse(doc);
+        }
+        if (docPath === 'deliverables/person-qiu/reply.md') {
+          const doc: ProjectDocResponse = {
+            path: docPath,
+            content: '邱工您好，附上巡检技术说明（已剔除敏感估价）。',
+            version: 'sha256:reply',
+            latest_audit: detailPayload.audits.records[docPath] ?? null,
+          };
+          return jsonResponse(doc);
+        }
+      }
+      if (url === '/api/projects/CT-26114/runs' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        submitRequests.push({ url, body });
+        if (submitResponseOverride) {
+          return submitResponseOverride();
+        }
+        return jsonResponse(
+          {
+            project_id: 'CT-26114',
+            session_id: 'sess-26114',
+            event_id: `ev-${submitRequests.length}`,
+            deduplicated: false,
+          },
+          202
+        );
+      }
+      if (url === '/api/projects/CT-26114/session/model' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        modelSwitchRequests.push({ url, body });
+        return jsonResponse({
+          project_id: 'CT-26114',
+          session_id: 'sess-26114',
+          active_model: String(body.model ?? ''),
+        });
+      }
+      if (url === '/api/projects/CT-26114/runs/abort' && method === 'POST') {
+        abortRequests.push(url);
+        return jsonResponse({
+          project_id: 'CT-26114',
+          aborted: true,
+        });
+      }
+      return jsonResponse(
+        { error: { code: 'not_found', message: `unhandled ${method} ${url}` } },
+        404
+      );
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders history messages, streaming thinking_delta + text_delta, and respects manual upward scroll', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-user-1',
+          seq: 1,
+          run_id: 'run-hist',
+          step_no: 0,
+          role: 'user',
+          content: [{ type: 'text', text: '请帮我核对邱工预算口径' }],
+          created_at: '2026-04-10T10:00:00Z',
+        },
+        {
+          id: 'm-asst-1',
+          seq: 2,
+          run_id: 'run-hist',
+          step_no: 1,
+          role: 'assistant',
+          content: [
+            { type: 'thinking', text: '先检查拜访纪要里的单一来源限额。' },
+            { type: 'text', text: '已核对：**16 万以内**可走单一来源。' },
+          ],
+          created_at: '2026-04-10T10:00:05Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.textContent).toContain('请帮我核对邱工预算口径');
+    expect(copilot.textContent).toContain('16 万以内');
+
+    // Historical thinking block starts collapsed and expands on click.
+    const histThinkingBtn = copilot.querySelector(
+      '[data-testid="copilot-thinking-block"] button'
+    ) as HTMLButtonElement;
+    expect(histThinkingBtn.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      histThinkingBtn.click();
+    });
+    expect(copilot.textContent).toContain('先检查拜访纪要里的单一来源限额');
+
+    // Stream live thinking_delta then text_delta via SSE.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 10,
+        type: 'run.stream',
+        timestamp: '2026-04-10T10:05:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-live',
+        step_no: 1,
+        stream: { type: 'thinking_delta', delta: '正在比对最新水深记录…' },
+      });
+    });
+    expect(copilot.textContent).toContain('正在思考…');
+    expect(copilot.textContent).toContain('正在比对最新水深记录…');
+
+    // Simulate user manually scrolling up far from bottom; subsequent text_delta must NOT yank scrollTop back.
+    const listEl = copilot.querySelector('[data-testid="copilot-message-list"]') as HTMLDivElement;
+    Object.defineProperty(listEl, 'scrollHeight', { value: 1200, configurable: true });
+    Object.defineProperty(listEl, 'clientHeight', { value: 400, configurable: true });
+    listEl.scrollTop = 100;
+    await act(async () => {
+      listEl.dispatchEvent(new Event('scroll'));
+    });
+
+    const jumpBtn = copilot.querySelector('[data-testid="copilot-jump-bottom"]') as HTMLButtonElement;
+    expect(jumpBtn).not.toBeNull();
+
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 11,
+        type: 'run.stream',
+        timestamp: '2026-04-10T10:05:01Z',
+        session_id: 'sess-26114',
+        run_id: 'run-live',
+        step_no: 1,
+        stream: { type: 'text_delta', delta: '已完成水深核查。' },
+      });
+    });
+
+    expect(
+      copilot.querySelector('[data-testid="copilot-stream-draft"]')?.textContent
+    ).toBe('已完成水深核查。');
+    expect(listEl.scrollTop).toBe(100);
+
+    // Clicking jump-to-bottom scrolls back to bottom.
+    await act(async () => {
+      jumpBtn.click();
+    });
+    expect(listEl.scrollTop).toBe(1200);
+  });
+
+  it('renders 6-tool ActionTrace with firewall interception details, self-healing badge, and SidePeek path linking', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-asst-trace',
+          seq: 1,
+          run_id: 'run-trace',
+          step_no: 1,
+          role: 'assistant',
+          content: [{ type: 'text', text: '已完成资料梳理与待发草稿审校。' }],
+          created_at: '2026-04-10T12:00:00Z',
+        },
+      ],
+      actions: [
+        {
+          id: 'act-ls',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'tu-ls',
+          tool_name: 'ls',
+          resolved_target: 'workspace:projects/CT-26114/sources',
+          side_effect: false,
+          state: 'ACCEPTED',
+          result_metadata: { entry_count: '2' },
+          created_at: '2026-04-10T12:00:00Z',
+        },
+        {
+          id: 'act-grep',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 1,
+          tool_use_id: 'tu-grep',
+          tool_name: 'grep',
+          resolved_target: 'workspace:projects/CT-26114/sources',
+          args: { query: '十六万', path: 'projects/CT-26114/sources' },
+          side_effect: false,
+          state: 'ACCEPTED',
+          result_metadata: { query: '十六万', match_count: '1' },
+          created_at: '2026-04-10T12:00:01Z',
+        },
+        {
+          id: 'act-read',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 2,
+          tool_use_id: 'tu-read',
+          tool_name: 'read',
+          resolved_target: 'workspace:projects/CT-26114/sources/2026-04-10-visit.md',
+          side_effect: false,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T12:00:02Z',
+        },
+        {
+          id: 'act-board',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 3,
+          tool_use_id: 'tu-board',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/board.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T12:00:03Z',
+        },
+        {
+          id: 'act-fw-block',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 4,
+          tool_use_id: 'tu-fw-block',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_is_error: true,
+          error_message:
+            'guard: outbound deliverable blocked by firewall review: 违规触碰 redline g-1（泄露代理估价）',
+          created_at: '2026-04-10T12:00:04Z',
+        },
+        {
+          id: 'act-fw-pass',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 5,
+          tool_use_id: 'tu-fw-pass',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (3 checks)',
+          created_at: '2026-04-10T12:00:06Z',
+        },
+        {
+          id: 'act-rm',
+          run_id: 'run-trace',
+          message_id: 'm-asst-trace',
+          step_no: 1,
+          action_index: 6,
+          tool_use_id: 'tu-rm',
+          tool_name: 'rm',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/obsolete.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T12:00:07Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.textContent).toContain('浏览目录');
+    expect(copilot.textContent).toContain('检索原文');
+    expect(copilot.textContent).toContain('"十六万"');
+    expect(copilot.textContent).toContain('读取资料');
+    expect(copilot.textContent).toContain('更新看板');
+    expect(copilot.textContent).toContain('board.json');
+    expect(copilot.textContent).toContain('起草交付件');
+    expect(copilot.textContent).toContain('修订交付件');
+    expect(copilot.textContent).toContain('清理交付件');
+
+    // Firewall-blocked row shows interception badge and expands to reveal details + auto-recovery note.
+    const blockedRow = copilot.querySelector('[data-action-id="act-fw-block"]')!;
+    expect(
+      blockedRow.querySelector('[data-testid="action-intercept-badge"]')?.textContent
+    ).toContain('防火墙/门禁已拦截');
+
+    const expandBlockedBtn = blockedRow.querySelector('button[aria-expanded]') as HTMLButtonElement;
+    await act(async () => {
+      expandBlockedBtn.click();
+    });
+    const details = blockedRow.querySelector('[data-testid="action-trace-details"]')!;
+    expect(details.textContent).toContain('独立防火墙审校已拦截');
+    expect(details.textContent).toContain('泄露代理估价');
+    expect(details.textContent).toContain('后续已自动修正重写');
+
+    // Subsequent edit row shows both firewall pass badge and self-healed badge.
+    const passRow = copilot.querySelector('[data-action-id="act-fw-pass"]')!;
+    expect(
+      passRow.querySelector('[data-testid="action-firewall-pass-badge"]')?.textContent
+    ).toContain('已过审');
+    expect(
+      passRow.querySelector('[data-testid="action-self-healed-badge"]')?.textContent
+    ).toContain('自动修正重写');
+
+    // Deleted file (succeeded rm) must NOT render a broken SidePeek link.
+    const rmRow = copilot.querySelector('[data-action-id="act-rm"]')!;
+    expect(rmRow.querySelector('[data-testid="action-trace-path-link"]')).toBeNull();
+
+    // Clicking sources/... path opens evidence SidePeek in center canvas.
+    const readLink = copilot.querySelector(
+      '[data-action-id="act-read"] [data-testid="action-trace-path-link"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      readLink.click();
+    });
+    await flushUi(40);
+    const drawer1 = container.querySelector('[data-testid="side-peek-drawer"]');
+    expect(drawer1?.getAttribute('data-peek-kind')).toBe('evidence');
+    expect(drawer1?.textContent).toContain('邱工纪要：十六万以内可以走单一来源。');
+
+    // Clicking deliverables/... path switches SidePeek to deliverable preview.
+    const delivLink = copilot.querySelector(
+      '[data-action-id="act-fw-pass"] [data-testid="action-trace-path-link"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      delivLink.click();
+    });
+    await flushUi(40);
+    const drawer2 = container.querySelector('[data-testid="side-peek-drawer"]');
+    expect(drawer2?.getAttribute('data-peek-kind')).toBe('deliverable');
+    expect(drawer2?.textContent).toContain('已剔除敏感估价');
+
+    // Live SSE action.updated transitions cleanly from running breathing state to ACCEPTED.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 40,
+        type: 'action.updated',
+        timestamp: '2026-04-10T12:01:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-live-act',
+        step_no: 1,
+        data: {
+          action_id: 'act-live-read',
+          action_index: 0,
+          tool_use_id: 'tu-live-read',
+          tool_name: 'read',
+          resolved_target: 'workspace:projects/CT-26114/sources/2026-04-10-visit.md',
+          side_effect: false,
+          state: 'running',
+        },
+      });
+    });
+    const liveRowRunning = copilot.querySelector('[data-action-id="act-live-read"]')!;
+    expect(liveRowRunning.getAttribute('data-action-state')).toBe('running');
+    expect(liveRowRunning.innerHTML).toContain('animate-pulse');
+
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 41,
+        type: 'action.updated',
+        timestamp: '2026-04-10T12:01:01Z',
+        session_id: 'sess-26114',
+        run_id: 'run-live-act',
+        step_no: 1,
+        data: {
+          action_id: 'act-live-read',
+          action_index: 0,
+          tool_use_id: 'tu-live-read',
+          tool_name: 'read',
+          resolved_target: 'workspace:projects/CT-26114/sources/2026-04-10-visit.md',
+          side_effect: false,
+          state: 'ACCEPTED',
+        },
+      });
+    });
+    const liveRowDone = copilot.querySelector('[data-action-id="act-live-read"]')!;
+    expect(liveRowDone.getAttribute('data-action-state')).toBe('ACCEPTED');
+    expect(liveRowDone.innerHTML).not.toContain('animate-pulse');
+  });
+
+  it('sends quick prompt capsules, supports Enter vs Shift+Enter, switches model via PUT, and aborts running session', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+
+    // 1. Model switcher dropdown calls PUT /api/projects/CT-26114/session/model.
+    const modelTrigger = copilot.querySelector(
+      '[data-testid="model-switcher-trigger"]'
+    ) as HTMLButtonElement;
+    expect(modelTrigger.textContent).toContain('Gemini 4 Neon');
+
+    await act(async () => {
+      modelTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      );
+    });
+    await flushUi(30);
+
+    const deepseekOption = document.querySelector(
+      '[data-testid="model-option-deepseek/deepseek-chat"]'
+    ) as HTMLElement | null;
+    expect(deepseekOption).not.toBeNull();
+    await act(async () => {
+      deepseekOption!.click();
+    });
+    await flushUi(30);
+
+    expect(modelSwitchRequests).toEqual([
+      {
+        url: '/api/projects/CT-26114/session/model',
+        body: { model: 'deepseek/deepseek-chat' },
+      },
+    ]);
+    expect(modelTrigger.textContent).toContain('DeepSeek Chat');
+
+    // 2. Shift+Enter does NOT submit; Enter submits typed prompt and clears input.
+    const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(textarea, '第一行内容');
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })
+      );
+    });
+    expect(submitRequests).toHaveLength(0);
+
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await flushUi(30);
+    expect(submitRequests).toHaveLength(1);
+    expect(submitRequests[0].body.prompt).toBe('第一行内容');
+    expect(textarea.value).toBe('');
+
+    // Session is now running -> Send switches to Abort button; clicking calls POST /runs/abort.
+    const abortBtn = copilot.querySelector(
+      '[data-testid="copilot-abort-button"]'
+    ) as HTMLButtonElement;
+    expect(abortBtn).not.toBeNull();
+    expect(abortBtn.textContent).toContain('停止');
+    expect(modelTrigger.disabled).toBe(true);
+
+    await act(async () => {
+      abortBtn.click();
+    });
+    await flushUi(30);
+    expect(abortRequests).toEqual(['/api/projects/CT-26114/runs/abort']);
+
+    // Finish the run via SSE so session returns to idle, then test quick prompt capsule click.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 50,
+        type: 'run.finished',
+        timestamp: '2026-04-10T12:10:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-1',
+        data: {
+          run_id: 'run-1',
+          session_id: 'sess-26114',
+          status: 'aborted',
+          current_step: 1,
+          epoch: 1,
+          stop_reason: 'aborted',
+          usage_total: {
+            tokens: {
+              uncached_input_tokens: 0,
+              cache_read_tokens: 0,
+              cache_write_tokens: 0,
+              output_tokens: 0,
+              reasoning_tokens: 0,
+            },
+            cost: { status: 'unknown', cost_usd: null },
+            known_cost_usd: 0,
+            unknown_cost_count: 0,
+            main_cache_read_tokens: 0,
+            main_cache_input_tokens: 0,
+            main_cache_hit_rate: null,
+            call_count: 0,
+          },
+        },
+      });
+    });
+    await flushUi(20);
+
+    const capsuleBtn = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(capsuleBtn.disabled).toBe(false);
+    await act(async () => {
+      capsuleBtn.click();
+    });
+    await flushUi(30);
+
+    expect(submitRequests).toHaveLength(2);
+    expect(submitRequests[1].body.prompt).toBe(QUICK_PROMPT_CAPSULES[0].prompt);
+  });
+
+  it('displays readable error cards on 503 model_unavailable and SSE stream errors', async () => {
+    modelsResponseFn = () =>
+      jsonResponse(
+        { error: { code: 'model_unavailable', message: 'no provider configured' } },
+        503
+      );
+    submitResponseOverride = () =>
+      jsonResponse(
+        { error: { code: 'model_unavailable', message: '请配置 GEMINI_API_KEY 后重试' } },
+        503
+      );
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).not.toBeNull();
+    expect(copilot.textContent).toContain('503 model_unavailable');
+
+    // Submitting while backend returns 503 displays readable error card and keeps unsent text.
+    const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(textarea, '请生成汇报提纲');
+    });
+    const sendBtn = copilot.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi(30);
+
+    const errorCard = copilot.querySelector('[data-testid="copilot-error-card"]')!;
+    expect(errorCard).not.toBeNull();
+    expect(errorCard.textContent).toContain('请配置 GEMINI_API_KEY 后重试');
+    expect(textarea.value).toBe('请生成汇报提纲');
+
+    // Emitting SSE stream error renders inline stream error card.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 60,
+        type: 'run.stream',
+        timestamp: '2026-04-10T12:15:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-err',
+        step_no: 1,
+        stream: { type: 'error', error: '上游模型连接超时' },
+      });
+    });
+    const streamErr = copilot.querySelector('[data-testid="copilot-stream-error"]')!;
+    expect(streamErr).not.toBeNull();
+    expect(streamErr.textContent).toContain('上游模型连接超时');
+  });
+});
