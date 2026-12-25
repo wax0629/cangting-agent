@@ -65,7 +65,11 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("anti single-source budget split and workstreams", func(t *testing.T) {
+	t.Run("anti single-source budget split, workstreams, and no stale conflict", func(t *testing.T) {
+		if len(bundle.Project.Conflicts) != 0 {
+			t.Errorf("expected no unresolved conflicts when loan timing is not a live disagreement, got %d", len(bundle.Project.Conflicts))
+		}
+
 		var hasUnit1Active, hasUnit2Optional bool
 		for _, ws := range bundle.Project.Workstreams {
 			if ws.Status == workspace.WorkstreamStatusActive && strings.Contains(ws.Title, "1 号机") && strings.Contains(ws.Title, "S2") {
@@ -114,9 +118,10 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("watermark-free video, frame timestamp blocker, and resolved facts not misclassified", func(t *testing.T) {
+	t.Run("watermark-free video, frame timestamp blocker, loan timeline, and resolved facts", func(t *testing.T) {
 		var (
 			hasTimestampBlocked   bool
+			hasLoanFollowupTodo   bool
 			hasPoolVideoResolved  bool
 			hasInGroupResolved    bool
 			hasCompetitorResolved bool
@@ -126,7 +131,11 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 			combined := item.Title + " " + item.Description + " " + item.ResolutionNote
 			switch item.Column {
 			case workspace.BoardColumnBlocked:
-				if strings.Contains(combined, "两版固件") && strings.Contains(combined, "逐帧时间戳") && strings.Contains(combined, "设备采集时间") && strings.Contains(combined, "电脑接收时间") {
+				if strings.Contains(combined, "两版固件") &&
+					strings.Contains(combined, "历史展会原片") &&
+					strings.Contains(combined, "逐帧时间戳") &&
+					strings.Contains(combined, "设备采集时间") &&
+					strings.Contains(combined, "电脑接收时间") {
 					hasTimestampBlocked = true
 				}
 				if strings.Contains(item.Title, "拉林工进群") || strings.Contains(item.Title, "是否有无水印原片") {
@@ -135,6 +144,15 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 			case workspace.BoardColumnTodo:
 				if strings.Contains(item.Title, "拉林工进群") || strings.Contains(item.Title, "拉入") {
 					t.Errorf("already-in-group fact misclassified as todo: %s (%s)", item.ID, item.Title)
+				}
+				if item.ID == "bi-todo-schedule-loan" {
+					hasLoanFollowupTodo = true
+					if !strings.Contains(item.Deadline, "数据读通后") || !strings.Contains(item.Deadline, "12 月 28 日当周跟进") {
+						t.Errorf("unexpected loan follow-up deadline: %q", item.Deadline)
+					}
+					if strings.Contains(item.Deadline, "当周前确认") {
+						t.Errorf("loan follow-up deadline must not precede 12/28 week: %q", item.Deadline)
+					}
 				}
 			case workspace.BoardColumnResolved:
 				if strings.Contains(combined, "15:27") && strings.Contains(combined, "展会") && strings.Contains(combined, "原片") {
@@ -152,7 +170,10 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 			}
 		}
 		if !hasTimestampBlocked {
-			t.Error("expected blocked board item for two-firmware frame timestamp verification")
+			t.Error("expected blocked board item for historical footage & two-firmware frame timestamp verification")
+		}
+		if !hasLoanFollowupTodo {
+			t.Error("expected todo board item for post-validation loan follow-up")
 		}
 		if !hasPoolVideoResolved {
 			t.Error("expected resolved board item recording Wei Wei 15:27 confirmation of exhibition pool video")
@@ -168,26 +189,72 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("deliverables content and firewall audit sign-offs", func(t *testing.T) {
+	t.Run("deliverables content, non-overclaiming boundaries, and firewall audit sign-offs", func(t *testing.T) {
 		deliverableChecks := []struct {
-			relPath     string
-			recipientID string
-			mustContain []string
+			relPath        string
+			recipientID    string
+			mustContain    []string
+			mustNotContain []string
 		}{
 			{
 				relPath:     "deliverables/person-wei/技术背景同步与核查请求.md",
 				recipientID: "person-wei",
-				mustContain: []string{"惯导", "水听器", "逐帧时间同步对齐", "两版固件", "设备采集", "接收时间", "几行接口返回的数据样例", "20~30 秒", "无烧字水印"},
+				mustContain: []string{
+					"惯导",
+					"水听器",
+					"逐帧时间同步对齐",
+					"历史原片是否留存",
+					"两版固件",
+					"设备采集",
+					"接收时间",
+					"接口清单",
+					"几行接口返回的数据样例",
+					"20~30 秒",
+					"无烧字水印",
+				},
 			},
 			{
 				relPath:     "deliverables/person-tang/技术跟进与样片接口回复.md",
 				recipientID: "person-tang",
-				mustContain: []string{"几行接口返回数据样例", "Python", "20~30 秒", "池底走板", "无烧字水印", "微信压缩", "有人游泳", "接口清单"},
+				mustContain: []string{
+					"几行接口返回数据样例",
+					"Python",
+					"已有原片确认",
+					"筛选条件待核",
+					"20~30 秒",
+					"池底走板",
+					"无烧字水印",
+					"微信压缩",
+					"有人游泳",
+					"接口清单",
+				},
+				mustNotContain: []string{
+					"我已把你们",
+					"目前研发正在",
+					"同事正在按你的要求筛选",
+					"保证清晰度可直接用于",
+				},
 			},
 			{
 				relPath:     "deliverables/person-zhou/拆分报价说明框架.md",
 				recipientID: "person-zhou",
-				mustContain: []string{"不按 48 万", "单一来源", "1 号机", "2 号机", "独立选配", "非加密", "课题组群", "开票名目"},
+				mustContain: []string{
+					"不按 48 万",
+					"单一来源",
+					"1 号机",
+					"2 号机单机独立选配",
+					"另行提交我司研发/技术团队评估",
+					"非加密",
+					"课题组群",
+					"开票名目待核实",
+					"工程团队统一排期确认",
+				},
+				mustNotContain: []string{
+					"同步/扩展附件",
+					"我已提交公司财务",
+					"可按实验室借用/押金流程办理",
+					"全力保障下月开题展示",
+				},
 			},
 		}
 
@@ -204,6 +271,11 @@ func TestCT26107SeedAssetsContractAndScenarios(t *testing.T) {
 			for _, substr := range tc.mustContain {
 				if !strings.Contains(content, substr) {
 					t.Errorf("deliverable %q missing required content %q", tc.relPath, substr)
+				}
+			}
+			for _, forbidden := range tc.mustNotContain {
+				if strings.Contains(content, forbidden) {
+					t.Errorf("deliverable %q must not contain unverified claim %q", tc.relPath, forbidden)
 				}
 			}
 
