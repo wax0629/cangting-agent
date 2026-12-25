@@ -904,10 +904,6 @@ func validateProjectMarkdownPath(relPath string) ([]string, error) {
 	return nil, fmt.Errorf("%w: %q is not an allowed project markdown path", ErrInvalidPath, relPath)
 }
 
-func isValidMarkdownFilename(name string) bool {
-	return len(name) > len(".md") && strings.HasSuffix(name, ".md") && !strings.HasPrefix(name, ".")
-}
-
 func isValidBucketName(name string) bool {
 	return name != "" && !strings.HasPrefix(name, ".")
 }

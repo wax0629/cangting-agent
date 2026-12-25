@@ -346,7 +346,7 @@ func isSafePathSegment(seg string) bool {
 }
 
 func isValidMarkdownFilename(name string) bool {
-	if name == "" || strings.IndexByte(name, 0) >= 0 || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
+	if name == "" || strings.HasPrefix(name, ".") || strings.IndexByte(name, 0) >= 0 || !utf8.ValidString(name) || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
 		return false
 	}
 	if !strings.HasSuffix(name, ".md") {

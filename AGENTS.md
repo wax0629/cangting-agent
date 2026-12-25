@@ -14,6 +14,7 @@
 | 三栏工作台布局、交互动线与前端状态联动基线 | [#2 Proposal: 销售工作台三栏视图与核心交互体验基线](https://github.com/wax0629/cangting-agent/issues/2) |
 | 离线契约验收、真模型业务暗坑评测与裁判隔离防线 | [#3 Proposal: 独立黑盒验收与业务暗坑评测防线基线](https://github.com/wax0629/cangting-agent/issues/3) |
 | Slice M1（`internal/workspace`）权威数据模型与种子契约 | [#4 Slice M1: 项目工作区、数据模型与初始种子资产](https://github.com/wax0629/cangting-agent/issues/4) |
+| Slice M2（`internal/guard`）落盘门禁与独立防火墙审校契约 | [#15 Slice M2: 落盘确定性门禁与独立上下文防火墙审校](https://github.com/wax0629/cangting-agent/issues/15) |
 | 具体开发子任务与局部验收条件 | 对应 Slice 下的开发 Sub-Issue |
 
 ## 架构分层与硬边界（由 `task check:deps` 门禁强制执行）
