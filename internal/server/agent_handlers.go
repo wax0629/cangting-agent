@@ -58,33 +58,36 @@ func (s *Server) handlePutProjectSessionModel(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.RLock()
-	err := s.ensureExactProjectExistsLocked(projectID)
-	s.mu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.RLock()
+		err := s.ensureExactProjectExistsLocked(projectID)
+		s.mu.RUnlock()
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	if len(s.fullAgent.ListModels()) == 0 {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeModelUnavailable, "no model provider configured")
-		return
-	}
+		if len(s.fullAgent.ListModels()) == 0 {
+			return apiResult{status: http.StatusServiceUnavailable, errCode: ErrCodeModelUnavailable, errMsg: "no model provider configured"}
+		}
 
-	sess, err := s.fullAgent.SetProjectModel(r.Context(), projectID, req.Model)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		sess, err := s.fullAgent.SetProjectModel(r.Context(), projectID, req.Model)
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	writeJSON(w, http.StatusOK, PutSessionModelResponse{
-		ProjectID:   projectID,
-		SessionID:   sess.ID,
-		ActiveModel: sess.ActiveModel,
-	})
+		return apiResult{
+			status: http.StatusOK,
+			payload: PutSessionModelResponse{
+				ProjectID:   projectID,
+				SessionID:   sess.ID,
+				ActiveModel: sess.ActiveModel,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleSubmitProjectRun(w http.ResponseWriter, r *http.Request) {
@@ -113,29 +116,30 @@ func (s *Server) handleSubmitProjectRun(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.RLock()
-	err := s.ensureExactProjectExistsLocked(projectID)
-	s.mu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.RLock()
+		err := s.ensureExactProjectExistsLocked(projectID)
+		s.mu.RUnlock()
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	sub, err := s.fullAgent.SubmitPrompt(r.Context(), agent.PromptRequest{
-		ProjectID:      projectID,
-		Prompt:         req.Prompt,
-		IdempotencyKey: req.IdempotencyKey,
-		ThinkingLevel:  req.ThinkingLevel,
-	})
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		sub, err := s.fullAgent.SubmitPrompt(r.Context(), agent.PromptRequest{
+			ProjectID:      projectID,
+			Prompt:         req.Prompt,
+			IdempotencyKey: req.IdempotencyKey,
+			ThinkingLevel:  req.ThinkingLevel,
+		})
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	writeJSON(w, http.StatusAccepted, sub)
+		return apiResult{status: http.StatusAccepted, payload: sub}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleAbortProjectRun(w http.ResponseWriter, r *http.Request) {
@@ -149,27 +153,31 @@ func (s *Server) handleAbortProjectRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.RLock()
-	err := s.ensureExactProjectExistsLocked(projectID)
-	s.mu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.RLock()
+		err := s.ensureExactProjectExistsLocked(projectID)
+		s.mu.RUnlock()
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	aborted, err := s.fullAgent.AbortProject(r.Context(), projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		aborted, err := s.fullAgent.AbortProject(r.Context(), projectID)
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	writeJSON(w, http.StatusOK, AbortProjectRunResponse{
-		ProjectID: projectID,
-		Aborted:   aborted,
-	})
+		return apiResult{
+			status: http.StatusOK,
+			payload: AbortProjectRunResponse{
+				ProjectID: projectID,
+				Aborted:   aborted,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -178,44 +186,55 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.resetMu.Lock()
-	defer s.resetMu.Unlock()
+	res := func() apiResult {
+		s.resetMu.Lock()
+		defer s.resetMu.Unlock()
 
-	if s.fullAgent != nil {
-		// Detach from client disconnect so disk seed reset and SQLite cleanup always complete atomically.
-		// Service.Reset drains active runs that may briefly take guard.WorkspaceLock,
-		// so s.mu must not be held across fullAgent.Reset.
-		resetCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), resetTimeout)
-		defer cancel()
-		if err := s.fullAgent.Reset(resetCtx); err != nil {
-			writeMappedError(w, err)
-			return
+		var minSeq uint64
+		if s.fullAgent != nil {
+			// Detach from client disconnect so disk seed reset and SQLite cleanup always complete atomically.
+			// Service.Reset drains active runs that may briefly take guard.WorkspaceLock,
+			// so s.mu must not be held across fullAgent.Reset.
+			resetCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), resetTimeout)
+			defer cancel()
+			if err := s.fullAgent.Reset(resetCtx); err != nil {
+				return apiResult{err: err}
+			}
+			if bus := s.fullAgent.Events(); bus != nil {
+				minSeq = bus.SnapshotSeq()
+			}
+		} else {
+			s.mu.Lock()
+			err := seed.Reset(s.mgr.DataDir())
+			s.mu.Unlock()
+			if err != nil {
+				return apiResult{err: err}
+			}
 		}
-	} else {
-		s.mu.Lock()
-		err := seed.Reset(s.mgr.DataDir())
-		s.mu.Unlock()
+
+		// Advance reset generation and watermark while holding resetMu.Lock so pre-reset
+		// SSE cursors and cross-reset manual reviews are invalidated before post-reset traffic begins.
+		s.advanceResetState(minSeq)
+
+		s.mu.RLock()
+		projects, err := s.mgr.ListProjects()
+		s.mu.RUnlock()
 		if err != nil {
-			writeMappedError(w, err)
-			return
+			return apiResult{err: err}
 		}
-	}
+		if projects == nil {
+			projects = []workspace.ProjectSummary{}
+		}
 
-	s.mu.RLock()
-	projects, err := s.mgr.ListProjects()
-	s.mu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	if projects == nil {
-		projects = []workspace.ProjectSummary{}
-	}
-
-	writeJSON(w, http.StatusOK, ResetResponse{
-		Reset:    true,
-		Projects: projects,
-	})
+		return apiResult{
+			status: http.StatusOK,
+			payload: ResetResponse{
+				Reset:    true,
+				Projects: projects,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -250,12 +269,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sub, err := bus.Subscribe(r.Context(), subOpts)
+	sub, initialEvents, resetMinSeq, resetCh, err := s.openSSESubscription(r.Context(), bus, subOpts)
 	if err != nil {
 		writeMappedError(w, err)
 		return
 	}
-	defer func() { _ = sub.Close() }()
+	defer func() {
+		if sub != nil {
+			_ = sub.Close()
+		}
+	}()
 
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, errors.ErrUnsupported) {
@@ -273,8 +296,56 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessionProjectCache := make(map[string]string)
+	writeEvent := func(ev core.Event) error {
+		env, deliver := s.buildSSEEnvelope(r.Context(), ev, projectFilter, sessionProjectCache)
+		if !deliver {
+			return nil
+		}
+		frame, ferr := formatSSEFrame(env)
+		if ferr != nil {
+			return nil
+		}
+		//nolint:gosec // G705: SSE frame is JSON-marshaled for text/event-stream, not HTML.
+		if _, werr := w.Write(frame); werr != nil {
+			return werr
+		}
+		return flushSSE(rc)
+	}
+
+	for _, ev := range initialEvents {
+		if ev.Seq > 0 && ev.Seq <= resetMinSeq {
+			continue
+		}
+		if err := writeEvent(ev); err != nil {
+			return
+		}
+	}
+
 	ticker := time.NewTicker(s.sseKeepAlive)
 	defer ticker.Stop()
+
+	resubscribeLive := func() bool {
+		if sub != nil {
+			_ = sub.Close()
+			sub = nil
+		}
+		if r.Context().Err() != nil {
+			return false
+		}
+		select {
+		case <-s.closedCh:
+			return false
+		default:
+		}
+		nextSub, serr := bus.Subscribe(r.Context(), core.SubscribeOptions{
+			BufferSize: sseDefaultBufferSize,
+		})
+		if serr != nil {
+			return false
+		}
+		sub = nextSub
+		return true
+	}
 
 	for {
 		select {
@@ -282,22 +353,43 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-s.closedCh:
 			return
+		case <-resetCh:
+			_, resetMinSeq, resetCh = s.resetState()
+			clear(sessionProjectCache)
+			if !resubscribeLive() {
+				return
+			}
+			cursor := bus.SnapshotCursor()
+			resyncEv := s.newResyncEvent(cursor, 0, "")
+			if err := writeEvent(resyncEv); err != nil {
+				return
+			}
 		case ev, ok := <-sub.Events():
 			if !ok {
-				return
-			}
-			env, deliver := s.buildSSEEnvelope(r.Context(), ev, projectFilter, sessionProjectCache)
-			if !deliver {
+				if !resubscribeLive() {
+					return
+				}
 				continue
 			}
-			frame, err := formatSSEFrame(env)
-			if err != nil {
+			if ev.Type == core.EventResyncRequired {
+				if err := writeEvent(ev); err != nil {
+					return
+				}
+				if !resubscribeLive() {
+					return
+				}
 				continue
 			}
-			if _, err := w.Write(frame); err != nil {
-				return
+			if ev.Seq > 0 {
+				_, latestMinSeq, _ := s.resetState()
+				if latestMinSeq > resetMinSeq {
+					resetMinSeq = latestMinSeq
+				}
+				if ev.Seq <= resetMinSeq {
+					continue
+				}
 			}
-			if err := flushSSE(rc); err != nil {
+			if err := writeEvent(ev); err != nil {
 				return
 			}
 		case <-ticker.C:
@@ -311,6 +403,77 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// openSSESubscription attaches a live EventBus subscription before response headers are sent,
+// ensuring expired/reset cursors emit resync_required without dropping subsequent live events.
+func (s *Server) openSSESubscription(
+	ctx context.Context,
+	bus *core.EventBus,
+	opts core.SubscribeOptions,
+) (*core.Subscription, []core.Event, uint64, <-chan struct{}, error) {
+	resetGen, resetMinSeq, resetCh := s.resetState()
+	cursor := bus.SnapshotCursor()
+
+	if opts.AfterSeq != nil {
+		staleReset := resetGen > 0 && *opts.AfterSeq <= resetMinSeq
+		instanceMismatch := opts.RequireInstanceMatch && (opts.InstanceID == "" || opts.InstanceID != cursor.InstanceID)
+		if staleReset || instanceMismatch {
+			liveSub, err := bus.Subscribe(ctx, core.SubscribeOptions{
+				BufferSize: sseDefaultBufferSize,
+			})
+			if err != nil {
+				return nil, nil, 0, nil, err
+			}
+			resyncEv := s.newResyncEvent(cursor, *opts.AfterSeq, opts.InstanceID)
+			return liveSub, []core.Event{resyncEv}, resetMinSeq, resetCh, nil
+		}
+	}
+
+	sub, err := bus.Subscribe(ctx, opts)
+	if err != nil {
+		return nil, nil, 0, nil, err
+	}
+
+	if opts.AfterSeq != nil {
+		// Eri places synchronous cursor_evicted resync_required into sub.Events() before returning;
+		// swap immediately to a live subscription so events published after 200 OK are never missed.
+		select {
+		case ev, ok := <-sub.Events():
+			if ok && ev.Type == core.EventResyncRequired {
+				_ = sub.Close()
+				liveSub, serr := bus.Subscribe(ctx, core.SubscribeOptions{
+					BufferSize: sseDefaultBufferSize,
+				})
+				if serr != nil {
+					return nil, nil, 0, nil, serr
+				}
+				return liveSub, []core.Event{ev}, resetMinSeq, resetCh, nil
+			}
+			if ok {
+				return sub, []core.Event{ev}, resetMinSeq, resetCh, nil
+			}
+		default:
+		}
+	}
+
+	return sub, nil, resetMinSeq, resetCh, nil
+}
+
+func (s *Server) newResyncEvent(cursor core.EventCursor, requestedAfterSeq uint64, expectedInstanceID string) core.Event {
+	return core.Event{
+		InstanceID: cursor.InstanceID,
+		Seq:        0,
+		Type:       core.EventResyncRequired,
+		Timestamp:  s.now().UTC(),
+		Resync: &core.ResyncPayload{
+			Reason:             core.ResyncReasonFutureCursor,
+			RequestedAfterSeq:  requestedAfterSeq,
+			LatestSeq:          cursor.Seq,
+			ExpectedInstanceID: expectedInstanceID,
+			CurrentInstanceID:  cursor.InstanceID,
+		},
+	}
+}
+
 func parseSSESubscribeOptions(r *http.Request) (core.SubscribeOptions, error) {
 	opts := core.SubscribeOptions{
 		BufferSize: sseDefaultBufferSize,
@@ -319,7 +482,7 @@ func parseSSESubscribeOptions(r *http.Request) (core.SubscribeOptions, error) {
 	if lastEventID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastEventID != "" {
 		instID, seq, ok := parseLastEventID(lastEventID)
 		if !ok {
-			// Force EventBus to issue resync_required instead of leaving browser EventSource in a 400 loop.
+			// Force resync_required instead of leaving browser EventSource in a 400 loop.
 			zero := uint64(0)
 			opts.AfterSeq = &zero
 			opts.RequireInstanceMatch = true

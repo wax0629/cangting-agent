@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wax0629/cangting-agent/internal/agent"
+	"github.com/wax0629/cangting-agent/internal/guard"
 	"github.com/wax0629/cangting-agent/internal/server"
 	"github.com/wax0629/cangting-agent/internal/workspace"
 	"github.com/wax0629/cangting-agent/internal/workspace/seed"
@@ -1200,4 +1201,189 @@ func TestMappedRuntimeAndStoreErrors(t *testing.T) {
 			assertErrorEnvelope(t, res, tc.wantStatus, tc.wantCode)
 		})
 	}
+}
+
+type blockingResponseWriter struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *blockingResponseWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestResetEpochIsolationAndSSESeamlessResync(t *testing.T) {
+	t.Run("reset invalidates old SSE cursors and notifies connected streams with resync_required", func(t *testing.T) {
+		const preResetMarker = "PRE_RESET_UNIQUE_MARKER"
+		const postResetMarker = "POST_RESET_UNIQUE_MARKER"
+		replay := model.NewReplayProvider([]model.ReplayTurn{
+			textReplayTurn(preResetMarker),
+			textReplayTurn(postResetMarker),
+		}, model.WithReplayName("gemini"))
+		env := newAgentTestEnv(t, agent.Config{
+			DisableEnv:   true,
+			DefaultModel: agent.DefaultGeminiModelRef,
+			Providers:    map[string]model.Provider{agent.ProviderIDGemini: replay},
+		})
+
+		liveStream := openSSEStream(t, env.httpTS.URL, "/api/events", nil)
+		oldSub := decodeBody[agent.PromptSubmission](t, env.doJSON(http.MethodPost, "/api/projects/CT-26114/runs", map[string]string{"prompt": "重置前请求"}), http.StatusAccepted)
+		firstFrame := liveStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventRunStarted
+		})
+		liveStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventRunFinished
+		})
+
+		decodeBody[server.ResetResponse](t, env.doJSON(http.MethodPost, "/api/reset", nil), http.StatusOK)
+
+		// Existing connected SSE stream must receive resync_required immediately upon reset.
+		liveResync := liveStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventResyncRequired
+		})
+		if liveResync.ID != "" || liveResync.Env.Seq != 0 {
+			t.Fatalf("live reset resync must omit id: and have seq==0, got id=%q seq=%d", liveResync.ID, liveResync.Env.Seq)
+		}
+
+		// Reconnecting with pre-reset Last-Event-ID must emit resync_required (never replay old run) and resume live.
+		reconnected := openSSEStream(t, env.httpTS.URL, "/api/events", map[string]string{
+			"Last-Event-ID": firstFrame.ID,
+		})
+		resyncFrame := reconnected.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && (f.Env.Type == core.EventResyncRequired || strings.Contains(f.Data, preResetMarker))
+		})
+		if resyncFrame.Env.Type != core.EventResyncRequired || strings.Contains(resyncFrame.Data, preResetMarker) {
+			t.Fatalf("expected resync_required without pre-reset replay, got type=%s data=%s", resyncFrame.Env.Type, resyncFrame.Data)
+		}
+
+		newSub := decodeBody[agent.PromptSubmission](t, env.doJSON(http.MethodPost, "/api/projects/CT-26114/runs", map[string]string{"prompt": "重置后请求"}), http.StatusAccepted)
+		postFrame := reconnected.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.SessionID == newSub.SessionID && f.Env.Type == core.EventRunFinished
+		})
+		if postFrame.Env.SessionID == oldSub.SessionID || postFrame.Env.ProjectID != "CT-26114" {
+			t.Fatalf("unexpected post-reset event: %+v", postFrame.Env)
+		}
+		liveStream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.SessionID == newSub.SessionID && f.Env.Type == core.EventRunFinished
+		})
+	})
+
+	t.Run("stale Last-Event-ID emits resync_required and continues live stream seamlessly", func(t *testing.T) {
+		env := newAgentTestEnv(t, agent.Config{DisableEnv: true})
+		stream := openSSEStream(t, env.httpTS.URL, "/api/events", map[string]string{
+			"Last-Event-ID": "earlier-instance:12",
+		})
+		resyncFrame := stream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventResyncRequired
+		})
+		if resyncFrame.ID != "" || resyncFrame.Env.Seq != 0 {
+			t.Fatalf("resync frame must omit id: and have seq==0, got id=%q seq=%d", resyncFrame.ID, resyncFrame.Env.Seq)
+		}
+
+		if _, err := env.svc.Events().Publish(core.Event{Type: core.EventSessionUpdated}); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+		liveFrame := stream.WaitFrame(5*time.Second, func(f sseFrame) bool {
+			return f.HasData && f.Env.Type == core.EventSessionUpdated
+		})
+		if liveFrame.ID == "" || liveFrame.Env.Seq == 0 {
+			t.Fatalf("expected live event after resync to carry fresh SSE id, got id=%q seq=%d", liveFrame.ID, liveFrame.Env.Seq)
+		}
+	})
+
+	t.Run("manual deliverable review spanning reset returns 409 even when seed content is identical", func(t *testing.T) {
+		began := make(chan struct{})
+		release := make(chan struct{})
+		reviewer := guard.ReviewerFunc(func(ctx context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+			close(began)
+			select {
+			case <-release:
+				return guard.FirewallVerdict{Passed: false}, nil
+			case <-ctx.Done():
+				return guard.FirewallVerdict{}, ctx.Err()
+			}
+		})
+		env := newAgentTestEnv(t, agent.Config{
+			DisableEnv:       true,
+			FirewallReviewer: reviewer,
+		}, func(cfg *server.Config) {
+			cfg.Reviewer = reviewer
+		})
+
+		const delivPath = "deliverables/person-qiu/复查配合资料与到场确认单.md"
+		reviewResCh := make(chan httpResult, 1)
+		go func() {
+			reviewResCh <- env.doJSON(http.MethodPost, "/api/projects/CT-26114/deliverables/review", map[string]string{"path": delivPath})
+		}()
+
+		select {
+		case <-began:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for reviewer invocation")
+		}
+
+		decodeBody[server.ResetResponse](t, env.doJSON(http.MethodPost, "/api/reset", nil), http.StatusOK)
+		close(release)
+
+		reviewRes := <-reviewResCh
+		assertErrorEnvelope(t, reviewRes, http.StatusConflict, server.ErrCodeConflict)
+
+		audits, err := env.mgr.ReadAudits("CT-26114")
+		if err != nil {
+			t.Fatalf("ReadAudits: %v", err)
+		}
+		if !audits.Records[delivPath].Passed {
+			t.Fatalf("factory passed audit was overwritten by cross-reset review: %+v", audits.Records[delivPath])
+		}
+	})
+
+	t.Run("slow REST response writer does not block reset or subsequent reads", func(t *testing.T) {
+		env := newAgentTestEnv(t, agent.Config{DisableEnv: true})
+		slowWriter := &blockingResponseWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			started:          make(chan struct{}),
+			release:          make(chan struct{}),
+		}
+		slowDone := make(chan struct{})
+		go func() {
+			env.srv.ServeHTTP(slowWriter, httptest.NewRequest(http.MethodGet, "/api/projects/CT-26114", nil))
+			close(slowDone)
+		}()
+		<-slowWriter.started
+
+		resetCodeCh := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			env.srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/reset", nil))
+			resetCodeCh <- rec.Code
+		}()
+
+		select {
+		case code := <-resetCodeCh:
+			if code != http.StatusOK {
+				close(slowWriter.release)
+				<-slowDone
+				t.Fatalf("reset status = %d, want 200", code)
+			}
+		case <-time.After(3 * time.Second):
+			close(slowWriter.release)
+			<-slowDone
+			t.Fatal("reset was blocked by a slow REST response writer")
+		}
+
+		listRec := httptest.NewRecorder()
+		env.srv.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/projects", nil))
+		if listRec.Code != http.StatusOK {
+			close(slowWriter.release)
+			<-slowDone
+			t.Fatalf("GET /api/projects status = %d, want 200", listRec.Code)
+		}
+
+		close(slowWriter.release)
+		<-slowDone
+	})
 }

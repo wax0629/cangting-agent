@@ -41,64 +41,72 @@ func (s *Server) handleGetProjectDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+		s.mu.RLock()
+		defer s.mu.RUnlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	if kind == projectDocSource || kind == projectDocDeliverable {
-		exact, alias, cerr := s.findExactDocPathLocked(projectID, kind, relPath)
-		if cerr != nil {
-			writeMappedError(w, cerr)
-			return
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
 		}
-		if !exact {
-			if alias != "" {
-				writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("path %q conflicts with %q differing only by case; use exact casing", relPath, alias))
-				return
+
+		if kind == projectDocSource || kind == projectDocDeliverable {
+			exact, alias, cerr := s.findExactDocPathLocked(projectID, kind, relPath)
+			if cerr != nil {
+				return apiResult{err: cerr}
 			}
-			writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("document %q not found in project %q", relPath, projectID))
-			return
-		}
-	}
-
-	content, err := s.mgr.ReadProjectMarkdown(projectID, relPath)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	var latestAudit *workspace.FirewallAuditRecord
-	if kind == projectDocDeliverable {
-		audits, aerr := s.mgr.ReadAudits(projectID)
-		if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
-			writeMappedError(w, aerr)
-			return
-		}
-		if aerr == nil {
-			if rec, ok := audits.Records[relPath]; ok {
-				recCopy := rec
-				recCopy.Checks = slices.Clone(rec.Checks)
-				if recCopy.Checks == nil {
-					recCopy.Checks = []workspace.FirewallRuleCheck{}
+			if !exact {
+				if alias != "" {
+					return apiResult{
+						status:  http.StatusBadRequest,
+						errCode: ErrCodeInvalidInput,
+						errMsg:  fmt.Sprintf("path %q conflicts with %q differing only by case; use exact casing", relPath, alias),
+					}
 				}
-				latestAudit = &recCopy
+				return apiResult{
+					status:  http.StatusNotFound,
+					errCode: ErrCodeNotFound,
+					errMsg:  fmt.Sprintf("document %q not found in project %q", relPath, projectID),
+				}
 			}
 		}
-	}
 
-	writeJSON(w, http.StatusOK, ProjectDocResponse{
-		Path:        relPath,
-		Content:     content,
-		Version:     computeContentVersion(content),
-		LatestAudit: latestAudit,
-	})
+		content, err := s.mgr.ReadProjectMarkdown(projectID, relPath)
+		if err != nil {
+			return apiResult{err: err}
+		}
+
+		var latestAudit *workspace.FirewallAuditRecord
+		if kind == projectDocDeliverable {
+			audits, aerr := s.mgr.ReadAudits(projectID)
+			if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
+				return apiResult{err: aerr}
+			}
+			if aerr == nil {
+				if rec, ok := audits.Records[relPath]; ok {
+					recCopy := rec
+					recCopy.Checks = slices.Clone(rec.Checks)
+					if recCopy.Checks == nil {
+						recCopy.Checks = []workspace.FirewallRuleCheck{}
+					}
+					latestAudit = &recCopy
+				}
+			}
+		}
+
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectDocResponse{
+				Path:        relPath,
+				Content:     content,
+				Version:     computeContentVersion(content),
+				LatestAudit: latestAudit,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
@@ -124,161 +132,163 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	content := *req.Content
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	proj, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	switch kind {
-	case projectDocAgentMD:
-		if err := s.mgr.WriteAgentMD(projectID, content); err != nil {
-			writeMappedError(w, err)
-			return
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
 		}
-		writeJSON(w, http.StatusOK, ProjectDocResponse{
-			Path:        req.Path,
-			Content:     content,
-			Version:     computeContentVersion(content),
-			LatestAudit: nil,
-		})
-
-	case projectDocSource:
-		_, alias, cerr := s.findExactDocPathLocked(projectID, projectDocSource, req.Path)
-		if cerr != nil {
-			writeMappedError(w, cerr)
-			return
-		}
-		if alias != "" {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("source path %q conflicts with existing %q differing only by case", req.Path, alias))
-			return
-		}
-
-		people, err := s.readPeopleOrEmptyLocked(projectID)
+		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
-			writeMappedError(w, err)
-			return
+			return apiResult{err: err}
 		}
-		board, err := s.readBoardOrEmptyLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		sources, err := s.loadProjectSourcesLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		sources[req.Path] = content
 
-		if err := validateAllEvidenceLocked(projectID, proj, people, board, sources); err != nil {
-			if isEvidenceBrokenError(err) {
-				writeError(w, http.StatusConflict, ErrCodeEvidenceBroken, err.Error())
-				return
+		switch kind {
+		case projectDocAgentMD:
+			if err := s.mgr.WriteAgentMD(projectID, content); err != nil {
+				return apiResult{err: err}
 			}
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-			return
-		}
+			return apiResult{
+				status: http.StatusOK,
+				payload: ProjectDocResponse{
+					Path:        req.Path,
+					Content:     content,
+					Version:     computeContentVersion(content),
+					LatestAudit: nil,
+				},
+			}
 
-		if err := s.mgr.WriteProjectMarkdown(projectID, req.Path, content); err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, ProjectDocResponse{
-			Path:        req.Path,
-			Content:     content,
-			Version:     computeContentVersion(content),
-			LatestAudit: nil,
-		})
+		case projectDocSource:
+			_, alias, cerr := s.findExactDocPathLocked(projectID, projectDocSource, req.Path)
+			if cerr != nil {
+				return apiResult{err: cerr}
+			}
+			if alias != "" {
+				return apiResult{
+					status:  http.StatusBadRequest,
+					errCode: ErrCodeInvalidInput,
+					errMsg:  fmt.Sprintf("source path %q conflicts with existing %q differing only by case", req.Path, alias),
+				}
+			}
 
-	case projectDocDeliverable:
-		people, err := s.readPeopleOrEmptyLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		if _, err := workspace.ValidateDeliverableRelPath(req.Path, people); err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-			return
-		}
-
-		exact, alias, cerr := s.findExactDocPathLocked(projectID, projectDocDeliverable, req.Path)
-		if cerr != nil {
-			writeMappedError(w, cerr)
-			return
-		}
-		if !exact && alias != "" {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("deliverable path %q conflicts with existing %q differing only by case", req.Path, alias))
-			return
-		}
-		if err := s.ensureDeliverableBucketCasingLocked(projectID, deliverableBucketFromPath(req.Path)); err != nil {
-			writeMappedError(w, err)
-			return
-		}
-
-		var existingContent string
-		if exact {
-			existingContent, err = s.mgr.ReadProjectMarkdown(projectID, req.Path)
+			people, err := s.readPeopleOrEmptyLocked(projectID)
 			if err != nil {
-				writeMappedError(w, err)
-				return
+				return apiResult{err: err}
 			}
-		}
+			board, err := s.readBoardOrEmptyLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			sources, err := s.loadProjectSourcesLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			sources[req.Path] = content
 
-		audits, aerr := s.mgr.ReadAudits(projectID)
-		if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
-			writeMappedError(w, aerr)
-			return
-		}
+			if err := validateAllEvidenceLocked(projectID, proj, people, board, sources); err != nil {
+				if isEvidenceBrokenError(err) {
+					return apiResult{status: http.StatusConflict, errCode: ErrCodeEvidenceBroken, errMsg: err.Error()}
+				}
+				return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+			}
 
-		contentChanged := !exact || existingContent != content
-		if err := s.mgr.WriteProjectMarkdown(projectID, req.Path, content); err != nil {
-			writeMappedError(w, err)
-			return
-		}
+			if err := s.mgr.WriteProjectMarkdown(projectID, req.Path, content); err != nil {
+				return apiResult{err: err}
+			}
+			return apiResult{
+				status: http.StatusOK,
+				payload: ProjectDocResponse{
+					Path:        req.Path,
+					Content:     content,
+					Version:     computeContentVersion(content),
+					LatestAudit: nil,
+				},
+			}
 
-		var latestAudit *workspace.FirewallAuditRecord
-		if aerr == nil {
-			if contentChanged {
-				if _, hasOld := audits.Records[req.Path]; hasOld {
-					delete(audits.Records, req.Path)
-					if saveErr := s.mgr.SaveAudits(projectID, audits); saveErr != nil {
-						if exact {
-							_ = s.mgr.WriteProjectMarkdown(projectID, req.Path, existingContent)
-						} else {
-							_ = s.mgr.DeleteProjectMarkdown(projectID, req.Path)
+		case projectDocDeliverable:
+			people, err := s.readPeopleOrEmptyLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			if _, err := workspace.ValidateDeliverableRelPath(req.Path, people); err != nil {
+				return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+			}
+
+			exact, alias, cerr := s.findExactDocPathLocked(projectID, projectDocDeliverable, req.Path)
+			if cerr != nil {
+				return apiResult{err: cerr}
+			}
+			if !exact && alias != "" {
+				return apiResult{
+					status:  http.StatusBadRequest,
+					errCode: ErrCodeInvalidInput,
+					errMsg:  fmt.Sprintf("deliverable path %q conflicts with existing %q differing only by case", req.Path, alias),
+				}
+			}
+			if err := s.ensureDeliverableBucketCasingLocked(projectID, deliverableBucketFromPath(req.Path)); err != nil {
+				return apiResult{err: err}
+			}
+
+			var existingContent string
+			if exact {
+				existingContent, err = s.mgr.ReadProjectMarkdown(projectID, req.Path)
+				if err != nil {
+					return apiResult{err: err}
+				}
+			}
+
+			audits, aerr := s.mgr.ReadAudits(projectID)
+			if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
+				return apiResult{err: aerr}
+			}
+
+			contentChanged := !exact || existingContent != content
+			if err := s.mgr.WriteProjectMarkdown(projectID, req.Path, content); err != nil {
+				return apiResult{err: err}
+			}
+
+			var latestAudit *workspace.FirewallAuditRecord
+			if aerr == nil {
+				if contentChanged {
+					if _, hasOld := audits.Records[req.Path]; hasOld {
+						delete(audits.Records, req.Path)
+						if saveErr := s.mgr.SaveAudits(projectID, audits); saveErr != nil {
+							if exact {
+								_ = s.mgr.WriteProjectMarkdown(projectID, req.Path, existingContent)
+							} else {
+								_ = s.mgr.DeleteProjectMarkdown(projectID, req.Path)
+							}
+							return apiResult{err: saveErr}
 						}
-						writeMappedError(w, saveErr)
-						return
 					}
+				} else if rec, ok := audits.Records[req.Path]; ok {
+					recCopy := rec
+					recCopy.Checks = slices.Clone(rec.Checks)
+					if recCopy.Checks == nil {
+						recCopy.Checks = []workspace.FirewallRuleCheck{}
+					}
+					latestAudit = &recCopy
 				}
-			} else if rec, ok := audits.Records[req.Path]; ok {
-				recCopy := rec
-				recCopy.Checks = slices.Clone(rec.Checks)
-				if recCopy.Checks == nil {
-					recCopy.Checks = []workspace.FirewallRuleCheck{}
-				}
-				latestAudit = &recCopy
+			}
+
+			return apiResult{
+				status: http.StatusOK,
+				payload: ProjectDocResponse{
+					Path:        req.Path,
+					Content:     content,
+					Version:     computeContentVersion(content),
+					LatestAudit: latestAudit,
+				},
 			}
 		}
 
-		writeJSON(w, http.StatusOK, ProjectDocResponse{
-			Path:        req.Path,
-			Content:     content,
-			Version:     computeContentVersion(content),
-			LatestAudit: latestAudit,
-		})
-	}
+		return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: "unsupported document kind"}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleDeleteProjectDoc(w http.ResponseWriter, r *http.Request) {
@@ -295,130 +305,131 @@ func (s *Server) handleDeleteProjectDoc(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		writeMappedError(w, err)
-		return
-	}
-	proj, err := s.mgr.ReadProject(projectID)
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	exact, alias, cerr := s.findExactDocPathLocked(projectID, kind, relPath)
-	if cerr != nil {
-		writeMappedError(w, cerr)
-		return
-	}
-	if !exact {
-		if alias != "" {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("path %q conflicts with %q differing only by case; use exact casing", relPath, alias))
-			return
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			return apiResult{err: err}
 		}
-		writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("document %q not found in project %q", relPath, projectID))
-		return
-	}
-
-	switch kind {
-	case projectDocSource:
-		people, err := s.readPeopleOrEmptyLocked(projectID)
+		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
-			writeMappedError(w, err)
-			return
+			return apiResult{err: err}
 		}
-		board, err := s.readBoardOrEmptyLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		sources, err := s.loadProjectSourcesLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		delete(sources, relPath)
 
-		if err := validateAllEvidenceLocked(projectID, proj, people, board, sources); err != nil {
-			if isEvidenceBrokenError(err) {
-				writeError(w, http.StatusConflict, ErrCodeEvidenceBroken, err.Error())
-				return
+		exact, alias, cerr := s.findExactDocPathLocked(projectID, kind, relPath)
+		if cerr != nil {
+			return apiResult{err: cerr}
+		}
+		if !exact {
+			if alias != "" {
+				return apiResult{
+					status:  http.StatusBadRequest,
+					errCode: ErrCodeInvalidInput,
+					errMsg:  fmt.Sprintf("path %q conflicts with %q differing only by case; use exact casing", relPath, alias),
+				}
 			}
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
-			return
-		}
-		if err := s.mgr.DeleteProjectMarkdown(projectID, relPath); err != nil {
-			writeMappedError(w, err)
-			return
-		}
-
-		writeJSON(w, http.StatusOK, DeleteProjectDocResponse{
-			Deleted: true,
-			Path:    relPath,
-		})
-
-	case projectDocDeliverable:
-		board, err := s.readBoardOrEmptyLocked(projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		var refs []string
-		for _, item := range board.Items {
-			if item.DeliverablePath == relPath {
-				refs = append(refs, item.ID)
+			return apiResult{
+				status:  http.StatusNotFound,
+				errCode: ErrCodeNotFound,
+				errMsg:  fmt.Sprintf("document %q not found in project %q", relPath, projectID),
 			}
 		}
-		if len(refs) > 0 {
-			writeError(
-				w,
-				http.StatusConflict,
-				ErrCodeDeliverableReferenced,
-				fmt.Sprintf("cannot delete deliverable %q still referenced by board.json item(s): %s", relPath, strings.Join(refs, ", ")),
-			)
-			return
-		}
 
-		backupContent, err := s.mgr.ReadProjectMarkdown(projectID, relPath)
-		if err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		audits, aerr := s.mgr.ReadAudits(projectID)
-		hasAudit := false
-		if aerr != nil {
-			if !errors.Is(aerr, workspace.ErrNotFound) {
-				writeMappedError(w, aerr)
-				return
+		switch kind {
+		case projectDocSource:
+			people, err := s.readPeopleOrEmptyLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
 			}
-		} else if audits.Records != nil {
-			_, hasAudit = audits.Records[relPath]
-		}
+			board, err := s.readBoardOrEmptyLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			sources, err := s.loadProjectSourcesLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			delete(sources, relPath)
 
-		if err := s.mgr.DeleteProjectMarkdown(projectID, relPath); err != nil {
-			writeMappedError(w, err)
-			return
-		}
-		if hasAudit {
-			delete(audits.Records, relPath)
-			if saveErr := s.mgr.SaveAudits(projectID, audits); saveErr != nil {
-				_ = s.mgr.WriteProjectMarkdown(projectID, relPath, backupContent)
-				writeMappedError(w, saveErr)
-				return
+			if err := validateAllEvidenceLocked(projectID, proj, people, board, sources); err != nil {
+				if isEvidenceBrokenError(err) {
+					return apiResult{status: http.StatusConflict, errCode: ErrCodeEvidenceBroken, errMsg: err.Error()}
+				}
+				return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+			}
+			if err := s.mgr.DeleteProjectMarkdown(projectID, relPath); err != nil {
+				return apiResult{err: err}
+			}
+
+			return apiResult{
+				status: http.StatusOK,
+				payload: DeleteProjectDocResponse{
+					Deleted: true,
+					Path:    relPath,
+				},
+			}
+
+		case projectDocDeliverable:
+			board, err := s.readBoardOrEmptyLocked(projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			var refs []string
+			for _, item := range board.Items {
+				if item.DeliverablePath == relPath {
+					refs = append(refs, item.ID)
+				}
+			}
+			if len(refs) > 0 {
+				return apiResult{
+					status:  http.StatusConflict,
+					errCode: ErrCodeDeliverableReferenced,
+					errMsg:  fmt.Sprintf("cannot delete deliverable %q still referenced by board.json item(s): %s", relPath, strings.Join(refs, ", ")),
+				}
+			}
+
+			backupContent, err := s.mgr.ReadProjectMarkdown(projectID, relPath)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			audits, aerr := s.mgr.ReadAudits(projectID)
+			hasAudit := false
+			if aerr != nil {
+				if !errors.Is(aerr, workspace.ErrNotFound) {
+					return apiResult{err: aerr}
+				}
+			} else if audits.Records != nil {
+				_, hasAudit = audits.Records[relPath]
+			}
+
+			if err := s.mgr.DeleteProjectMarkdown(projectID, relPath); err != nil {
+				return apiResult{err: err}
+			}
+			if hasAudit {
+				delete(audits.Records, relPath)
+				if saveErr := s.mgr.SaveAudits(projectID, audits); saveErr != nil {
+					_ = s.mgr.WriteProjectMarkdown(projectID, relPath, backupContent)
+					return apiResult{err: saveErr}
+				}
+			}
+			s.pruneEmptyDeliverableBucketLocked(projectID, deliverableBucketFromPath(relPath))
+
+			return apiResult{
+				status: http.StatusOK,
+				payload: DeleteProjectDocResponse{
+					Deleted: true,
+					Path:    relPath,
+				},
 			}
 		}
-		s.pruneEmptyDeliverableBucketLocked(projectID, deliverableBucketFromPath(relPath))
 
-		writeJSON(w, http.StatusOK, DeleteProjectDocResponse{
-			Deleted: true,
-			Path:    relPath,
-		})
-	}
+		return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: "unsupported document kind"}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request) {
@@ -438,8 +449,9 @@ func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Capture isolated workspace facts under RLock so the LLM review call runs outside the lock.
+	// Capture isolated workspace facts and reset generation under RLock so the LLM review call runs outside locks.
 	s.resetMu.RLock()
+	snapResetGen, _, _ := s.resetState()
 	s.mu.RLock()
 	snap, status, code, msg := s.prepareManualReviewSnapshotLocked(projectID, req.Path)
 	s.mu.RUnlock()
@@ -455,47 +467,62 @@ func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	latestSnap, status, code, msg := s.prepareManualReviewSnapshotLocked(projectID, req.Path)
-	if status != 0 {
-		if status == http.StatusNotFound || status == http.StatusBadRequest {
-			writeError(w, http.StatusConflict, ErrCodeConflict, fmt.Sprintf("deliverable %q or its context became unavailable during firewall review: %s", req.Path, msg))
-			return
+		curResetGen, _, _ := s.resetState()
+		if curResetGen != snapResetGen {
+			return apiResult{
+				status:  http.StatusConflict,
+				errCode: ErrCodeConflict,
+				errMsg:  fmt.Sprintf("workspace was reset during firewall review of %q; re-run review on the latest state", req.Path),
+			}
 		}
-		writeError(w, status, code, msg)
-		return
-	}
-	if latestSnap.recipientID != snap.recipientID || latestSnap.manualMissing != snap.manualMissing || !reviewInputsEqual(snap.input, latestSnap.input) {
-		writeError(w, http.StatusConflict, ErrCodeConflict, fmt.Sprintf("deliverable %q or workspace rules changed during firewall review; re-run review on the latest state", req.Path))
-		return
-	}
 
-	record := buildManualAuditRecord(s.now(), latestSnap.recipientID, latestSnap.input, latestSnap.manualMissing, verdict)
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	audits, aerr := s.mgr.ReadAudits(projectID)
-	if aerr != nil {
-		if !errors.Is(aerr, workspace.ErrNotFound) {
-			writeMappedError(w, aerr)
-			return
+		latestSnap, status, code, msg := s.prepareManualReviewSnapshotLocked(projectID, req.Path)
+		if status != 0 {
+			if status == http.StatusNotFound || status == http.StatusBadRequest {
+				return apiResult{
+					status:  http.StatusConflict,
+					errCode: ErrCodeConflict,
+					errMsg:  fmt.Sprintf("deliverable %q or its context became unavailable during firewall review: %s", req.Path, msg),
+				}
+			}
+			return apiResult{status: status, errCode: code, errMsg: msg}
 		}
-		audits = workspace.AuditsFile{Records: map[string]workspace.FirewallAuditRecord{}}
-	}
-	if audits.Records == nil {
-		audits.Records = map[string]workspace.FirewallAuditRecord{}
-	}
-	audits.Records[req.Path] = record
+		if latestSnap.recipientID != snap.recipientID || latestSnap.manualMissing != snap.manualMissing || !reviewInputsEqual(snap.input, latestSnap.input) {
+			return apiResult{
+				status:  http.StatusConflict,
+				errCode: ErrCodeConflict,
+				errMsg:  fmt.Sprintf("deliverable %q or workspace rules changed during firewall review; re-run review on the latest state", req.Path),
+			}
+		}
 
-	if err := s.mgr.SaveAudits(projectID, audits); err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		record := buildManualAuditRecord(s.now(), latestSnap.recipientID, latestSnap.input, latestSnap.manualMissing, verdict)
 
-	writeJSON(w, http.StatusOK, ReviewDeliverableResponse{Audit: record})
+		audits, aerr := s.mgr.ReadAudits(projectID)
+		if aerr != nil {
+			if !errors.Is(aerr, workspace.ErrNotFound) {
+				return apiResult{err: aerr}
+			}
+			audits = workspace.AuditsFile{Records: map[string]workspace.FirewallAuditRecord{}}
+		}
+		if audits.Records == nil {
+			audits.Records = map[string]workspace.FirewallAuditRecord{}
+		}
+		audits.Records[req.Path] = record
+
+		if err := s.mgr.SaveAudits(projectID, audits); err != nil {
+			return apiResult{err: err}
+		}
+
+		return apiResult{status: http.StatusOK, payload: ReviewDeliverableResponse{Audit: record}}
+	}()
+	writeAPIResult(w, res)
 }
 
 type manualReviewSnapshot struct {

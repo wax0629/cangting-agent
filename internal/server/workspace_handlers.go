@@ -14,11 +14,10 @@ import (
 
 func (s *Server) handleGetCompanyManual(w http.ResponseWriter, _ *http.Request) {
 	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
-
 	s.mu.RLock()
 	content, err := s.mgr.ReadCompanyManual()
 	s.mu.RUnlock()
+	s.resetMu.RUnlock()
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -47,11 +46,10 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
-
 	s.mu.Lock()
 	err := s.mgr.WriteCompanyManual(*req.Content)
 	s.mu.Unlock()
+	s.resetMu.RUnlock()
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -66,11 +64,10 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListProjects(w http.ResponseWriter, _ *http.Request) {
 	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
-
 	s.mu.RLock()
 	projects, err := s.mgr.ListProjects()
 	s.mu.RUnlock()
+	s.resetMu.RUnlock()
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -92,100 +89,99 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.Lock()
-	if strings.TrimSpace(in.ID) == "" {
-		existing, err := s.mgr.ListProjects()
-		if err != nil {
-			s.mu.Unlock()
-			writeMappedError(w, err)
-			return
-		}
-		dirNames, err := s.listProjectDirNamesLocked()
-		if err != nil {
-			s.mu.Unlock()
-			writeMappedError(w, err)
-			return
-		}
-		in.ID = s.nextProjectID(existing, dirNames)
-	} else {
-		if err := validateProjectIDParam(in.ID); err != nil {
-			s.mu.Unlock()
-			writeMappedError(w, err)
-			return
-		}
-		conflictName, err := s.findCaseFoldProjectDirLocked(in.ID)
-		if err != nil {
-			s.mu.Unlock()
-			writeMappedError(w, err)
-			return
-		}
-		if conflictName != "" {
-			s.mu.Unlock()
-			writeError(w, http.StatusConflict, ErrCodeConflict, fmt.Sprintf("project %q conflicts with existing project %q", in.ID, conflictName))
-			return
-		}
-	}
-	proj, err := s.mgr.CreateProject(in)
-	s.mu.Unlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	writeJSON(w, http.StatusCreated, ProjectResponse{Project: proj})
+		if strings.TrimSpace(in.ID) == "" {
+			existing, err := s.mgr.ListProjects()
+			if err != nil {
+				return apiResult{err: err}
+			}
+			dirNames, err := s.listProjectDirNamesLocked()
+			if err != nil {
+				return apiResult{err: err}
+			}
+			in.ID = s.nextProjectID(existing, dirNames)
+		} else {
+			if err := validateProjectIDParam(in.ID); err != nil {
+				return apiResult{err: err}
+			}
+			conflictName, err := s.findCaseFoldProjectDirLocked(in.ID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+			if conflictName != "" {
+				return apiResult{
+					status:  http.StatusConflict,
+					errCode: ErrCodeConflict,
+					errMsg:  fmt.Sprintf("project %q conflicts with existing project %q", in.ID, conflictName),
+				}
+			}
+		}
+		proj, err := s.mgr.CreateProject(in)
+		if err != nil {
+			return apiResult{err: err}
+		}
+		return apiResult{status: http.StatusCreated, payload: ProjectResponse{Project: proj}}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 
-	s.resetMu.RLock()
-	defer s.resetMu.RUnlock()
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	s.mu.RLock()
-	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
-		s.mu.RUnlock()
-		writeMappedError(w, err)
-		return
-	}
-	bundle, err := s.mgr.GetProjectBundle(projectID)
-	s.mu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
-
-	var session any
-	if s.agent != nil {
-		session, err = s.agent.GetProjectSession(r.Context(), projectID)
-		if err != nil {
-			writeMappedError(w, err)
-			return
+		s.mu.RLock()
+		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+			s.mu.RUnlock()
+			return apiResult{err: err}
 		}
-	}
+		bundle, err := s.mgr.GetProjectBundle(projectID)
+		s.mu.RUnlock()
+		if err != nil {
+			return apiResult{err: err}
+		}
 
-	sources := bundle.Sources
-	if sources == nil {
-		sources = []workspace.FileEntry{}
-	}
-	deliverables := bundle.Deliverables
-	if deliverables == nil {
-		deliverables = []workspace.FileEntry{}
-	}
+		var session any
+		if s.agent != nil {
+			session, err = s.agent.GetProjectSession(r.Context(), projectID)
+			if err != nil {
+				return apiResult{err: err}
+			}
+		}
 
-	writeJSON(w, http.StatusOK, ProjectDetailResponse{
-		Project:      bundle.Project,
-		People:       bundle.People,
-		Board:        bundle.Board,
-		Audits:       bundle.Audits,
-		LastDiff:     bundle.LastDiff,
-		AgentMD:      bundle.AgentMD,
-		Sources:      sources,
-		Deliverables: deliverables,
-		Session:      session,
-	})
+		sources := bundle.Sources
+		if sources == nil {
+			sources = []workspace.FileEntry{}
+		}
+		deliverables := bundle.Deliverables
+		if deliverables == nil {
+			deliverables = []workspace.FileEntry{}
+		}
+
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectDetailResponse{
+				Project:      bundle.Project,
+				People:       bundle.People,
+				Board:        bundle.Board,
+				Audits:       bundle.Audits,
+				LastDiff:     bundle.LastDiff,
+				AgentMD:      bundle.AgentMD,
+				Sources:      sources,
+				Deliverables: deliverables,
+				Session:      session,
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func validateCreateProjectFields(in workspace.CreateProjectInput) error {

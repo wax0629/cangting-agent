@@ -76,6 +76,10 @@ type Server struct {
 	now          func() time.Time
 	sseKeepAlive time.Duration
 	resetMu      sync.RWMutex
+	resetStateMu sync.Mutex
+	resetGen     uint64
+	resetMinSeq  uint64
+	resetCh      chan struct{}
 	mu           *sync.RWMutex
 	apiMux       *http.ServeMux
 	closeOnce    sync.Once
@@ -129,12 +133,34 @@ func New(cfg Config) (*Server, error) {
 		webFS:        webFS,
 		now:          nowFn,
 		sseKeepAlive: keepAlive,
+		resetCh:      make(chan struct{}),
 		mu:           guard.WorkspaceLock(cfg.Workspace.DataDir()),
 		apiMux:       http.NewServeMux(),
 		closedCh:     make(chan struct{}),
 	}
 	s.registerRoutes()
 	return s, nil
+}
+
+func (s *Server) resetState() (gen, minSeq uint64, ch <-chan struct{}) {
+	s.resetStateMu.Lock()
+	gen, minSeq, ch = s.resetGen, s.resetMinSeq, s.resetCh
+	s.resetStateMu.Unlock()
+	return gen, minSeq, ch
+}
+
+func (s *Server) advanceResetState(minSeq uint64) uint64 {
+	s.resetStateMu.Lock()
+	s.resetGen++
+	if minSeq > s.resetMinSeq {
+		s.resetMinSeq = minSeq
+	}
+	oldCh := s.resetCh
+	s.resetCh = make(chan struct{})
+	gen := s.resetGen
+	s.resetStateMu.Unlock()
+	close(oldCh)
+	return gen
 }
 
 // Close idempotently signals active long-lived SSE streams to terminate so http.Server.Shutdown finishes promptly.
@@ -342,6 +368,26 @@ func (a *apiErrorNormalizer) Flush() {
 
 func (a *apiErrorNormalizer) Unwrap() http.ResponseWriter {
 	return a.ResponseWriter
+}
+
+type apiResult struct {
+	status  int
+	payload any
+	errCode string
+	errMsg  string
+	err     error
+}
+
+func writeAPIResult(w http.ResponseWriter, res apiResult) {
+	if res.err != nil {
+		writeMappedError(w, res.err)
+		return
+	}
+	if res.errCode != "" {
+		writeError(w, res.status, res.errCode, res.errMsg)
+		return
+	}
+	writeJSON(w, res.status, res.payload)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
