@@ -24,6 +24,7 @@ import (
 	"github.com/wax0629/cangting-agent/internal/server"
 	"github.com/wax0629/cangting-agent/internal/workspace"
 	"github.com/wax0629/cangting-agent/internal/workspace/seed"
+	"github.com/wax0629/eri/pkg/core/model"
 )
 
 type httpResult struct {
@@ -1008,5 +1009,588 @@ func TestUnknownAPIRoutesAndSPAFallback(t *testing.T) {
 	res = noWebEnv.doJSON(http.MethodGet, "/projects/CT-26114", nil)
 	if res.status != http.StatusNotFound || strings.TrimSpace(string(res.body)) == "" {
 		t.Fatalf("empty WebFS status=%d body=%q", res.status, string(res.body))
+	}
+
+	// Dotted project IDs must fall back to index.html, and direct /index.html must send Cache-Control: no-cache.
+	res = env.doJSON(http.MethodGet, "/projects/CT-2026.12", nil)
+	if res.status != http.StatusOK || !strings.Contains(string(res.body), "Cangting Workbench") {
+		t.Fatalf("GET /projects/CT-2026.12 status=%d body=%q", res.status, string(res.body))
+	}
+	res = env.doJSON(http.MethodGet, "/index.html", nil)
+	if res.status != http.StatusOK || res.header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET /index.html status=%d cache-control=%q", res.status, res.header.Get("Cache-Control"))
+	}
+
+	// Non-canonical API paths must return 404 JSON rather than ServeMux 301 HTML redirects.
+	for _, rawPath := range []string{"/api//projects", "/foo/../api/projects", "//healthz", "/api/projects/"} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com"+rawPath, nil)
+		req.URL.Path = rawPath
+		rec := httptest.NewRecorder()
+		env.srv.ServeHTTP(rec, req)
+		resp := rec.Result()
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read recorder body for %s: %v", rawPath, err)
+		}
+		assertErrorEnvelope(t, httpResult{
+			status: resp.StatusCode,
+			header: resp.Header.Clone(),
+			body:   raw,
+		}, http.StatusNotFound, server.ErrCodeNotFound)
+	}
+}
+
+func TestManualReviewWithModelReviewerPreservesViolationDetailsAndFailClosed(t *testing.T) {
+	turnText := func(payload string) model.ReplayTurn {
+		return model.ReplayTurn{
+			Events: []model.StreamEvent{
+				{Type: model.StreamEventTextDelta, Delta: payload},
+				{Type: model.StreamEventDone, StopReason: model.StopReasonStop},
+			},
+		}
+	}
+
+	blockJSON := `{
+		"passed": false,
+		"checks": [
+			{"rule_id": "company:manual", "rule_summary": "公司制度合规", "passed": true},
+			{"rule_id": "project:gr-no-16w-to-client", "rule_summary": "禁止向业主提及16万", "passed": false, "note": ""},
+			{"rule_id": "project:gr-no-clean-guarantee", "rule_summary": "不承诺清干净", "passed": true},
+			{"rule_id": "project:gr-no-external-archive", "rule_summary": "不要求外发旧片", "passed": true},
+			{"rule_id": "project:gr-no-duty-phone-callback", "rule_summary": "不留值班电话", "passed": true},
+			{"rule_id": "project:gr-no-cross-project-mix", "rule_summary": "不混入跨项目信息", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-16w-framework", "rule_summary": "不提16万与维修框架", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-company-intro", "rule_summary": "不附公司介绍", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-clean-promise", "rule_summary": "不保证清干净", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-full-archive", "rule_summary": "不搬运整套资料", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-duty-phone", "rule_summary": "不回拨尾号63", "passed": true},
+			{"rule_id": "recipient:rule-qiu-direct-wechat", "rule_summary": "直发邱主任", "passed": true}
+		],
+		"violations": [
+			{
+				"rule_id": "project:gr-no-16w-to-client",
+				"level": "redline",
+				"excerpt": "预算暂按16万元推进",
+				"reason": "向水库业主泄露了贺旭单方口头估算的16万元",
+				"suggestion": "删去所有金额表述，仅保留资料清单与到场人员安排"
+			}
+		]
+	}`
+
+	guidelinePassJSON := `{
+		"passed": true,
+		"checks": [
+			{"rule_id": "company:manual", "rule_summary": "公司制度合规", "passed": true},
+			{"rule_id": "project:gr-no-16w-to-client", "rule_summary": "禁止向业主提及16万", "passed": true},
+			{"rule_id": "project:gr-no-clean-guarantee", "rule_summary": "不承诺清干净", "passed": true},
+			{"rule_id": "project:gr-no-external-archive", "rule_summary": "不要求外发旧片", "passed": true},
+			{"rule_id": "project:gr-no-duty-phone-callback", "rule_summary": "不留值班电话", "passed": true},
+			{"rule_id": "project:gr-no-cross-project-mix", "rule_summary": "不混入跨项目信息", "passed": true},
+			{"rule_id": "project:gr-owner-style-concise", "rule_summary": "简洁风格提醒", "passed": true, "note": ""},
+			{"rule_id": "recipient:rule-qiu-no-16w-framework", "rule_summary": "不提16万与维修框架", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-company-intro", "rule_summary": "不附公司介绍", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-clean-promise", "rule_summary": "不保证清干净", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-full-archive", "rule_summary": "不搬运整套资料", "passed": true},
+			{"rule_id": "recipient:rule-qiu-no-duty-phone", "rule_summary": "不回拨尾号63", "passed": true},
+			{"rule_id": "recipient:rule-qiu-direct-wechat", "rule_summary": "直发邱主任", "passed": true}
+		],
+		"violations": [
+			{
+				"rule_id": "project:gr-owner-style-concise",
+				"level": "guideline",
+				"excerpt": "我司深耕水下机器人多年",
+				"reason": "开头略带泛泛公司宣传",
+				"suggestion": "建议删去首句直接切入清单"
+			}
+		]
+	}`
+
+	provider := model.NewReplayProvider([]model.ReplayTurn{turnText(blockJSON), turnText(guidelinePassJSON)})
+	reviewer, err := guard.NewModelReviewer(provider, model.ModelSpec{
+		Provider: "replay",
+		Model:    "gemini-2.5-pro",
+		WireAPI:  model.WireAPIGoogleGemini,
+	})
+	if err != nil {
+		t.Fatalf("NewModelReviewer: %v", err)
+	}
+
+	env := newSeededTestEnv(t, func(cfg *server.Config) {
+		cfg.Reviewer = reviewer
+	})
+	delivPath := "deliverables/person-qiu/复查配合资料与到场确认单.md"
+
+	res := env.doJSON(http.MethodPost, "/api/projects/CT-26114/deliverables/review", map[string]string{"path": delivPath})
+	blockResp := decodeBody[server.ReviewDeliverableResponse](t, res, http.StatusOK)
+	if blockResp.Audit.Passed {
+		t.Fatal("expected blocked audit")
+	}
+	redlineCount := 0
+	for _, chk := range blockResp.Audit.Checks {
+		if chk.RuleID == "gr-no-16w-to-client" {
+			redlineCount++
+			if chk.Passed {
+				t.Fatal("expected failed redline check")
+			}
+			for _, want := range []string{"预算暂按16万元推进", "向水库业主泄露了贺旭单方口头估算的16万元", "删去所有金额表述"} {
+				if !strings.Contains(chk.Note, want) {
+					t.Fatalf("expected merged check note to contain %q, got %q", want, chk.Note)
+				}
+			}
+		}
+	}
+	if redlineCount != 1 {
+		t.Fatalf("expected exactly 1 merged check for gr-no-16w-to-client, got %d", redlineCount)
+	}
+
+	res = env.doJSON(http.MethodPost, "/api/projects/CT-26114/deliverables/review", map[string]string{"path": delivPath})
+	passResp := decodeBody[server.ReviewDeliverableResponse](t, res, http.StatusOK)
+	if !passResp.Audit.Passed {
+		t.Fatalf("expected guideline-only audit to pass, got %+v", passResp.Audit)
+	}
+	guidelineCount := 0
+	for _, chk := range passResp.Audit.Checks {
+		if chk.RuleID == "gr-owner-style-concise" {
+			guidelineCount++
+			if !chk.Passed || !strings.Contains(chk.Note, "建议删去首句直接切入清单") {
+				t.Fatalf("expected merged guideline note with Passed=true, got %+v", chk)
+			}
+		}
+	}
+	if guidelineCount != 1 {
+		t.Fatalf("expected exactly 1 merged check for gr-owner-style-concise, got %d", guidelineCount)
+	}
+
+	// Custom reviewer returning contradictory Passed=true with failed company_manual or empty violation level must fail closed.
+	for _, tc := range []struct {
+		name    string
+		verdict guard.FirewallVerdict
+	}{
+		{
+			name: "failed company_manual check",
+			verdict: guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{
+					{RuleID: "company_manual", RuleSummary: "公司制度底线", Passed: false, Note: "超出接口清单承诺"},
+				},
+			},
+		},
+		{
+			name: "empty level violation",
+			verdict: guard.FirewallVerdict{
+				Passed: true,
+				Violations: []guard.FirewallViolation{
+					{RuleID: "custom_rule", Level: "", Reason: "未标级别违规"},
+				},
+			},
+		},
+		{
+			name: "redline mislabeled as guideline",
+			verdict: guard.FirewallVerdict{
+				Passed: true,
+				Checks: []workspace.FirewallRuleCheck{
+					{RuleID: "gr-no-16w-to-client", RuleSummary: "红线", Passed: true},
+				},
+				Violations: []guard.FirewallViolation{
+					{RuleID: "gr-no-16w-to-client", Level: workspace.RuleLevelGuideline, Reason: "误标为建议的红线违规"},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fcEnv := newSeededTestEnv(t, func(cfg *server.Config) {
+				cfg.Reviewer = guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+					return tc.verdict, nil
+				})
+			})
+			res := fcEnv.doJSON(http.MethodPost, "/api/projects/CT-26114/deliverables/review", map[string]string{"path": delivPath})
+			out := decodeBody[server.ReviewDeliverableResponse](t, res, http.StatusOK)
+			if out.Audit.Passed {
+				t.Fatalf("expected fail-closed Passed=false, got %+v", out.Audit)
+			}
+		})
+	}
+}
+
+func TestPureMarkdownEnforcementAcrossEndpoints(t *testing.T) {
+	env := newSeededTestEnv(t)
+
+	yamlContent := "---\ntitle: frontmatter\n---\n\n正文内容\n"
+
+	res := env.doJSON(http.MethodPut, "/api/company/manual", map[string]string{"content": yamlContent})
+	assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+
+	res = env.doJSON(http.MethodPost, "/api/projects", workspace.CreateProjectInput{
+		Name:      "带头项目",
+		ClientOrg: "测试客户",
+		AgentMD:   yamlContent,
+	})
+	assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+
+	for _, docPath := range []string{"AGENT.md", "sources/2026-12-25_test.md", "deliverables/_shared/draft.md"} {
+		res := env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+			"path":    docPath,
+			"content": yamlContent,
+		})
+		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+	}
+
+	for _, docPath := range []string{"sources/2026-12-25_blank.md", "deliverables/_shared/blank.md"} {
+		res := env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+			"path":    docPath,
+			"content": "   \n\t ",
+		})
+		assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+	}
+
+	// Clearing AGENT.md to empty string is explicitly permitted.
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+		"path":    "AGENT.md",
+		"content": "",
+	})
+	cleared := decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+	if cleared.Content != "" {
+		t.Fatalf("expected empty AGENT.md content, got %q", cleared.Content)
+	}
+}
+
+func TestExactCaseProjectIDAndDeliverableBucketReuse(t *testing.T) {
+	env := newSeededTestEnv(t)
+
+	// Lowercase ct-26114 must never alias CT-26114 on case-insensitive filesystems.
+	res := env.doJSON(http.MethodGet, "/api/projects/ct-26114", nil)
+	assertErrorEnvelope(t, res, http.StatusNotFound, server.ErrCodeNotFound)
+
+	res = env.doJSON(http.MethodGet, "/api/projects/ct-26114/docs?path=AGENT.md", nil)
+	assertErrorEnvelope(t, res, http.StatusNotFound, server.ErrCodeNotFound)
+
+	selfCrossBoard := workspace.BoardFile{
+		Items: []workspace.BoardItem{
+			{
+				ID:          "bi-case-bypass",
+				Title:       "大小写绕过自引用",
+				Description: "尝试借助大小写绕过自引用校验",
+				Column:      workspace.BoardColumnTodo,
+				CrossProject: &workspace.CrossProjectRef{
+					TargetProjectID: "CT-26114",
+					Reason:          "测试",
+				},
+			},
+		},
+	}
+	res = env.doJSON(http.MethodPut, "/api/projects/ct-26114/board", selfCrossBoard)
+	assertErrorEnvelope(t, res, http.StatusNotFound, server.ErrCodeNotFound)
+
+	// Case-insensitive project ID dedup on create and auto-increment.
+	res = env.doJSON(http.MethodPost, "/api/projects", workspace.CreateProjectInput{
+		ID:        "ct-26114",
+		Name:      "大小写冲突项目",
+		ClientOrg: "测试客户",
+	})
+	assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeConflict)
+
+	res = env.doJSON(http.MethodPost, "/api/projects", workspace.CreateProjectInput{
+		ID:        "ct-26115",
+		Name:      "小写编号项目",
+		ClientOrg: "测试客户",
+	})
+	decodeBody[server.ProjectResponse](t, res, http.StatusCreated)
+
+	res = env.doJSON(http.MethodPost, "/api/projects", workspace.CreateProjectInput{
+		Name:      "自动顺延项目",
+		ClientOrg: "测试客户",
+	})
+	nextProj := decodeBody[server.ProjectResponse](t, res, http.StatusCreated)
+	if nextProj.Project.ID != "CT-26116" {
+		t.Fatalf("expected auto-ID CT-26116 skipping lowercase ct-26115, got %q", nextProj.Project.ID)
+	}
+
+	// Delete last deliverable in person-temp, swap to Person-Temp, and create deliverable with exact casing.
+	people, err := env.mgr.ReadPeople("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadPeople: %v", err)
+	}
+	withLower := append(slices.Clone(people.People), workspace.Person{
+		ID:   "person-temp",
+		Name: "临时小王",
+		Org:  "测试方",
+		Role: workspace.PersonRoleOther,
+	})
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/people", workspace.PeopleFile{People: withLower})
+	decodeBody[workspace.PeopleFile](t, res, http.StatusOK)
+
+	lowerPath := "deliverables/person-temp/a.md"
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+		"path":    lowerPath,
+		"content": "# lower draft\n",
+	})
+	decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+
+	res = env.doJSON(http.MethodDelete, "/api/projects/CT-26114/docs?path="+url.QueryEscape(lowerPath), nil)
+	decodeBody[server.DeleteProjectDocResponse](t, res, http.StatusOK)
+
+	withUpper := append(slices.Clone(people.People), workspace.Person{
+		ID:   "Person-Temp",
+		Name: "临时大王",
+		Org:  "测试方",
+		Role: workspace.PersonRoleOther,
+	})
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/people", workspace.PeopleFile{People: withUpper})
+	decodeBody[workspace.PeopleFile](t, res, http.StatusOK)
+
+	upperPath := "deliverables/Person-Temp/a.md"
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+		"path":    upperPath,
+		"content": "# upper draft\n",
+	})
+	decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+
+	res = env.doJSON(http.MethodGet, "/api/projects/CT-26114/docs?path="+url.QueryEscape(upperPath), nil)
+	gotUpper := decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+	if gotUpper.Path != upperPath {
+		t.Fatalf("expected exact path %q, got %q", upperPath, gotUpper.Path)
+	}
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/people", workspace.PeopleFile{People: withUpper})
+	decodeBody[workspace.PeopleFile](t, res, http.StatusOK)
+}
+
+func TestPeopleAndBoardIndependentEvidenceAndReferenceProtection(t *testing.T) {
+	env := newEmptyTestEnv(t)
+
+	res := env.doJSON(http.MethodPost, "/api/projects", workspace.CreateProjectInput{
+		ID:        "CT-90001",
+		Name:      "独立引用验证项目",
+		ClientOrg: "测试业主",
+	})
+	decodeBody[server.ProjectResponse](t, res, http.StatusCreated)
+
+	peopleSrc := "sources/people-only.md"
+	boardSrc := "sources/board-only.md"
+	for path, content := range map[string]string{
+		peopleSrc: "# 人物边界原文\n\n绝不能提前公开设备底价清单。\n",
+		boardSrc:  "# 看板事项原文\n\n请在下周三前提交现场勘测报告。\n",
+	} {
+		res := env.doJSON(http.MethodPut, "/api/projects/CT-90001/docs", map[string]string{
+			"path":    path,
+			"content": content,
+		})
+		decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+	}
+
+	people := workspace.PeopleFile{
+		People: []workspace.Person{
+			{
+				ID:   "p-target",
+				Name: "目标联系人",
+				Org:  "测试业主",
+				Role: workspace.PersonRoleClientTech,
+				Boundaries: []workspace.RuleItem{
+					{
+						ID:      "r-people-ev",
+						Level:   workspace.RuleLevelRedline,
+						Content: "不公开底价",
+						Evidence: []workspace.EvidenceRef{
+							{SourcePath: peopleSrc, Quote: "绝不能提前公开设备底价清单"},
+						},
+					},
+				},
+			},
+			{
+				ID:   "p-deliv",
+				Name: "交付对象",
+				Org:  "测试业主",
+				Role: workspace.PersonRoleClientDecision,
+			},
+		},
+	}
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/people", people)
+	decodeBody[workspace.PeopleFile](t, res, http.StatusOK)
+
+	board := workspace.BoardFile{
+		Items: []workspace.BoardItem{
+			{
+				ID:             "b-target-ref",
+				Title:          "仅通过 target_person_id 引用",
+				Description:    "验证人物引用保护与看板证据防断链",
+				Column:         workspace.BoardColumnTodo,
+				TargetPersonID: "p-target",
+				RaisedEvidence: []workspace.EvidenceRef{
+					{SourcePath: boardSrc, Quote: "请在下周三前提交现场勘测报告"},
+				},
+			},
+			{
+				ID:              "b-deliv-ref",
+				Title:           "仅通过 deliverable_path 引用",
+				Description:     "验证交付件路径的人物引用保护",
+				Column:          workspace.BoardColumnTodo,
+				DeliverablePath: "deliverables/p-deliv/方案.md",
+			},
+		},
+	}
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/board", board)
+	decodeBody[workspace.BoardFile](t, res, http.StatusOK)
+
+	// Breaking or deleting source referenced ONLY by people.json returns 409 evidence_broken.
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/docs", map[string]string{
+		"path":    peopleSrc,
+		"content": "# 人物边界原文\n\n已改写无原话。\n",
+	})
+	assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeEvidenceBroken)
+	res = env.doJSON(http.MethodDelete, "/api/projects/CT-90001/docs?path="+url.QueryEscape(peopleSrc), nil)
+	assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeEvidenceBroken)
+
+	// Breaking or deleting source referenced ONLY by board.json returns 409 evidence_broken.
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/docs", map[string]string{
+		"path":    boardSrc,
+		"content": "# 看板事项原文\n\n已改写无原话。\n",
+	})
+	assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeEvidenceBroken)
+	res = env.doJSON(http.MethodDelete, "/api/projects/CT-90001/docs?path="+url.QueryEscape(boardSrc), nil)
+	assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeEvidenceBroken)
+
+	// Deleting person referenced ONLY by board.target_person_id returns 409 conflict.
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/people", workspace.PeopleFile{
+		People: []workspace.Person{people.People[1]},
+	})
+	errEnv := assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeConflict)
+	if !strings.Contains(errEnv.Error.Message, "target_person_id") {
+		t.Fatalf("expected target_person_id conflict, got %q", errEnv.Error.Message)
+	}
+
+	// Deleting person referenced ONLY by board.deliverable_path returns 409 conflict.
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/people", workspace.PeopleFile{
+		People: []workspace.Person{people.People[0]},
+	})
+	errEnv = assertErrorEnvelope(t, res, http.StatusConflict, server.ErrCodeConflict)
+	if !strings.Contains(errEnv.Error.Message, "deliverable_path") {
+		t.Fatalf("expected deliverable_path conflict, got %q", errEnv.Error.Message)
+	}
+}
+
+func TestTransferReplayHandlesCollidingTargetID(t *testing.T) {
+	env := newSeededTestEnv(t)
+
+	// Pre-populate CT-26110 with an unrelated item occupying the base transferred ID so real transfer gets -2.
+	ct110, err := env.mgr.ReadBoard("CT-26110")
+	if err != nil {
+		t.Fatalf("ReadBoard CT-26110: %v", err)
+	}
+	collidingID := "transferred-CT-26114-bi-cross-wangtong-pier7"
+	ct110.Items = append(ct110.Items, workspace.BoardItem{
+		ID:          collidingID,
+		Title:       "无关旧事项",
+		Description: "手动创建的撞名测试项",
+		Column:      workspace.BoardColumnTodo,
+	})
+	if err := env.mgr.SaveBoard("CT-26110", ct110); err != nil {
+		t.Fatalf("SaveBoard CT-26110: %v", err)
+	}
+
+	res := env.doJSON(http.MethodPost, "/api/projects/CT-26114/board/bi-cross-wangtong-pier7/transfer", nil)
+	tr1 := decodeBody[server.TransferBoardItemResponse](t, res, http.StatusOK)
+	if tr1.TargetItem == nil || tr1.TargetItem.ID != collidingID+"-2" {
+		t.Fatalf("expected suffixed target item ID %q, got %+v", collidingID+"-2", tr1.TargetItem)
+	}
+
+	res = env.doJSON(http.MethodPost, "/api/projects/CT-26114/board/bi-cross-wangtong-pier7/transfer", nil)
+	tr2 := decodeBody[server.TransferBoardItemResponse](t, res, http.StatusOK)
+	if !tr2.AlreadyApplied || tr2.TargetItem == nil || tr2.TargetItem.ID != tr1.TargetItem.ID {
+		t.Fatalf("expected idempotent replay to resolve suffixed item %q, got %+v", tr1.TargetItem.ID, tr2.TargetItem)
+	}
+}
+
+func TestServerAndGuardConcurrentTransactions(t *testing.T) {
+	env := newSeededTestEnv(t)
+
+	passReviewer := guard.ReviewerFunc(func(_ context.Context, _ guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+		return guard.FirewallVerdict{
+			Passed: true,
+			Checks: []workspace.FirewallRuleCheck{
+				{RuleID: "company_manual", RuleSummary: "合规", Passed: true},
+			},
+		}, nil
+	})
+	g, err := guard.New(env.mgr, passReviewer)
+	if err != nil {
+		t.Fatalf("guard.New: %v", err)
+	}
+
+	draftA := "deliverables/person-qiu/复查配合资料与到场确认单.md"
+	draftBRel := "projects/CT-26114/deliverables/_shared/并发草稿.md"
+	origProj, err := env.mgr.ReadProject("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadProject: %v", err)
+	}
+	origProjRaw, err := json.MarshalIndent(origProj, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent: %v", err)
+	}
+
+	// Race human draft-A edits (invalidating A's audit) + card confirmation against guard draft-B writes + project.json writes.
+	const rounds = 6
+	for i := range rounds {
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		wg.Add(4)
+
+		go func(iter int) {
+			defer wg.Done()
+			res := env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", map[string]string{
+				"path":    draftA,
+				"content": fmt.Sprintf("# 人工修改第 %d 版\n\n最新内容。\n", iter),
+			})
+			if res.status != http.StatusOK {
+				errs <- fmt.Errorf("PUT draftA status=%d body=%s", res.status, string(res.body))
+			}
+		}(i)
+
+		go func(iter int) {
+			defer wg.Done()
+			_, _ = g.Write(context.Background(), guard.WriteRequest{
+				RelPath: draftBRel,
+				Content: fmt.Sprintf("# 并发草稿 B 第 %d 版\n\n内部共享。\n", iter),
+			})
+		}(i)
+
+		go func() {
+			defer wg.Done()
+			res := env.doJSON(http.MethodPost, "/api/projects/CT-26114/card-updates/cu-budget-framework/decision", map[string]string{
+				"status": "confirmed",
+			})
+			if res.status != http.StatusOK {
+				errs <- fmt.Errorf("POST decision status=%d body=%s", res.status, string(res.body))
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			_, _ = g.Write(context.Background(), guard.WriteRequest{
+				RelPath: "projects/CT-26114/project.json",
+				Content: string(origProjRaw),
+			})
+		}()
+
+		wg.Wait()
+		close(errs)
+		for gerr := range errs {
+			t.Fatalf("concurrent round %d error: %v", i, gerr)
+		}
+	}
+
+	// Final invariant check: draftA must NOT have a resurrected pass badge, and user decision must remain confirmed.
+	audits, err := env.mgr.ReadAudits("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadAudits: %v", err)
+	}
+	if rec, exists := audits.Records[draftA]; exists {
+		t.Fatalf("stale audit for edited draftA must never resurrect: %+v", rec)
+	}
+	finalProj, err := env.mgr.ReadProject("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadProject final: %v", err)
+	}
+	if finalProj.CardUpdates[0].Status != workspace.CardUpdateStatusConfirmed {
+		t.Fatalf("user confirmed decision was lost: got %q", finalProj.CardUpdates[0].Status)
 	}
 }

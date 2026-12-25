@@ -21,6 +21,10 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -99,6 +103,10 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -162,6 +170,10 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -216,6 +228,10 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	oldBoard, err := s.mgr.ReadBoard(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -263,6 +279,10 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	fromBoard, err := s.mgr.ReadBoard(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -286,14 +306,28 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "target_project_id is required")
 		return
 	}
+	if srcItem.CrossProject.TargetProjectID != "" && srcItem.CrossProject.TargetProjectID != targetProjectID {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("board item %q targets project %q, not %q", itemID, srcItem.CrossProject.TargetProjectID, targetProjectID))
+		return
+	}
+	if projectID == targetProjectID {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("source and target project must differ (%q)", projectID))
+		return
+	}
+	if err := s.ensureExactProjectExistsLocked(targetProjectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 
 	targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
 	if err != nil {
 		if errors.Is(err, workspace.ErrAlreadyTransferred) {
-			var existingTarget *workspace.BoardItem
-			if toBoard, toErr := s.mgr.ReadBoard(targetProjectID); toErr == nil {
-				existingTarget = findTransferredTargetItem(toBoard.Items, projectID, itemID)
+			toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
+			if toErr != nil {
+				writeMappedError(w, toErr)
+				return
 			}
+			existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
 			writeJSON(w, http.StatusOK, TransferBoardItemResponse{
 				SourceItem:     srcItem,
 				TargetItem:     existingTarget,
@@ -417,7 +451,7 @@ func findTransferredTargetItem(items []workspace.BoardItem, fromProjectID, srcIt
 	marker := fmt.Sprintf("[转自项目 %s（原事项 %s）", fromProjectID, srcItemID)
 
 	for i := range items {
-		if items[i].ID == exactID {
+		if items[i].ID == exactID && strings.Contains(items[i].Description, marker) {
 			itemCopy := items[i]
 			return &itemCopy
 		}
@@ -431,6 +465,12 @@ func findTransferredTargetItem(items []workspace.BoardItem, fromProjectID, srcIt
 	}
 	for i := range items {
 		if strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	for i := range items {
+		if items[i].ID == exactID {
 			itemCopy := items[i]
 			return &itemCopy
 		}

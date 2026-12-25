@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -18,6 +19,8 @@ const (
 	noticeNoCompanyManual  = "notice_company_manual_missing"
 	noticeNoManualSummary  = "公司产品手册缺失提示"
 	noticeNoManualNoteText = "未找到 company/product-manual.md，本次仅依据项目守则与个人沟通边界审校；请补充公司产品手册或由用户确认无需手册"
+	companyManualRuleID    = "company_manual"
+	companyManualScopedID  = "company:manual"
 )
 
 type projectDocKind int
@@ -40,6 +43,11 @@ func (s *Server) handleGetProjectDoc(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 
 	if kind == projectDocSource || kind == projectDocDeliverable {
 		exact, alias, cerr := s.findExactDocPathLocked(projectID, kind, relPath)
@@ -101,13 +109,13 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "content is required")
 		return
 	}
-	if err := validateTextUTF8(*req.Content, false); err != nil {
+	kind, err := classifyProjectDocPath(req.Path)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
-
-	kind, err := classifyProjectDocPath(req.Path)
-	if err != nil {
+	allowEmpty := kind == projectDocAgentMD
+	if err := validatePureMarkdown(*req.Content, allowEmpty); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
@@ -116,6 +124,10 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -203,6 +215,10 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("deliverable path %q conflicts with existing %q differing only by case", req.Path, alias))
 			return
 		}
+		if err := s.ensureDeliverableBucketCasingLocked(projectID, deliverableBucketFromPath(req.Path)); err != nil {
+			writeMappedError(w, err)
+			return
+		}
 
 		var existingContent string
 		if exact {
@@ -276,6 +292,10 @@ func (s *Server) handleDeleteProjectDoc(w http.ResponseWriter, r *http.Request) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		writeMappedError(w, err)
@@ -383,6 +403,7 @@ func (s *Server) handleDeleteProjectDoc(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
+		s.pruneEmptyDeliverableBucketLocked(projectID, deliverableBucketFromPath(relPath))
 
 		writeJSON(w, http.StatusOK, DeleteProjectDocResponse{
 			Deleted: true,
@@ -470,6 +491,9 @@ type manualReviewSnapshot struct {
 }
 
 func (s *Server) prepareManualReviewSnapshotLocked(projectID, relPath string) (manualReviewSnapshot, int, string, string) {
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		return manualReviewSnapshot{}, mapErrStatus(err), mapErrCode(err), err.Error()
+	}
 	proj, err := s.mgr.ReadProject(projectID)
 	if err != nil {
 		return manualReviewSnapshot{}, mapErrStatus(err), mapErrCode(err), err.Error()
@@ -549,61 +573,104 @@ func buildManualAuditRecord(
 	manualMissing bool,
 	verdict guard.FirewallVerdict,
 ) workspace.FirewallAuditRecord {
-	redlineIDs := make(map[string]struct{})
+	redlineIDs := map[string]struct{}{
+		companyManualRuleID:   {},
+		companyManualScopedID: {},
+	}
+	guidelineCandidates := make(map[string]struct{})
 	for _, r := range in.ProjectGuardrails {
-		if r.Level == workspace.RuleLevelRedline && r.ID != "" {
+		if r.ID == "" {
+			continue
+		}
+		switch r.Level {
+		case workspace.RuleLevelRedline:
 			redlineIDs[r.ID] = struct{}{}
+			redlineIDs["project:"+r.ID] = struct{}{}
+		case workspace.RuleLevelGuideline:
+			guidelineCandidates[r.ID] = struct{}{}
+			guidelineCandidates["project:"+r.ID] = struct{}{}
 		}
 	}
 	if in.Recipient != nil {
 		for _, r := range in.Recipient.Boundaries {
-			if r.Level == workspace.RuleLevelRedline && r.ID != "" {
+			if r.ID == "" {
+				continue
+			}
+			switch r.Level {
+			case workspace.RuleLevelRedline:
 				redlineIDs[r.ID] = struct{}{}
+				redlineIDs["recipient:"+r.ID] = struct{}{}
+			case workspace.RuleLevelGuideline:
+				guidelineCandidates[r.ID] = struct{}{}
+				guidelineCandidates["recipient:"+r.ID] = struct{}{}
 			}
 		}
+	}
+	isGuidelineOnly := func(ruleID string) bool {
+		if _, isRedline := redlineIDs[ruleID]; isRedline {
+			return false
+		}
+		_, isGuideline := guidelineCandidates[ruleID]
+		return isGuideline
 	}
 
 	passed := verdict.Passed
 	checks := make([]workspace.FirewallRuleCheck, 0, len(verdict.Checks)+len(verdict.Violations)+1)
-	failedCheckRules := make(map[string]struct{})
+	checkIndices := make(map[string][]int, len(verdict.Checks))
 	hasManualNotice := false
 
 	for _, chk := range verdict.Checks {
+		idx := len(checks)
 		checks = append(checks, chk)
+		if chk.RuleID != "" {
+			checkIndices[chk.RuleID] = append(checkIndices[chk.RuleID], idx)
+		}
 		if chk.RuleID == noticeNoCompanyManual {
 			hasManualNotice = true
 		}
-		if !chk.Passed {
-			failedCheckRules[chk.RuleID] = struct{}{}
-			if _, isRedline := redlineIDs[chk.RuleID]; isRedline {
-				passed = false
-			}
+		if !chk.Passed && !isGuidelineOnly(chk.RuleID) {
+			passed = false
 		}
 	}
 
 	for _, v := range verdict.Violations {
-		if v.Level == workspace.RuleLevelRedline {
+		ruleID := strings.TrimSpace(v.RuleID)
+		level := resolveManualViolationLevel(ruleID, v.Level, redlineIDs)
+		if level == workspace.RuleLevelRedline {
 			passed = false
 		}
-		if _, alreadyFailed := failedCheckRules[v.RuleID]; alreadyFailed {
+
+		reason := strings.TrimSpace(v.Reason)
+		excerpt := strings.TrimSpace(v.Excerpt)
+		suggestion := strings.TrimSpace(v.Suggestion)
+
+		if indices := checkIndices[ruleID]; len(indices) > 0 {
+			targetIdx := indices[0]
+			for _, idx := range indices {
+				if !checks[idx].Passed {
+					targetIdx = idx
+					break
+				}
+			}
+			if level == workspace.RuleLevelRedline {
+				checks[targetIdx].Passed = false
+			}
+			if strings.TrimSpace(checks[targetIdx].RuleSummary) == "" && reason != "" {
+				checks[targetIdx].RuleSummary = reason
+			}
+			checks[targetIdx].Note = mergeViolationNote(checks[targetIdx].RuleSummary, checks[targetIdx].Note, reason, excerpt, suggestion)
 			continue
 		}
-		var noteParts []string
-		if excerpt := strings.TrimSpace(v.Excerpt); excerpt != "" {
-			noteParts = append(noteParts, fmt.Sprintf("excerpt: %q", excerpt))
-		}
-		if suggestion := strings.TrimSpace(v.Suggestion); suggestion != "" {
-			noteParts = append(noteParts, "suggestion: "+suggestion)
-		}
-		checkPassed := v.Level == workspace.RuleLevelGuideline
+
+		idx := len(checks)
 		checks = append(checks, workspace.FirewallRuleCheck{
-			RuleID:      v.RuleID,
-			RuleSummary: strings.TrimSpace(v.Reason),
-			Passed:      checkPassed,
-			Note:        strings.Join(noteParts, " | "),
+			RuleID:      ruleID,
+			RuleSummary: reason,
+			Passed:      level == workspace.RuleLevelGuideline,
+			Note:        mergeViolationNote(reason, "", reason, excerpt, suggestion),
 		})
-		if !checkPassed {
-			failedCheckRules[v.RuleID] = struct{}{}
+		if ruleID != "" {
+			checkIndices[ruleID] = append(checkIndices[ruleID], idx)
 		}
 	}
 
@@ -630,6 +697,91 @@ func buildManualAuditRecord(
 		Passed:      passed,
 		Checks:      checks,
 	}
+}
+
+func resolveManualViolationLevel(ruleID string, raw workspace.RuleLevel, redlineIDs map[string]struct{}) workspace.RuleLevel {
+	if _, isRedline := redlineIDs[ruleID]; isRedline {
+		return workspace.RuleLevelRedline
+	}
+	if workspace.RuleLevel(strings.ToLower(strings.TrimSpace(string(raw)))) == workspace.RuleLevelGuideline {
+		return workspace.RuleLevelGuideline
+	}
+	return workspace.RuleLevelRedline
+}
+
+func mergeViolationNote(summary, existingNote, reason, excerpt, suggestion string) string {
+	parts := make([]string, 0, 4)
+	if base := strings.TrimSpace(existingNote); base != "" {
+		parts = append(parts, base)
+	}
+	combined := summary + "\n" + existingNote
+	if reason != "" && !strings.Contains(combined, reason) {
+		parts = append(parts, "reason: "+reason)
+	}
+	if excerpt != "" && !strings.Contains(combined, excerpt) {
+		parts = append(parts, fmt.Sprintf("excerpt: %q", excerpt))
+	}
+	if suggestion != "" && !strings.Contains(combined, suggestion) {
+		parts = append(parts, "suggestion: "+suggestion)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func deliverableBucketFromPath(relPath string) string {
+	parts := strings.Split(relPath, "/")
+	if len(parts) == 3 {
+		return parts[1]
+	}
+	return ""
+}
+
+// ensureDeliverableBucketCasingLocked prevents case-insensitive filesystems from reusing
+// a stale empty directory whose casing differs from the current person_id bucket.
+func (s *Server) ensureDeliverableBucketCasingLocked(projectID, bucket string) error {
+	if bucket == "" {
+		return nil
+	}
+	delivDir, err := s.mgr.ResolvePath(path.Join("projects", projectID, "deliverables"))
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(delivDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("server: read deliverables dir: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == bucket {
+			return nil
+		}
+		if strings.EqualFold(name, bucket) {
+			stalePath, rerr := s.mgr.ResolvePath(path.Join("projects", projectID, "deliverables", name))
+			if rerr != nil {
+				return rerr
+			}
+			//nolint:gosec // Path is canonicalized and confined within workspace root by workspace.Manager.ResolvePath.
+			if remErr := os.Remove(stalePath); remErr == nil || errors.Is(remErr, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("%w: deliverable bucket %q conflicts with existing %q differing only by case", workspace.ErrInvalidInput, bucket, name)
+		}
+	}
+	return nil
+}
+
+func (s *Server) pruneEmptyDeliverableBucketLocked(projectID, bucket string) {
+	if bucket == "" {
+		return
+	}
+	bucketPath, err := s.mgr.ResolvePath(path.Join("projects", projectID, "deliverables", bucket))
+	if err != nil {
+		return
+	}
+	//nolint:gosec // Path is canonicalized and confined within workspace root by workspace.Manager.ResolvePath.
+	_ = os.Remove(bucketPath)
 }
 
 func validateAllEvidenceLocked(

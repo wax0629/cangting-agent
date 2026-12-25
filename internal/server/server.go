@@ -11,11 +11,13 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/wax0629/cangting-agent/internal/guard"
@@ -29,21 +31,35 @@ const (
 	companyManualRel = "company/product-manual.md"
 )
 
-var (
-	serverLocksMu sync.Mutex
-	serverLocks   = map[string]*sync.RWMutex{}
-)
-
-func serverLockFor(dataDir string) *sync.RWMutex {
-	serverLocksMu.Lock()
-	defer serverLocksMu.Unlock()
-
-	if mu, ok := serverLocks[dataDir]; ok {
-		return mu
-	}
-	mu := &sync.RWMutex{}
-	serverLocks[dataDir] = mu
-	return mu
+var staticAssetExtensions = map[string]struct{}{
+	".js":          {},
+	".mjs":         {},
+	".cjs":         {},
+	".css":         {},
+	".map":         {},
+	".json":        {},
+	".webmanifest": {},
+	".svg":         {},
+	".png":         {},
+	".jpg":         {},
+	".jpeg":        {},
+	".gif":         {},
+	".webp":        {},
+	".avif":        {},
+	".ico":         {},
+	".bmp":         {},
+	".woff":        {},
+	".woff2":       {},
+	".ttf":         {},
+	".otf":         {},
+	".eot":         {},
+	".wasm":        {},
+	".txt":         {},
+	".xml":         {},
+	".pdf":         {},
+	".mp3":         {},
+	".mp4":         {},
+	".webm":        {},
 }
 
 // Server serves the Cangting REST API and optional SPA static assets.
@@ -93,7 +109,7 @@ func New(cfg Config) (*Server, error) {
 		agent:    agentBackend,
 		webFS:    webFS,
 		now:      nowFn,
-		mu:       serverLockFor(cfg.Workspace.DataDir()),
+		mu:       guard.WorkspaceLock(cfg.Workspace.DataDir()),
 		apiMux:   http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -104,6 +120,10 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cleaned := path.Clean("/" + r.URL.Path)
 	if isAPIPath(cleaned) || cleaned == "/healthz" {
+		if r.URL.Path != cleaned {
+			writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("non-canonical API path: %s", r.URL.Path))
+			return
+		}
 		s.serveAPI(w, r)
 		return
 	}
@@ -163,7 +183,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(cleaned, "/")
 
 	if rel != "" {
-		if served := s.tryServeStaticFile(w, r, rel, false); served {
+		if served := s.tryServeStaticFile(w, r, rel, path.Base(rel) == "index.html"); served {
 			return
 		}
 		if hasStaticAssetExtension(rel) {
@@ -223,7 +243,12 @@ func (s *Server) tryServeStaticFile(w http.ResponseWriter, r *http.Request, rel 
 }
 
 func hasStaticAssetExtension(rel string) bool {
-	return path.Ext(path.Base(rel)) != ""
+	ext := strings.ToLower(path.Ext(path.Base(rel)))
+	if ext == "" {
+		return false
+	}
+	_, ok := staticAssetExtensions[ext]
+	return ok
 }
 
 func isAPIPath(p string) bool {
@@ -264,6 +289,17 @@ func (a *apiErrorNormalizer) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return a.ResponseWriter.Write(p)
+}
+
+var _ http.Flusher = (*apiErrorNormalizer)(nil)
+
+func (a *apiErrorNormalizer) Flush() {
+	if a.intercepted {
+		return
+	}
+	if f, ok := a.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 func (a *apiErrorNormalizer) Unwrap() http.ResponseWriter {
@@ -393,6 +429,78 @@ func validateTextUTF8(content string, requireNonEmpty bool) error {
 		return errors.New("content must not be empty")
 	}
 	return nil
+}
+
+func validatePureMarkdown(content string, allowEmpty bool) error {
+	if err := validateTextUTF8(content, false); err != nil {
+		return err
+	}
+	trimmed := strings.TrimPrefix(content, "\uFEFF")
+	trimmedLeft := strings.TrimLeftFunc(trimmed, unicode.IsSpace)
+	if trimmedLeft == "" {
+		if !allowEmpty {
+			return errors.New("markdown content must not be empty")
+		}
+		return nil
+	}
+	firstLine, _, _ := strings.Cut(trimmedLeft, "\n")
+	firstLine = strings.TrimRight(firstLine, "\r")
+	if strings.TrimSpace(firstLine) == "---" {
+		return errors.New("YAML frontmatter (---) is forbidden in pure Markdown files")
+	}
+	return nil
+}
+
+func validateProjectIDParam(projectID string) error {
+	if strings.TrimSpace(projectID) == "" || projectID == "." || projectID == ".." ||
+		strings.ContainsAny(projectID, "/\\\x00") {
+		return fmt.Errorf("%w: invalid project id %q", workspace.ErrPathEscape, projectID)
+	}
+	if strings.TrimSpace(projectID) != projectID || strings.HasPrefix(projectID, ".") {
+		return fmt.Errorf("%w: invalid project id %q", workspace.ErrInvalidInput, projectID)
+	}
+	return nil
+}
+
+// ensureExactProjectExistsLocked checks projects/ directory entries by exact casing so
+// case-insensitive filesystems (e.g. macOS APFS) never alias ct-26114 onto CT-26114.
+func (s *Server) ensureExactProjectExistsLocked(projectID string) error {
+	if err := validateProjectIDParam(projectID); err != nil {
+		return err
+	}
+	projectsRoot, err := s.mgr.ResolvePath("projects")
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: project %q", workspace.ErrNotFound, projectID)
+		}
+		return fmt.Errorf("server: read projects dir: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != projectID {
+			continue
+		}
+		projectDir, rerr := s.mgr.ResolvePath(path.Join("projects", projectID))
+		if rerr != nil {
+			return rerr
+		}
+		//nolint:gosec // Path is canonicalized and confined within workspace root by workspace.Manager.ResolvePath.
+		info, serr := os.Stat(projectDir)
+		if serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				return fmt.Errorf("%w: project %q", workspace.ErrNotFound, projectID)
+			}
+			return fmt.Errorf("server: stat project %q: %w", projectID, serr)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%w: project %q", workspace.ErrNotFound, projectID)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: project %q", workspace.ErrNotFound, projectID)
 }
 
 func isNilInterface(v any) bool {

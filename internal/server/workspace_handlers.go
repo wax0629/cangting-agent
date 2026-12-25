@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -36,7 +38,7 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "content is required")
 		return
 	}
-	if err := validateTextUTF8(*req.Content, true); err != nil {
+	if err := validatePureMarkdown(*req.Content, false); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
@@ -89,7 +91,30 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 			writeMappedError(w, err)
 			return
 		}
-		in.ID = s.nextProjectID(existing)
+		dirNames, err := s.listProjectDirNamesLocked()
+		if err != nil {
+			s.mu.Unlock()
+			writeMappedError(w, err)
+			return
+		}
+		in.ID = s.nextProjectID(existing, dirNames)
+	} else {
+		if err := validateProjectIDParam(in.ID); err != nil {
+			s.mu.Unlock()
+			writeMappedError(w, err)
+			return
+		}
+		conflictName, err := s.findCaseFoldProjectDirLocked(in.ID)
+		if err != nil {
+			s.mu.Unlock()
+			writeMappedError(w, err)
+			return
+		}
+		if conflictName != "" {
+			s.mu.Unlock()
+			writeError(w, http.StatusConflict, ErrCodeConflict, fmt.Sprintf("project %q conflicts with existing project %q", in.ID, conflictName))
+			return
+		}
 	}
 	proj, err := s.mgr.CreateProject(in)
 	s.mu.Unlock()
@@ -105,6 +130,11 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 
 	s.mu.RLock()
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		s.mu.RUnlock()
+		writeMappedError(w, err)
+		return
+	}
 	bundle, err := s.mgr.GetProjectBundle(projectID)
 	s.mu.RUnlock()
 	if err != nil {
@@ -180,20 +210,61 @@ func validateCreateProjectFields(in workspace.CreateProjectInput) error {
 			return fmt.Errorf("project.summary: %d runes exceeds maximum %d", n, workspace.MaxProjectSummaryRunes)
 		}
 	}
+	if in.AgentMD != "" {
+		if err := validatePureMarkdown(in.AgentMD, true); err != nil {
+			return fmt.Errorf("agent_md: %w", err)
+		}
+	}
 	return nil
 }
 
-func (s *Server) nextProjectID(existing []workspace.ProjectSummary) string {
-	used := make(map[string]struct{}, len(existing))
+func (s *Server) listProjectDirNamesLocked() ([]string, error) {
+	projectsRoot, err := s.mgr.ResolvePath("projects")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("server: read projects dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	return names, nil
+}
+
+func (s *Server) findCaseFoldProjectDirLocked(projectID string) (string, error) {
+	names, err := s.listProjectDirNamesLocked()
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if strings.EqualFold(name, projectID) {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+func (s *Server) nextProjectID(existing []workspace.ProjectSummary, dirNames []string) string {
+	usedFold := make(map[string]struct{}, len(existing)+len(dirNames))
 	maxNum := 0
 	maxWidth := 0
 	foundNumeric := false
 
-	for _, p := range existing {
-		used[p.ID] = struct{}{}
-		rest, ok := strings.CutPrefix(p.ID, "CT-")
+	consider := func(id string) {
+		usedFold[strings.ToLower(id)] = struct{}{}
+		upper := strings.ToUpper(id)
+		rest, ok := strings.CutPrefix(upper, "CT-")
 		if !ok || rest == "" {
-			continue
+			return
 		}
 		if n, err := strconv.Atoi(rest); err == nil && n >= 0 && isAllASCIIUint(rest) {
 			if !foundNumeric || n > maxNum {
@@ -204,22 +275,29 @@ func (s *Server) nextProjectID(existing []workspace.ProjectSummary) string {
 		}
 	}
 
+	for _, p := range existing {
+		consider(p.ID)
+	}
+	for _, name := range dirNames {
+		consider(name)
+	}
+
 	if foundNumeric {
 		for candidateNum := maxNum + 1; ; candidateNum++ {
 			id := fmt.Sprintf("CT-%0*d", maxWidth, candidateNum)
-			if _, exists := used[id]; !exists {
+			if _, exists := usedFold[strings.ToLower(id)]; !exists {
 				return id
 			}
 		}
 	}
 
 	base := "CT-" + s.now().UTC().Format("060102150405")
-	if _, exists := used[base]; !exists {
+	if _, exists := usedFold[strings.ToLower(base)]; !exists {
 		return base
 	}
 	for suffix := 1; ; suffix++ {
 		id := fmt.Sprintf("%s-%d", base, suffix)
-		if _, exists := used[id]; !exists {
+		if _, exists := usedFold[strings.ToLower(id)]; !exists {
 			return id
 		}
 	}
