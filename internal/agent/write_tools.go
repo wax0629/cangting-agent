@@ -1,0 +1,663 @@
+package agent
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/wax0629/cangting-agent/internal/guard"
+	"github.com/wax0629/cangting-agent/internal/workspace"
+	"github.com/wax0629/eri/pkg/core"
+	"github.com/wax0629/eri/pkg/tools"
+)
+
+const policyHookName = "cangting_guard"
+
+var rmToolSchema = []byte(`{"type":"object","properties":{"path":{"type":"string","description":"Workspace-relative path of an unreferenced deliverable draft to delete (projects/<project_id>/deliverables/<person_id|_shared>/<name>.md)."}},"required":["path"],"additionalProperties":false}`)
+
+// NewMutatingTools builds the guarded write, edit, and rm tools bound to mgr and g.
+func NewMutatingTools(mgr *workspace.Manager, g MutationGuard) ([]core.Tool, error) {
+	if mgr == nil {
+		return nil, errors.New("agent: workspace manager is required")
+	}
+	if writeIsNilGuard(g) {
+		return nil, errors.New("agent: mutation guard is required")
+	}
+
+	adapter := &writeGuardAdapter{
+		mgr:   mgr,
+		guard: g,
+		locks: make(map[string]*sync.Mutex),
+	}
+	writeTool := tools.NewWriteToolWithDeps(tools.WriteDeps{Files: adapter})
+	editTool := tools.NewEditToolWithDeps(tools.EditDeps{Files: adapter})
+	deleteTool := &rmTool{guard: g, lockPath: adapter.writePathLock}
+	return []core.Tool{writeTool, editTool, deleteTool}, nil
+}
+
+// NewGuardPolicyHook constructs a pre-execution PolicyHook that blocks unauthorized tools,
+// out-of-scope targets, read-only mutations, raw source overwrites, and non-deliverable deletes.
+func NewGuardPolicyHook(g MutationGuard) core.PolicyHook {
+	return core.PolicyHookFunc(func(ctx context.Context, req core.PolicyRequest) (core.PolicyDecision, error) {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return core.PolicyDecision{}, err
+			}
+		}
+
+		toolName := cmp.Or(strings.TrimSpace(req.Call.ToolName), strings.TrimSpace(req.Definition.Name))
+		if !policyAllowedTool(toolName) {
+			return policyDeny(fmt.Sprintf("tool %q is not permitted in this workspace", toolName)), nil
+		}
+
+		allowRoot := toolName == ToolNameLS || toolName == ToolNameGrep
+		relPath, denyReason := policyExtractRelPath(req, allowRoot)
+		if denyReason != "" {
+			return policyDeny(denyReason), nil
+		}
+
+		switch toolName {
+		case ToolNameLS, ToolNameGrep, tools.ToolNameRead:
+			return policyAllow(), nil
+		case tools.ToolNameWrite:
+			return policyEvaluateMutatingTarget(g, relPath, false, false)
+		case tools.ToolNameEdit:
+			return policyEvaluateMutatingTarget(g, relPath, true, false)
+		case ToolNameRM:
+			return policyEvaluateMutatingTarget(g, relPath, false, true)
+		default:
+			return policyDeny(fmt.Sprintf("tool %q is not permitted in this workspace", toolName)), nil
+		}
+	})
+}
+
+type writeGuardAdapter struct {
+	mgr   *workspace.Manager
+	guard MutationGuard
+
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+}
+
+func (a *writeGuardAdapter) writePathLock(relPath string) *sync.Mutex {
+	a.locksMu.Lock()
+	defer a.locksMu.Unlock()
+	mu, ok := a.locks[relPath]
+	if !ok {
+		mu = &sync.Mutex{}
+		a.locks[relPath] = mu
+	}
+	return mu
+}
+
+func (a *writeGuardAdapter) WriteFile(ctx context.Context, req tools.WriteFileRequest) (tools.WriteFileResult, error) {
+	ctx = rmNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return tools.WriteFileResult{}, err
+	}
+
+	relPath, err := NormalizeVisibleRelPath(req.Path, false)
+	if err != nil {
+		return tools.WriteFileResult{}, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+	if _, err := a.mgr.ResolvePath(relPath); err != nil {
+		return tools.WriteFileResult{}, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+
+	mu := a.writePathLock(relPath)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return tools.WriteFileResult{}, err
+	}
+
+	if err := a.guard.CheckTargetAllowed(relPath, false); err != nil {
+		return tools.WriteFileResult{}, writeMapGuardError(relPath, err, false)
+	}
+	if err := writeCheckExpectedVersion(a.mgr, relPath, req.ExpectedVersion); err != nil {
+		return tools.WriteFileResult{}, err
+	}
+
+	res, err := a.guard.Write(ctx, guard.WriteRequest{
+		RelPath:    relPath,
+		Content:    req.Content,
+		CreateOnly: req.CreateOnly,
+	})
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return tools.WriteFileResult{}, ctxErr
+		}
+		return tools.WriteFileResult{}, writeMapGuardError(relPath, err, false)
+	}
+
+	canonicalPath := cmp.Or(res.RelPath, relPath)
+	// Read back committed bytes so JSON pretty-printing yields the exact version fingerprint read will compute.
+	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+	if err != nil {
+		return tools.WriteFileResult{}, err
+	}
+
+	version := ComputeContentVersion(req.Content)
+	bytesWritten := cmp.Or(res.BytesWritten, len(req.Content))
+	totalLines := cmp.Or(res.TotalLines, writeCountLines(req.Content))
+	if exists {
+		version = ComputeContentVersion(diskContent)
+		bytesWritten = len(diskContent)
+		totalLines = writeCountLines(diskContent)
+	}
+
+	return tools.WriteFileResult{
+		Path:         canonicalPath,
+		Version:      version,
+		Created:      res.Created,
+		BytesWritten: bytesWritten,
+		TotalLines:   totalLines,
+		DiffSummary:  writeFormatAuditSummary(res.AuditRecord),
+	}, nil
+}
+
+func (a *writeGuardAdapter) EditFile(ctx context.Context, req tools.EditFileRequest) (tools.EditFileResult, error) {
+	ctx = rmNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return tools.EditFileResult{}, err
+	}
+
+	relPath, err := NormalizeVisibleRelPath(req.Path, false)
+	if err != nil {
+		return tools.EditFileResult{}, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+	if _, err := a.mgr.ResolvePath(relPath); err != nil {
+		return tools.EditFileResult{}, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+
+	mu := a.writePathLock(relPath)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return tools.EditFileResult{}, err
+	}
+
+	if err := a.guard.CheckTargetAllowed(relPath, true); err != nil {
+		return tools.EditFileResult{}, writeMapGuardError(relPath, err, true)
+	}
+	if err := writeCheckExpectedVersion(a.mgr, relPath, req.ExpectedVersion); err != nil {
+		return tools.EditFileResult{}, err
+	}
+
+	res, err := a.guard.Edit(ctx, guard.EditRequest{
+		RelPath:    relPath,
+		OldText:    req.OldText,
+		NewText:    req.NewText,
+		ReplaceAll: req.ReplaceAll,
+	})
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return tools.EditFileResult{}, ctxErr
+		}
+		return tools.EditFileResult{}, writeMapGuardError(relPath, err, true)
+	}
+
+	canonicalPath := cmp.Or(res.RelPath, relPath)
+	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+	if err != nil {
+		return tools.EditFileResult{}, err
+	}
+
+	version := ""
+	if exists {
+		version = ComputeContentVersion(diskContent)
+	}
+
+	return tools.EditFileResult{
+		Path:         canonicalPath,
+		Version:      version,
+		Replacements: res.Replacements,
+		DiffSummary:  writeFormatAuditSummary(res.AuditRecord),
+	}, nil
+}
+
+func writeIsNilGuard(g MutationGuard) bool {
+	if g == nil {
+		return true
+	}
+	v := reflect.ValueOf(g)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func writeReadVisibleFile(mgr *workspace.Manager, relPath string) (string, bool, error) {
+	absPath, err := mgr.ResolvePath(relPath)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("agent: stat %s: %w", relPath, err)
+	}
+	if info.IsDir() {
+		return "", false, fmt.Errorf("%w: %s is a directory", tools.ErrInvalidResourceTarget, relPath)
+	}
+	//nolint:gosec // absPath is canonicalized and verified inside workspace root by mgr.ResolvePath.
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("agent: read %s: %w", relPath, err)
+	}
+	return string(data), true, nil
+}
+
+func writeCheckExpectedVersion(mgr *workspace.Manager, relPath, expectedVersion string) error {
+	if expectedVersion == "" {
+		return nil
+	}
+	content, exists, err := writeReadVisibleFile(mgr, relPath)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return &tools.VersionConflictError{
+			Path:            relPath,
+			ExpectedVersion: expectedVersion,
+			Missing:         true,
+		}
+	}
+	currentVersion := ComputeContentVersion(content)
+	if currentVersion != expectedVersion {
+		return &tools.VersionConflictError{
+			Path:            relPath,
+			ExpectedVersion: expectedVersion,
+			CurrentVersion:  currentVersion,
+		}
+	}
+	return nil
+}
+
+func writeMapGuardError(relPath string, err error, isEdit bool) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, tools.ErrVersionConflict) ||
+		errors.Is(err, tools.ErrAlreadyExists) ||
+		errors.Is(err, tools.ErrNotFound) ||
+		errors.Is(err, tools.ErrEditMatchNotFound) ||
+		errors.Is(err, tools.ErrEditAmbiguousMatch) ||
+		errors.Is(err, tools.ErrInvalidResourceTarget) {
+		return err
+	}
+	if errors.Is(err, workspace.ErrAlreadyExists) {
+		return fmt.Errorf("%w: %w", tools.ErrAlreadyExists, err)
+	}
+	if isEdit && errors.Is(err, guard.ErrValidationFailed) {
+		msg := err.Error()
+		if strings.Contains(msg, "edit target text not found") {
+			return fmt.Errorf("%w: %w", tools.ErrEditMatchNotFound, err)
+		}
+		if strings.Contains(msg, "edit target text has ambiguous match") {
+			return &tools.AmbiguousMatchError{
+				Path:       relPath,
+				MatchCount: editParseAmbiguousCount(msg),
+			}
+		}
+	}
+	// Preserve guard domain errors verbatim so Eri surfaces structured diagnostics for self-correction.
+	if errors.Is(err, guard.ErrReadOnlyTarget) ||
+		errors.Is(err, guard.ErrSourceImmutable) ||
+		errors.Is(err, guard.ErrValidationFailed) ||
+		errors.Is(err, guard.ErrDecisionRegression) ||
+		errors.Is(err, guard.ErrFirewallRejected) ||
+		errors.Is(err, guard.ErrReviewerUnavailable) {
+		return err
+	}
+	if errors.Is(err, workspace.ErrNotFound) {
+		return fmt.Errorf("%w: %w", tools.ErrNotFound, err)
+	}
+	if errors.Is(err, workspace.ErrPathEscape) || errors.Is(err, workspace.ErrInvalidPath) {
+		return fmt.Errorf("%w: %w", tools.ErrInvalidResourceTarget, err)
+	}
+	return err
+}
+
+func editParseAmbiguousCount(msg string) int {
+	const prefix = "ambiguous match ("
+	_, rest, ok := strings.Cut(msg, prefix)
+	if !ok {
+		return 0
+	}
+	numStr, _, ok := strings.Cut(rest, " ")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func writeCountLines(s string) int {
+	if len(s) == 0 {
+		return 0
+	}
+	n := strings.Count(s, "\n")
+	if s[len(s)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+func writeFormatAuditSummary(rec *workspace.FirewallAuditRecord) string {
+	if rec == nil || !rec.Passed {
+		return ""
+	}
+	return fmt.Sprintf("firewall audit passed (%d checks)", len(rec.Checks))
+}
+
+type rmTool struct {
+	guard    MutationGuard
+	lockPath func(relPath string) *sync.Mutex
+}
+
+type rmInput struct {
+	Path string `json:"path"`
+}
+
+func (t *rmTool) Name() string { return ToolNameRM }
+
+func (t *rmTool) Description() string {
+	return "Delete an obsolete outbound deliverable draft under projects/<project_id>/deliverables/<person_id|_shared>/<name>.md that is no longer referenced by board.json, and clean up its .audits.json record. Never permitted on company/*, sources/*, AGENT.md, or core JSON files."
+}
+
+func (t *rmTool) Schema() json.RawMessage { return bytes.Clone(rmToolSchema) }
+
+func (t *rmTool) SideEffect() core.SideEffect { return core.SideEffectMutating }
+
+func (t *rmTool) ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error) {
+	ctx = rmNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
+	}
+	in, err := rmDecodeInput(call.Input)
+	if err != nil {
+		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
+	}
+	target, err := tools.ParseResourceTarget(in.Path)
+	if err != nil {
+		return core.CallMetadata{SideEffect: core.SideEffectUnknown}, err
+	}
+	return core.CallMetadata{
+		ResolvedTarget: target.ResolvedTarget,
+		SideEffect:     core.SideEffectMutating,
+	}, nil
+}
+
+func (t *rmTool) Execute(ctx context.Context, call core.Call) (core.Result, error) {
+	ctx = rmNormalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return core.Result{}, err
+	}
+
+	in, err := rmDecodeInput(call.Input)
+	if err != nil {
+		return rmErrorResult("invalid_arguments", "", "", fmt.Sprintf("invalid rm arguments: %v", err)), nil
+	}
+	target, err := tools.ParseResourceTarget(in.Path)
+	if err != nil {
+		return rmErrorResult("invalid_arguments", "", "", fmt.Sprintf("invalid rm target: %v", err)), nil
+	}
+	if target.Kind != tools.ResourceKindWorkspaceFile {
+		return rmErrorResult(
+			"unsupported_target",
+			target.ResolvedTarget,
+			"",
+			fmt.Sprintf("rm only supports workspace deliverable drafts, got %s (%s)", target.Kind, target.ResolvedTarget),
+		), nil
+	}
+	relPath, err := NormalizeVisibleRelPath(in.Path, false)
+	if err != nil {
+		return rmErrorResult("invalid_arguments", target.ResolvedTarget, "", fmt.Sprintf("invalid rm target %s: %v", target.ResolvedTarget, err)), nil
+	}
+	if writeIsNilGuard(t.guard) {
+		return rmErrorResult("capability_unavailable", tools.TargetPrefixWorkspace+relPath, relPath, "mutation guard is not configured for rm"), nil
+	}
+
+	if t.lockPath != nil {
+		mu := t.lockPath(relPath)
+		mu.Lock()
+		defer mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return core.Result{}, err
+		}
+	}
+
+	resolvedTarget := tools.TargetPrefixWorkspace + relPath
+	if err := t.guard.Delete(ctx, relPath); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return core.Result{}, ctxErr
+		}
+		code := rmErrorCode(err)
+		return rmErrorResult(code, resolvedTarget, relPath, fmt.Sprintf("failed to delete %s: %v", resolvedTarget, err)), nil
+	}
+
+	var b strings.Builder
+	b.WriteString("status: deleted\n")
+	fmt.Fprintf(&b, "target: %s", resolvedTarget)
+	return core.Result{
+		Output: b.String(),
+		Metadata: map[string]string{
+			"resource_kind": string(tools.ResourceKindWorkspaceFile),
+			"target":        resolvedTarget,
+			"path":          relPath,
+			"deleted":       "true",
+		},
+	}, nil
+}
+
+func rmDecodeInput(raw json.RawMessage) (rmInput, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return rmInput{}, fmt.Errorf("%w: input JSON object is required", tools.ErrInvalidResourceTarget)
+	}
+	if trimmed[0] != '{' {
+		return rmInput{}, fmt.Errorf("%w: input must be a JSON object", tools.ErrInvalidResourceTarget)
+	}
+	var in rmInput
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return rmInput{}, fmt.Errorf("%w: invalid input JSON: %w", tools.ErrInvalidResourceTarget, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return rmInput{}, fmt.Errorf("%w: input must contain a single JSON object", tools.ErrInvalidResourceTarget)
+	}
+	if strings.TrimSpace(in.Path) == "" {
+		return rmInput{}, fmt.Errorf("%w: path is required", tools.ErrInvalidResourceTarget)
+	}
+	return in, nil
+}
+
+func rmErrorCode(err error) string {
+	switch {
+	case errors.Is(err, guard.ErrReadOnlyTarget):
+		return "read_only"
+	case errors.Is(err, guard.ErrSourceImmutable):
+		return "source_immutable"
+	case errors.Is(err, guard.ErrValidationFailed):
+		return "validation_failed"
+	case errors.Is(err, workspace.ErrNotFound), errors.Is(err, tools.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, workspace.ErrPathEscape), errors.Is(err, workspace.ErrInvalidPath), errors.Is(err, tools.ErrInvalidResourceTarget):
+		return "invalid_arguments"
+	default:
+		return "delete_failed"
+	}
+}
+
+func rmErrorResult(code, target, relPath, msg string) core.Result {
+	meta := map[string]string{
+		"error_code": code,
+	}
+	if target != "" {
+		meta["target"] = target
+	}
+	if relPath != "" {
+		meta["path"] = relPath
+	}
+	return core.Result{
+		Output:   msg,
+		IsError:  true,
+		Metadata: meta,
+	}
+}
+
+func rmNormalizeContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+type policyPathInput struct {
+	Path *string `json:"path"`
+}
+
+func policyAllowedTool(name string) bool {
+	switch name {
+	case ToolNameLS, ToolNameGrep, tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameEdit, ToolNameRM:
+		return true
+	default:
+		return false
+	}
+}
+
+func policyAllow() core.PolicyDecision {
+	dec := core.AllowDecision()
+	dec.Hook = policyHookName
+	return dec
+}
+
+func policyDeny(reason string) core.PolicyDecision {
+	dec := core.DenyDecision(reason)
+	dec.Hook = policyHookName
+	return dec
+}
+
+// policyExtractRelPath inspects both ResolvedTarget and raw Call.Input.path so
+// path traversal segments folded by ParseResourceTarget cannot bypass the policy hook.
+func policyExtractRelPath(req core.PolicyRequest, allowRoot bool) (relPath string, denyReason string) {
+	var resolvedRel string
+	hasResolved := false
+	if rt := strings.TrimSpace(req.ResolvedTarget); rt != "" {
+		norm, reason := policyNormalizeCandidate(rt, allowRoot)
+		if reason != "" {
+			return "", reason
+		}
+		resolvedRel = norm
+		hasResolved = true
+	}
+
+	var inputRel string
+	hasInput := false
+	trimmedInput := bytes.TrimSpace(req.Call.Input)
+	if len(trimmedInput) > 0 {
+		var in policyPathInput
+		if err := json.Unmarshal(trimmedInput, &in); err != nil {
+			return "", fmt.Sprintf("invalid tool input JSON: %v", err)
+		}
+		if in.Path != nil {
+			norm, reason := policyNormalizeCandidate(*in.Path, allowRoot)
+			if reason != "" {
+				return "", reason
+			}
+			inputRel = norm
+			hasInput = true
+		}
+	}
+
+	if hasResolved && hasInput && resolvedRel != inputRel {
+		return "", fmt.Sprintf("resolved target %q does not match input path %q", resolvedRel, inputRel)
+	}
+	if hasInput {
+		return inputRel, ""
+	}
+	if hasResolved {
+		return resolvedRel, ""
+	}
+	if allowRoot {
+		return ".", ""
+	}
+	return "", "target path is required"
+}
+
+func policyNormalizeCandidate(raw string, allowRoot bool) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if policyHasForbiddenPrefix(trimmed) {
+		return "", fmt.Sprintf("target %q is outside visible workspace scope", raw)
+	}
+	rel, err := NormalizeVisibleRelPath(trimmed, allowRoot)
+	if err != nil {
+		return "", err.Error()
+	}
+	return rel, ""
+}
+
+func policyHasForbiddenPrefix(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, tools.TargetPrefixFile) ||
+		strings.HasPrefix(lower, tools.TargetPrefixWeb) ||
+		strings.HasPrefix(lower, tools.TargetPrefixMemory) ||
+		strings.HasPrefix(lower, tools.TargetPrefixBlob) ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "memory://") ||
+		strings.HasPrefix(lower, "blob://") ||
+		strings.HasPrefix(lower, "file://")
+}
+
+func policyEvaluateMutatingTarget(g MutationGuard, relPath string, isEdit, isDelete bool) (core.PolicyDecision, error) {
+	if writeIsNilGuard(g) {
+		return policyDeny("mutation guard is not configured"), nil
+	}
+
+	var err error
+	if isDelete {
+		err = g.CheckDeleteAllowed(relPath)
+	} else {
+		err = g.CheckTargetAllowed(relPath, isEdit)
+	}
+	if err == nil {
+		return policyAllow(), nil
+	}
+	if errors.Is(err, guard.ErrReadOnlyTarget) ||
+		errors.Is(err, guard.ErrSourceImmutable) ||
+		errors.Is(err, workspace.ErrPathEscape) {
+		return policyDeny(err.Error()), nil
+	}
+	// Let non-existent deliverable deletes and content/alias validation errors reach tool Execute
+	// so the model receives self-correctable tool results instead of a security BLOCKED verdict.
+	if errors.Is(err, workspace.ErrNotFound) || errors.Is(err, guard.ErrValidationFailed) {
+		return policyAllow(), nil
+	}
+	if errors.Is(err, workspace.ErrInvalidPath) {
+		return policyDeny(err.Error()), nil
+	}
+	return core.PolicyDecision{}, err
+}
