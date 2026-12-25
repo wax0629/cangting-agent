@@ -53,6 +53,12 @@ func lockForWorkspace(dataDir string) *sync.RWMutex {
 	return mu
 }
 
+// WorkspaceLock returns the shared transaction lock coordinating multi-file
+// workspace mutations across guard and HTTP server handlers for the same canonical dataDir.
+func WorkspaceLock(dataDir string) *sync.RWMutex {
+	return lockForWorkspace(dataDir)
+}
+
 // Option configures a Guard instance.
 type Option func(*Guard)
 

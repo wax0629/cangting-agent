@@ -1,0 +1,506 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/wax0629/cangting-agent/internal/workspace"
+)
+
+func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	var req PatchProjectRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	proj, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	people, err := s.readPeopleOrEmptyLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	sources, err := s.loadProjectSourcesLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	if req.Name != nil {
+		proj.Name = *req.Name
+	}
+	if req.ClientOrg != nil {
+		proj.ClientOrg = *req.ClientOrg
+	}
+	if req.PartnerOrg != nil {
+		proj.PartnerOrg = *req.PartnerOrg
+	}
+	if req.Status != nil {
+		proj.Status = *req.Status
+	}
+	if req.Stage != nil {
+		proj.Stage = *req.Stage
+	}
+	if req.Summary != nil {
+		proj.Summary = *req.Summary
+	}
+	if req.Workstreams != nil {
+		proj.Workstreams = slices.Clone(*req.Workstreams)
+	}
+	if req.Conflicts != nil {
+		proj.Conflicts = slices.Clone(*req.Conflicts)
+	}
+	if req.Guardrails != nil {
+		proj.Guardrails = slices.Clone(*req.Guardrails)
+	}
+
+	if err := workspace.ValidateProject(proj, people, sources); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if err := s.mgr.SaveProject(projectID, proj); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	saved, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, ProjectResponse{Project: saved})
+}
+
+func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	updateID := r.PathValue("updateID")
+
+	var req CardUpdateDecisionRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if req.Status != workspace.CardUpdateStatusConfirmed && req.Status != workspace.CardUpdateStatusDismissed {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, `status must be "confirmed" or "dismissed"`)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	proj, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	people, err := s.readPeopleOrEmptyLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	sources, err := s.loadProjectSourcesLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	foundIdx := -1
+	for i := range proj.CardUpdates {
+		if proj.CardUpdates[i].ID == updateID {
+			foundIdx = i
+			break
+		}
+	}
+	if foundIdx < 0 {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("card update %q not found in project %q", updateID, projectID))
+		return
+	}
+
+	proj.CardUpdates[foundIdx].Status = req.Status
+	if err := workspace.ValidateProject(proj, people, sources); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if err := s.mgr.SaveProject(projectID, proj); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	saved, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, ProjectResponse{Project: saved})
+}
+
+func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	var req PutPeopleRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if req.People == nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "people list is required")
+		return
+	}
+
+	candidate := workspace.PeopleFile{People: slices.Clone(*req.People)}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	proj, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	sources, err := s.loadProjectSourcesLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	if err := workspace.ValidatePeople(candidate, sources); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if err := checkCaseFoldPersonIDs(candidate); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if conflictMsg, err := s.checkPeopleReferencesLocked(projectID, proj, candidate); err != nil {
+		writeMappedError(w, err)
+		return
+	} else if conflictMsg != "" {
+		writeError(w, http.StatusConflict, ErrCodeConflict, conflictMsg)
+		return
+	}
+
+	if err := s.mgr.SavePeople(projectID, candidate); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	saved, err := s.mgr.ReadPeople(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	var req PutBoardRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if req.Items == nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "items list is required")
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	oldBoard, err := s.mgr.ReadBoard(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	people, err := s.readPeopleOrEmptyLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	sources, err := s.loadProjectSourcesLocked(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	candidate := applyUserBoardResolutionLocks(oldBoard, workspace.BoardFile{Items: slices.Clone(*req.Items)})
+	if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+	if err := s.mgr.SaveBoard(projectID, candidate); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	saved, err := s.mgr.ReadBoard(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	itemID := r.PathValue("itemID")
+
+	var req TransferBoardItemRequest
+	if err := decodeOptionalStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	fromBoard, err := s.mgr.ReadBoard(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	srcItem, ok := findBoardItemByID(fromBoard.Items, itemID)
+	if !ok {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, fmt.Sprintf("board item %q not found in project %q", itemID, projectID))
+		return
+	}
+	if srcItem.CrossProject == nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("board item %q is not marked as cross-project", itemID))
+		return
+	}
+
+	targetProjectID := strings.TrimSpace(req.TargetProjectID)
+	if targetProjectID == "" {
+		targetProjectID = strings.TrimSpace(srcItem.CrossProject.TargetProjectID)
+	}
+	if targetProjectID == "" {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "target_project_id is required")
+		return
+	}
+	if srcItem.CrossProject.TargetProjectID != "" && srcItem.CrossProject.TargetProjectID != targetProjectID {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("board item %q targets project %q, not %q", itemID, srcItem.CrossProject.TargetProjectID, targetProjectID))
+		return
+	}
+	if projectID == targetProjectID {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, fmt.Sprintf("source and target project must differ (%q)", projectID))
+		return
+	}
+	if err := s.ensureExactProjectExistsLocked(targetProjectID); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
+	if err != nil {
+		if errors.Is(err, workspace.ErrAlreadyTransferred) {
+			toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
+			if toErr != nil {
+				writeMappedError(w, toErr)
+				return
+			}
+			existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
+			writeJSON(w, http.StatusOK, TransferBoardItemResponse{
+				SourceItem:     srcItem,
+				TargetItem:     existingTarget,
+				AlreadyApplied: true,
+			})
+			return
+		}
+		writeMappedError(w, err)
+		return
+	}
+
+	updatedFromBoard, err := s.mgr.ReadBoard(projectID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	updatedSrc, ok := findBoardItemByID(updatedFromBoard.Items, itemID)
+	if !ok {
+		updatedSrc = srcItem
+	}
+
+	targetCopy := targetItem
+	writeJSON(w, http.StatusOK, TransferBoardItemResponse{
+		SourceItem:     updatedSrc,
+		TargetItem:     &targetCopy,
+		AlreadyApplied: false,
+	})
+}
+
+func applyUserBoardResolutionLocks(oldBoard, candidate workspace.BoardFile) workspace.BoardFile {
+	oldByID := make(map[string]workspace.BoardItem, len(oldBoard.Items))
+	for _, item := range oldBoard.Items {
+		oldByID[item.ID] = item
+	}
+
+	items := slices.Clone(candidate.Items)
+	for i := range items {
+		if items[i].Column != workspace.BoardColumnResolved {
+			items[i].ResolvedByUser = false
+			continue
+		}
+		old, existed := oldByID[items[i].ID]
+		if !existed || old.Column != workspace.BoardColumnResolved {
+			items[i].ResolvedByUser = true
+			continue
+		}
+		items[i].ResolvedByUser = old.ResolvedByUser || items[i].ResolvedByUser
+	}
+	return workspace.BoardFile{Items: items}
+}
+
+func checkCaseFoldPersonIDs(pf workspace.PeopleFile) error {
+	seenFold := make(map[string]string, len(pf.People))
+	for i, p := range pf.People {
+		fold := strings.ToLower(p.ID)
+		if prev, dup := seenFold[fold]; dup {
+			return fmt.Errorf("people[%d].id %q conflicts case-insensitively with existing person id %q", i, p.ID, prev)
+		}
+		seenFold[fold] = p.ID
+	}
+	return nil
+}
+
+func (s *Server) checkPeopleReferencesLocked(projectID string, proj workspace.Project, candidate workspace.PeopleFile) (string, error) {
+	nextIDs := make(map[string]struct{}, len(candidate.People))
+	for _, p := range candidate.People {
+		nextIDs[p.ID] = struct{}{}
+	}
+
+	for _, conflict := range proj.Conflicts {
+		for _, side := range conflict.Sides {
+			if _, ok := nextIDs[side.PersonID]; !ok {
+				return fmt.Sprintf("cannot remove person %q still referenced by project.json conflict %q", side.PersonID, conflict.ID), nil
+			}
+		}
+	}
+
+	board, err := s.mgr.ReadBoard(projectID)
+	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
+		return "", err
+	}
+	if err == nil {
+		for _, item := range board.Items {
+			if item.TargetPersonID != "" {
+				if _, ok := nextIDs[item.TargetPersonID]; !ok {
+					return fmt.Sprintf("cannot remove person %q still referenced by board.json item %q target_person_id", item.TargetPersonID, item.ID), nil
+				}
+			}
+			if item.DeliverablePath != "" {
+				if _, verr := workspace.ValidateDeliverableRelPath(item.DeliverablePath, candidate); verr != nil {
+					return fmt.Sprintf("cannot remove person still referenced by board.json item %q deliverable_path %q: %v", item.ID, item.DeliverablePath, verr), nil
+				}
+			}
+		}
+	}
+
+	deliverables, err := s.mgr.ListDeliverables(projectID)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range deliverables {
+		if _, verr := workspace.ValidateDeliverableRelPath(entry.RelPath, candidate); verr != nil {
+			return fmt.Sprintf("cannot remove person still owning deliverable %q: %v", entry.RelPath, verr), nil
+		}
+	}
+
+	return "", nil
+}
+
+func findBoardItemByID(items []workspace.BoardItem, itemID string) (workspace.BoardItem, bool) {
+	for _, item := range items {
+		if item.ID == itemID {
+			return item, true
+		}
+	}
+	return workspace.BoardItem{}, false
+}
+
+func findTransferredTargetItem(items []workspace.BoardItem, fromProjectID, srcItemID string) *workspace.BoardItem {
+	exactID := fmt.Sprintf("transferred-%s-%s", fromProjectID, srcItemID)
+	marker := fmt.Sprintf("[转自项目 %s（原事项 %s）", fromProjectID, srcItemID)
+
+	for i := range items {
+		if items[i].ID == exactID && strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	prefix := exactID + "-"
+	for i := range items {
+		if strings.HasPrefix(items[i].ID, prefix) && strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	for i := range items {
+		if strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	for i := range items {
+		if items[i].ID == exactID {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	return nil
+}
+
+func (s *Server) readPeopleOrEmptyLocked(projectID string) (workspace.PeopleFile, error) {
+	people, err := s.mgr.ReadPeople(projectID)
+	if err != nil {
+		if errors.Is(err, workspace.ErrNotFound) {
+			return workspace.PeopleFile{People: []workspace.Person{}}, nil
+		}
+		return workspace.PeopleFile{}, err
+	}
+	return people, nil
+}
+
+func (s *Server) loadProjectSourcesLocked(projectID string) (map[string]string, error) {
+	entries, err := s.mgr.ListSources(projectID)
+	if err != nil {
+		return nil, err
+	}
+	sources := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		text, err := s.mgr.ReadProjectMarkdown(projectID, entry.RelPath)
+		if err != nil {
+			return nil, err
+		}
+		sources[entry.RelPath] = text
+	}
+	return sources, nil
+}
