@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -241,22 +242,26 @@ func (m *Manager) CreateProject(in CreateProjectInput) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
-	if err := os.Mkdir(projectDir, dirPerm); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return Project{}, fmt.Errorf("%w: project %q", ErrAlreadyExists, in.ID)
-		}
-		return Project{}, fmt.Errorf("workspace: create project dir %q: %w", in.ID, err)
+	if _, err := os.Lstat(projectDir); err == nil {
+		return Project{}, fmt.Errorf("%w: project %q", ErrAlreadyExists, in.ID)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Project{}, fmt.Errorf("workspace: stat project dir %q: %w", in.ID, err)
 	}
 
-	created := false
+	// Stage all initial files in a dot-prefixed temp directory so concurrent readers never see half-initialized projects.
+	stagingDir, err := os.MkdirTemp(projectsDir, ".creating-*")
+	if err != nil {
+		return Project{}, fmt.Errorf("workspace: create staging dir for %q: %w", in.ID, err)
+	}
+	published := false
 	defer func() {
-		if !created {
-			_ = os.RemoveAll(projectDir)
+		if !published {
+			_ = os.RemoveAll(stagingDir)
 		}
 	}()
 
 	for _, sub := range []string{sourcesDirName, deliverablesDirName} {
-		if err := os.MkdirAll(filepath.Join(projectDir, sub), dirPerm); err != nil {
+		if err := os.MkdirAll(filepath.Join(stagingDir, sub), dirPerm); err != nil {
 			return Project{}, fmt.Errorf("workspace: create %s dir: %w", sub, err)
 		}
 	}
@@ -275,20 +280,30 @@ func (m *Manager) CreateProject(in CreateProjectInput) (Project, error) {
 		agentMD = fmt.Sprintf("# %s（%s）跟进记忆\n", proj.Name, proj.ID)
 	}
 
-	if err := m.writeJSON(projectDir, filepath.Join(projectDir, projectJSONFile), proj); err != nil {
+	if err := m.writeJSON(stagingDir, filepath.Join(stagingDir, projectJSONFile), proj); err != nil {
 		return Project{}, err
 	}
-	if err := m.writeJSON(projectDir, filepath.Join(projectDir, peopleJSONFile), normalizePeopleFile(PeopleFile{})); err != nil {
+	if err := m.writeJSON(stagingDir, filepath.Join(stagingDir, peopleJSONFile), normalizePeopleFile(PeopleFile{})); err != nil {
 		return Project{}, err
 	}
-	if err := m.writeJSON(projectDir, filepath.Join(projectDir, boardJSONFile), normalizeBoardFile(BoardFile{})); err != nil {
+	if err := m.writeJSON(stagingDir, filepath.Join(stagingDir, boardJSONFile), normalizeBoardFile(BoardFile{})); err != nil {
 		return Project{}, err
 	}
-	if err := m.atomicWriteFile(projectDir, filepath.Join(projectDir, agentMDFile), []byte(agentMD)); err != nil {
+	if err := m.atomicWriteFile(stagingDir, filepath.Join(stagingDir, agentMDFile), []byte(agentMD)); err != nil {
 		return Project{}, err
 	}
 
-	created = true
+	if err := os.Rename(stagingDir, projectDir); err != nil {
+		if errors.Is(err, os.ErrExist) ||
+			errors.Is(err, syscall.EEXIST) ||
+			errors.Is(err, syscall.ENOTEMPTY) ||
+			errors.Is(err, syscall.ENOTDIR) {
+			return Project{}, fmt.Errorf("%w: project %q", ErrAlreadyExists, in.ID)
+		}
+		return Project{}, fmt.Errorf("workspace: publish project dir %q: %w", in.ID, err)
+	}
+
+	published = true
 	return proj, nil
 }
 
@@ -300,7 +315,10 @@ func (m *Manager) GetProjectBundle(projectID string) (ProjectBundle, error) {
 	}
 	agentMD, err := m.ReadAgentMD(projectID)
 	if err != nil {
-		return ProjectBundle{}, err
+		if !errors.Is(err, ErrNotFound) {
+			return ProjectBundle{}, err
+		}
+		agentMD = ""
 	}
 	people, err := m.ReadPeople(projectID)
 	if err != nil {
@@ -359,11 +377,17 @@ func (m *Manager) ReadProject(projectID string) (Project, error) {
 	if err := readStrictJSONFile(projectDir, projectJSONFile, &out); err != nil {
 		return Project{}, err
 	}
+	if out.ID != projectID {
+		return Project{}, fmt.Errorf("%w: project.json id %q does not match directory %q", ErrInvalidInput, out.ID, projectID)
+	}
 	return normalizeProject(out), nil
 }
 
 // SaveProject normalizes and atomically writes a project's project.json.
 func (m *Manager) SaveProject(projectID string, p Project) error {
+	if p.ID != projectID {
+		return fmt.Errorf("%w: project id %q does not match target %q", ErrInvalidInput, p.ID, projectID)
+	}
 	projectDir, err := m.requireProjectDir(projectID)
 	if err != nil {
 		return err
@@ -624,11 +648,25 @@ func (m *Manager) WriteProjectMarkdown(projectID, relPath, content string) error
 
 // DeleteProjectMarkdown removes an allowed pure Markdown file within an existing project.
 func (m *Manager) DeleteProjectMarkdown(projectID, relPath string) error {
-	_, target, err := m.resolveProjectMarkdown(projectID, relPath)
+	parts, err := validateProjectMarkdownPath(relPath)
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(target)
+	projectDir, _, err := m.resolveProjectMarkdown(projectID, relPath)
+	if err != nil {
+		return err
+	}
+
+	// Resolve only the parent path so deleting a symlink removes the link entry itself rather than its target.
+	parentDir := projectDir
+	if len(parts) > 1 {
+		parentDir, err = resolveUnder(projectDir, parts[:len(parts)-1])
+		if err != nil {
+			return err
+		}
+	}
+	entryPath := filepath.Join(parentDir, parts[len(parts)-1])
+	info, err := os.Lstat(entryPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %s", ErrNotFound, relPath)
@@ -638,7 +676,7 @@ func (m *Manager) DeleteProjectMarkdown(projectID, relPath string) error {
 	if info.IsDir() {
 		return fmt.Errorf("%w: %q is a directory", ErrInvalidPath, relPath)
 	}
-	if err := os.Remove(target); err != nil {
+	if err := os.Remove(entryPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %s", ErrNotFound, relPath)
 		}
@@ -760,7 +798,11 @@ func readStrictJSONFile(projectDir, filename string, dst any) error {
 }
 
 func decodeStrictJSON(data []byte, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("expected top-level JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
@@ -788,23 +830,31 @@ func readFile(absPath string) ([]byte, error) {
 }
 
 func statMarkdownFileEntry(absPath, relPath string) (FileEntry, bool, error) {
-	info, err := os.Stat(absPath)
+	// Open once and read metadata + body from the same descriptor so concurrent atomic renames cannot mix versions.
+	//nolint:gosec // Path is already canonicalized and verified to stay within workspace root.
+	f, err := os.Open(absPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return FileEntry{}, false, nil
 		}
+		return FileEntry{}, false, fmt.Errorf("workspace: open %s: %w", relPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
 		return FileEntry{}, false, fmt.Errorf("workspace: stat %s: %w", relPath, err)
 	}
 	if info.IsDir() {
 		return FileEntry{}, false, nil
 	}
-	data, err := readFile(absPath)
+	data, err := io.ReadAll(f)
 	if err != nil {
-		return FileEntry{}, false, err
+		return FileEntry{}, false, fmt.Errorf("workspace: read %s: %w", relPath, err)
 	}
 	return FileEntry{
 		RelPath:   relPath,
-		SizeBytes: info.Size(),
+		SizeBytes: int64(len(data)),
 		Lines:     countLines(data),
 		UpdatedAt: info.ModTime().UTC().Format(time.RFC3339),
 	}, true, nil
@@ -822,10 +872,12 @@ func countLines(data []byte) int {
 }
 
 func validateProjectID(projectID string) error {
-	if projectID == "" || projectID == "." || projectID == ".." ||
-		strings.TrimSpace(projectID) != projectID ||
+	if strings.TrimSpace(projectID) == "" || projectID == "." || projectID == ".." ||
 		strings.ContainsAny(projectID, "/\\\x00") {
 		return fmt.Errorf("%w: invalid project id %q", ErrPathEscape, projectID)
+	}
+	if strings.TrimSpace(projectID) != projectID || strings.HasPrefix(projectID, ".") {
+		return fmt.Errorf("%w: invalid project id %q", ErrInvalidInput, projectID)
 	}
 	return nil
 }

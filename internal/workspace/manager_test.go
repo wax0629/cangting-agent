@@ -229,6 +229,8 @@ func TestProjectLifecycleListAndBundle(t *testing.T) {
 		{name: "missing name", in: CreateProjectInput{ID: "CT-1", ClientOrg: "org"}, wantErr: ErrInvalidInput},
 		{name: "missing client", in: CreateProjectInput{ID: "CT-2", Name: "name"}, wantErr: ErrInvalidInput},
 		{name: "invalid status", in: CreateProjectInput{ID: "CT-3", Name: "n", ClientOrg: "o", Status: "invalid"}, wantErr: ErrInvalidInput},
+		{name: "dot-prefixed id", in: CreateProjectInput{ID: ".demo", Name: "n", ClientOrg: "o"}, wantErr: ErrInvalidInput},
+		{name: "padded id", in: CreateProjectInput{ID: " CT-5", Name: "n", ClientOrg: "o"}, wantErr: ErrInvalidInput},
 		{name: "traversal id", in: CreateProjectInput{ID: "../CT-4", Name: "n", ClientOrg: "o"}, wantErr: ErrPathEscape},
 	}
 	for _, tc := range invalidCreates {
@@ -717,4 +719,375 @@ func TestMissingProjectAndSymlinkLoop(t *testing.T) {
 			t.Fatalf("expected empty non-nil deliverables, got %#v err=%v", delivs, err)
 		}
 	})
+}
+
+func TestDeleteProjectMarkdownPreservesSymlinkTarget(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := mgr.CreateProject(CreateProjectInput{
+		ID:        "CT-26114",
+		Name:      "砚湖水库",
+		ClientOrg: "砚湖水利局",
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	const srcContent = "原始拜访录音记录\n"
+	if err := mgr.WriteProjectMarkdown("CT-26114", "sources/notes.md", srcContent); err != nil {
+		t.Fatalf("write source failed: %v", err)
+	}
+	sourcesDir := filepath.Join(mgr.DataDir(), "projects", "CT-26114", "sources")
+	aliasPath := filepath.Join(sourcesDir, "copy.md")
+	if err := os.Symlink("notes.md", aliasPath); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+
+	if err := mgr.DeleteProjectMarkdown("CT-26114", "sources/copy.md"); err != nil {
+		t.Fatalf("DeleteProjectMarkdown on symlink failed: %v", err)
+	}
+	if _, err := os.Lstat(aliasPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected symlink entry copy.md removed, stat err=%v", err)
+	}
+	gotSrc, err := mgr.ReadProjectMarkdown("CT-26114", "sources/notes.md")
+	if err != nil || gotSrc != srcContent {
+		t.Fatalf("original source must remain intact: content=%q err=%v", gotSrc, err)
+	}
+	listed, err := mgr.ListSources("CT-26114")
+	if err != nil || len(listed) != 1 || listed[0].RelPath != "sources/notes.md" {
+		t.Fatalf("expected only sources/notes.md in L0 index, got %+v err=%v", listed, err)
+	}
+
+	const delivContent = "给邱工的复查清单\n"
+	if err := mgr.WriteProjectMarkdown("CT-26114", "deliverables/person-qiu/orig.md", delivContent); err != nil {
+		t.Fatalf("write deliverable failed: %v", err)
+	}
+	bucketDir := filepath.Join(mgr.DataDir(), "projects", "CT-26114", "deliverables", "person-qiu")
+	if err := os.Symlink("orig.md", filepath.Join(bucketDir, "alias.md")); err != nil {
+		t.Fatalf("deliverable symlink failed: %v", err)
+	}
+	if err := mgr.DeleteProjectMarkdown("CT-26114", "deliverables/person-qiu/alias.md"); err != nil {
+		t.Fatalf("delete deliverable symlink failed: %v", err)
+	}
+	gotDeliv, err := mgr.ReadProjectMarkdown("CT-26114", "deliverables/person-qiu/orig.md")
+	if err != nil || gotDeliv != delivContent {
+		t.Fatalf("original deliverable must remain intact: content=%q err=%v", gotDeliv, err)
+	}
+}
+
+func TestCreateProjectAtomicVisibilityAndConcurrency(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	t.Run("concurrent creations never expose partial projects", func(t *testing.T) {
+		const total = 15
+		done := make(chan struct{})
+		errCh := make(chan error, 64)
+
+		var readerWG sync.WaitGroup
+		for range 3 {
+			readerWG.Add(1)
+			go func() {
+				defer readerWG.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+						projects, err := mgr.ListProjects()
+						if err != nil {
+							errCh <- fmt.Errorf("ListProjects: %w", err)
+							return
+						}
+						for _, p := range projects {
+							if _, err := mgr.GetProjectBundle(p.ID); err != nil {
+								errCh <- fmt.Errorf("GetProjectBundle(%s): %w", p.ID, err)
+								return
+							}
+						}
+					}
+				}
+			}()
+		}
+
+		var writerWG sync.WaitGroup
+		for i := range total {
+			writerWG.Add(1)
+			go func(idx int) {
+				defer writerWG.Done()
+				if _, err := mgr.CreateProject(CreateProjectInput{
+					ID:        fmt.Sprintf("CT-%05d", 26200+idx),
+					Name:      fmt.Sprintf("并发项目-%d", idx),
+					ClientOrg: "测试客户",
+				}); err != nil {
+					errCh <- err
+				}
+			}(i)
+		}
+		writerWG.Wait()
+		close(done)
+		readerWG.Wait()
+		close(errCh)
+
+		for err := range errCh {
+			t.Fatalf("unexpected concurrent visibility error: %v", err)
+		}
+	})
+
+	t.Run("duplicate concurrent creates return ErrAlreadyExists cleanly", func(t *testing.T) {
+		const racers = 8
+		results := make(chan error, racers)
+		var wg sync.WaitGroup
+		for range racers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := mgr.CreateProject(CreateProjectInput{
+					ID:        "CT-RACE",
+					Name:      "竞争项目",
+					ClientOrg: "客户",
+				})
+				results <- err
+			}()
+		}
+		wg.Wait()
+		close(results)
+
+		var okCount, existsCount int
+		for err := range results {
+			switch {
+			case err == nil:
+				okCount++
+			case errors.Is(err, ErrAlreadyExists):
+				existsCount++
+			default:
+				t.Fatalf("unexpected error in concurrent duplicate create: %v", err)
+			}
+		}
+		if okCount != 1 || existsCount != racers-1 {
+			t.Fatalf("expected 1 success and %d ErrAlreadyExists, got ok=%d exists=%d", racers-1, okCount, existsCount)
+		}
+
+		entries, err := os.ReadDir(filepath.Join(mgr.DataDir(), "projects"))
+		if err != nil {
+			t.Fatalf("ReadDir projects failed: %v", err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".creating-") {
+				t.Fatalf("leftover staging dir found: %s", entry.Name())
+			}
+		}
+	})
+}
+
+func TestProjectIDConsistency(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	for _, id := range []string{"CT-A", "CT-B"} {
+		if _, err := mgr.CreateProject(CreateProjectInput{
+			ID:        id,
+			Name:      "项目 " + id,
+			ClientOrg: "客户 " + id,
+		}); err != nil {
+			t.Fatalf("CreateProject(%s) failed: %v", id, err)
+		}
+	}
+
+	if err := mgr.SaveProject("CT-A", Project{
+		ID:        "CT-B",
+		Name:      "篡改后的 A",
+		ClientOrg: "客户 A",
+		Status:    ProjectStatusActive,
+		Stage:     "跟进中",
+		Summary:   "测试 ID 不一致拦截",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("SaveProject with mismatched ID expected ErrInvalidInput, got %v", err)
+	}
+
+	projA, err := mgr.ReadProject("CT-A")
+	if err != nil || projA.ID != "CT-A" {
+		t.Fatalf("CT-A should remain intact after rejected save: %+v err=%v", projA, err)
+	}
+
+	corrupt := `{"id":"CT-B","name":"篡改","client_org":"客户","status":"active","stage":"跟进中","summary":"摘要","workstreams":[],"card_updates":[],"conflicts":[],"guardrails":[]}`
+	if err := os.WriteFile(filepath.Join(mgr.DataDir(), "projects", "CT-A", "project.json"), []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ReadProject("CT-A"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ReadProject with mismatched disk ID expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := mgr.ListProjects(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ListProjects with mismatched disk ID expected ErrInvalidInput, got %v", err)
+	}
+}
+
+func TestStrictJSONRejectsTopLevelNull(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := mgr.CreateProject(CreateProjectInput{
+		ID:        "CT-26114",
+		Name:      "砚湖水库",
+		ClientOrg: "砚湖水利局",
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	projDir := filepath.Join(mgr.DataDir(), "projects", "CT-26114")
+	cases := []struct {
+		name    string
+		file    string
+		payload string
+		readFn  func() error
+	}{
+		{name: "project null", file: "project.json", payload: "null\n", readFn: func() error { _, err := mgr.ReadProject("CT-26114"); return err }},
+		{name: "people null", file: "people.json", payload: "  null ", readFn: func() error { _, err := mgr.ReadPeople("CT-26114"); return err }},
+		{name: "board null", file: "board.json", payload: "null", readFn: func() error { _, err := mgr.ReadBoard("CT-26114"); return err }},
+		{name: "audits null", file: ".audits.json", payload: "null", readFn: func() error { _, err := mgr.ReadAudits("CT-26114"); return err }},
+		{name: "last_diff null", file: ".last_diff.json", payload: "null", readFn: func() error { _, err := mgr.ReadLastDiff("CT-26114"); return err }},
+		{name: "board array", file: "board.json", payload: "[]", readFn: func() error { _, err := mgr.ReadBoard("CT-26114"); return err }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(projDir, tc.file), []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.readFn(); err == nil {
+				t.Fatalf("expected error for %s payload %q", tc.name, tc.payload)
+			}
+		})
+	}
+}
+
+func TestL0IndexConcurrentVersionConsistency(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := mgr.CreateProject(CreateProjectInput{
+		ID:        "CT-26114",
+		Name:      "砚湖水库",
+		ClientOrg: "砚湖水利局",
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	const (
+		verA = "x"
+		verB = "a\nb\nc\n"
+	)
+	if err := mgr.WriteProjectMarkdown("CT-26114", "sources/live.md", verA); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.WriteProjectMarkdown("CT-26114", "deliverables/person-qiu/live.md", verA); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	errCh := make(chan error, 8)
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := range 200 {
+			body := verA
+			if i%2 == 1 {
+				body = verB
+			}
+			if err := mgr.WriteProjectMarkdown("CT-26114", "sources/live.md", body); err != nil {
+				errCh <- err
+				return
+			}
+			if err := mgr.WriteProjectMarkdown("CT-26114", "deliverables/person-qiu/live.md", body); err != nil {
+				errCh <- err
+				return
+			}
+		}
+		close(done)
+	}()
+
+	isValidPair := func(fe FileEntry) bool {
+		return (fe.SizeBytes == int64(len(verA)) && fe.Lines == 1) ||
+			(fe.SizeBytes == int64(len(verB)) && fe.Lines == 3)
+	}
+
+	var readerWG sync.WaitGroup
+	for range 2 {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					sources, err := mgr.ListSources("CT-26114")
+					if err != nil {
+						errCh <- err
+						return
+					}
+					for _, fe := range sources {
+						if !isValidPair(fe) {
+							errCh <- fmt.Errorf("mixed source FileEntry metadata: %+v", fe)
+							return
+						}
+					}
+					delivs, err := mgr.ListDeliverables("CT-26114")
+					if err != nil {
+						errCh <- err
+						return
+					}
+					for _, fe := range delivs {
+						if !isValidPair(fe) {
+							errCh <- fmt.Errorf("mixed deliverable FileEntry metadata: %+v", fe)
+							return
+						}
+					}
+				}
+			}
+		}()
+	}
+
+	writerWG.Wait()
+	readerWG.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+func TestGetProjectBundleAfterDeletingAgentMD(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := mgr.CreateProject(CreateProjectInput{
+		ID:        "CT-26114",
+		Name:      "砚湖水库",
+		ClientOrg: "砚湖水利局",
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	if err := mgr.DeleteProjectMarkdown("CT-26114", "AGENT.md"); err != nil {
+		t.Fatalf("delete AGENT.md failed: %v", err)
+	}
+	if _, err := mgr.ReadAgentMD("CT-26114"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReadAgentMD expected ErrNotFound after delete, got %v", err)
+	}
+
+	bundle, err := mgr.GetProjectBundle("CT-26114")
+	if err != nil {
+		t.Fatalf("GetProjectBundle should succeed after AGENT.md deleted, got %v", err)
+	}
+	if bundle.AgentMD != "" {
+		t.Fatalf("expected empty AgentMD in bundle, got %q", bundle.AgentMD)
+	}
 }
