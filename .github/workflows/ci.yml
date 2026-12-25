@@ -1,0 +1,287 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint & Dep Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check whitespace & conflict markers
+        if: github.event_name == 'pull_request'
+        run: git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check gofmt
+        run: |
+          DIRS="cmd internal scripts"
+          [ -d evals ] && DIRS="$DIRS evals"
+          UNFORMATTED=$(gofmt -l $DIRS)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+      - name: Check 4-layer architecture & store isolation boundaries
+        run: CGO_ENABLED=0 go run ./scripts/checkdeps
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+          args: --build-tags eval,eval_agent ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Typecheck, lint, and test web
+        run: |
+          npm --prefix web run typecheck
+          npm --prefix web run lint
+          npm --prefix web test
+
+  test:
+    name: Unit & Component Tests (-race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run Go tests with -race and -shuffle=on
+        run: CGO_ENABLED=1 go test -race -shuffle=on ./internal/... ./cmd/... ./scripts/...
+
+  build:
+    name: Zero-CGO Build (API + EmbedWeb)
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build zero-CGO backend binary
+        run: CGO_ENABLED=0 go build -o bin/cangting-api ./cmd/cangting
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build frontend bundle into internal/webui/dist
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Vet & build full single binary with embedded web assets (CGO_ENABLED=0 -tags embedweb)
+        run: |
+          CGO_ENABLED=0 go vet -tags embedweb ./...
+          CGO_ENABLED=0 go build -tags embedweb -o bin/cangting ./cmd/cangting
+
+  eval:
+    name: Eval Guard & Black-Box Acceptance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Enforce Eval write-protection (Hard Lock 2)
+        id: guard
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL_BASE=$(git rev-parse --verify HEAD^1)
+          ACTUAL_HEAD=$(git rev-parse --verify HEAD^2)
+          if [ "$ACTUAL_HEAD" != "$HEAD_SHA" ]; then
+            echo "::error::Expected PR merge commit with HEAD^2=${HEAD_SHA}, got ${ACTUAL_HEAD}."
+            exit 1
+          fi
+          echo "base_sha=${ACTUAL_BASE}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${ACTUAL_HEAD}" >> "$GITHUB_OUTPUT"
+
+          DIFF_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/eval-diff.XXXXXX")"
+          trap 'rm -f "$DIFF_FILE"' EXIT
+          git diff --no-renames --name-only -z "${ACTUAL_BASE}...${ACTUAL_HEAD}" > "$DIFF_FILE"
+
+          TOUCHED_EVALS=0
+          TOUCHED_NON_EVALS=0
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              evals/*) TOUCHED_EVALS=1 ;;
+              *) TOUCHED_NON_EVALS=1 ;;
+            esac
+          done < "$DIFF_FILE"
+
+          if [ "$TOUCHED_EVALS" -eq 1 ] && [ "$TOUCHED_NON_EVALS" -eq 1 ]; then
+            echo "::error::Hard Lock 2 violated: PRs touching evals/** must not modify any file outside evals/**. Split into a pure evals/ PR."
+            exit 1
+          fi
+
+          if [ "$TOUCHED_EVALS" -eq 1 ]; then
+            echo "mode=pr_evals_against_base_bin" >> "$GITHUB_OUTPUT"
+            echo "Eval Guard: pure evals/ PR detected (verifying PR evals/acceptance against actual base ${ACTUAL_BASE} cangting binary)."
+          else
+            echo "mode=base_evals_against_pr_bin" >> "$GITHUB_OUTPUT"
+            echo "Eval Guard: non-evals PR detected (Hard Lock 1: verifying PR cangting binary against sealed base ${ACTUAL_BASE} evals/acceptance)."
+          fi
+      - name: Run black-box acceptance (Hard Lock 1)
+        shell: bash
+        env:
+          EVAL_MODE: ${{ steps.guard.outputs.mode || 'main_self' }}
+          BASE_SHA: ${{ steps.guard.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          EVAL_BIN="${RUNNER_TEMP:-/tmp}/cangting-eval"
+          BASE_WT=""
+          TEST_JSON="$(mktemp "${RUNNER_TEMP:-/tmp}/eval-test.XXXXXX.json")"
+          trap 'rm -f "$TEST_JSON" "$EVAL_BIN"; [ -n "$BASE_WT" ] && (git worktree remove --force "$BASE_WT" 2>/dev/null || rm -rf "$BASE_WT")' EXIT
+
+          commit_has_acceptance() {
+            local sha="$1" entry tree_file
+            tree_file="$(mktemp "${RUNNER_TEMP:-/tmp}/eval-tree.XXXXXX")"
+            if ! git ls-tree -r --name-only -z "$sha" -- evals/acceptance > "$tree_file"; then
+              rm -f "$tree_file"
+              return 1
+            fi
+            while IFS= read -r -d '' entry; do
+              case "$entry" in *_test.go) rm -f "$tree_file"; return 0 ;; esac
+            done < "$tree_file"
+            rm -f "$tree_file"
+            return 1
+          }
+
+          worktree_has_acceptance() {
+            [ -d evals/acceptance ] && [ -n "$(find evals/acceptance -name '*_test.go' -print -quit)" ]
+          }
+
+          case "$EVAL_MODE" in
+            base_evals_against_pr_bin)
+              rm -rf evals
+              if git cat-file -e "${BASE_SHA}:evals" 2>/dev/null; then
+                git checkout "${BASE_SHA}" -- evals
+              fi
+              if ! worktree_has_acceptance; then
+                echo "No Go acceptance tests found in actual base (${BASE_SHA}) evals/acceptance yet; skipping."
+                exit 0
+              fi
+              CGO_ENABLED=0 go build -o "$EVAL_BIN" ./cmd/cangting
+              ;;
+            pr_evals_against_base_bin)
+              if ! worktree_has_acceptance; then
+                if commit_has_acceptance "${BASE_SHA}"; then
+                  echo "::error::evals/acceptance already exists on base (${BASE_SHA}); PR must not empty the acceptance suite."
+                  exit 1
+                fi
+                echo "No Go acceptance tests found in base or PR evals/acceptance yet; skipping."
+                exit 0
+              fi
+              BASE_WT="$(mktemp -d "${RUNNER_TEMP:-/tmp}/cangting-base.XXXXXX")"
+              git worktree add --detach "$BASE_WT" "${BASE_SHA}"
+              (cd "$BASE_WT" && CGO_ENABLED=0 go build -o "$EVAL_BIN" ./cmd/cangting)
+              ;;
+            main_self)
+              if ! worktree_has_acceptance; then
+                echo "No Go acceptance tests found in evals/acceptance on main yet; skipping until acceptance suite lands."
+                exit 0
+              fi
+              CGO_ENABLED=0 go build -o "$EVAL_BIN" ./cmd/cangting
+              ;;
+            *)
+              echo "::error::Unknown EVAL_MODE: ${EVAL_MODE}"
+              exit 1
+              ;;
+          esac
+
+          set +e
+          CGO_ENABLED=0 CANGTING_EVAL_BIN="$EVAL_BIN" go test -json -tags eval -count=1 -v ./evals/acceptance/... > "$TEST_JSON"
+          TEST_RC=$?
+          set -e
+
+          python3 - "$TEST_JSON" "$TEST_RC" <<'PY'
+          import json, os, sys
+
+          path, rc = sys.argv[1], int(sys.argv[2])
+          mode = os.environ.get("EVAL_MODE", "main_self")
+          order, results, outputs, pkg_outputs = [], {}, {}, []
+          with open(path, "r", encoding="utf-8") as f:
+              for line in f:
+                  line = line.strip()
+                  if not line:
+                      continue
+                  try:
+                      ev = json.loads(line)
+                  except json.JSONDecodeError:
+                      print(line)
+                      pkg_outputs.append(line)
+                      continue
+                  out = ev.get("Output")
+                  if out:
+                      sys.stdout.write(out)
+                  pkg = ev.get("Package", "")
+                  test_name = ev.get("Test", "")
+                  if test_name:
+                      top_name = test_name.split("/", 1)[0]
+                      top_key = (pkg, top_name)
+                      if out:
+                          outputs.setdefault(top_key, []).append(out.rstrip("\n"))
+                      if "/" not in test_name:
+                          action = ev.get("Action", "")
+                          if action == "run" and top_key not in results:
+                              order.append(top_key)
+                              results[top_key] = {"name": test_name, "status": "incomplete", "elapsed": None}
+                          elif action in ("pass", "fail", "skip"):
+                              if top_key not in results:
+                                  order.append(top_key)
+                              results[top_key] = {"name": test_name, "status": action, "elapsed": ev.get("Elapsed")}
+                  elif out:
+                      pkg_outputs.append(out.rstrip("\n"))
+
+          passed = [k for k in order if results[k]["status"] == "pass"]
+          failed = [k for k in order if results[k]["status"] in ("fail", "incomplete")]
+          skipped = [k for k in order if results[k]["status"] == "skip"]
+          total_elapsed = sum(results[k]["elapsed"] or 0.0 for k in order)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              icons = {"pass": "✅ pass", "fail": "❌ fail", "skip": "⏭️ skip", "incomplete": "❌ incomplete"}
+              lines = [
+                  "### Go Black-Box Acceptance (`evals/acceptance`)",
+                  "",
+                  f"- **Mode**: `{mode}` | **Exit**: `{rc}` | **Passed**: {len(passed)} | **Failed**: {len(failed)} | **Skipped**: {len(skipped)} | **Total**: {total_elapsed:.2f}s",
+                  "",
+                  "| Test | Status | Duration |",
+                  "| --- | --- | ---: |",
+              ]
+              for k in order:
+                  r = results[k]
+                  safe_name = r["name"].replace("|", "\\|").replace("\n", " ")
+                  dur = f"{r['elapsed']:.2f}s" if isinstance(r["elapsed"], (int, float)) else "-"
+                  lines.append(f"| `{safe_name}` | {icons[r['status']]} | {dur} |")
+              lines.append("")
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write("\n".join(lines) + "\n")
+
+          if rc != 0 or failed or not passed:
+              sys.exit(rc if rc != 0 else 1)
+          PY
