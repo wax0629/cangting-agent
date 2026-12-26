@@ -525,11 +525,10 @@ export function DeliverableAuditEditor({
     <div className="flex h-full min-h-0 flex-col" data-testid={testId}>
       <div
         data-testid="deliverable-audit-header"
-        className="shrink-0 space-y-2.5 border-b border-border bg-muted/35 px-4 py-3"
+        className="shrink-0 space-y-2 border-b border-border/80 bg-white px-4 py-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <FirewallShieldBadge audit={isDirty ? null : audit} />
             {recipientPerson ? (
               <Badge variant="outline" title={`接收人：${recipientPerson.name}`}>
                 接收人：{recipientPerson.name}
@@ -537,6 +536,9 @@ export function DeliverableAuditEditor({
             ) : recipientBucket === '_shared' ? (
               <Badge variant="outline" title="公共共享 (_shared)">公共共享 (_shared)</Badge>
             ) : null}
+            {(isDirty || !audit || !audit.passed) && (
+              <FirewallShieldBadge audit={isDirty ? null : audit} />
+            )}
             {isDirty ? (
               <span className="text-[11px] text-amber-800">未保存修改 · 待审校</span>
             ) : audit?.checked_at ? (
@@ -611,9 +613,12 @@ export function DeliverableAuditEditor({
             )}
 
             <Button
-              variant={audit && !audit.passed ? 'destructive' : 'secondary'}
+              variant={audit && !audit.passed ? 'destructive' : 'ghost'}
               size="xs"
               data-testid="review-deliverable-btn"
+              className={cn(
+                !(audit && !audit.passed) && 'text-muted-foreground hover:text-foreground'
+              )}
               onClick={() => void handleReview()}
               disabled={reviewing || saving || deleting || isDirty}
               title={isDirty ? '请先保存修改后再重新过审' : '调用独立防火墙重新审校该草稿'}
@@ -691,11 +696,11 @@ export function DeliverableAuditEditor({
           <div
             data-testid="deliverable-audit-summary"
             className={cn(
-              'rounded-md border px-2.5 py-2 text-xs',
+              'rounded-md border px-2.5 py-1.5 text-xs',
               isDirty
                 ? 'border-slate-200 bg-slate-50/80 text-slate-700'
                 : audit.passed
-                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                  ? 'border-emerald-200/70 bg-emerald-50/40 text-emerald-900'
                   : 'border-red-200 bg-red-50/75 text-red-950'
             )}
           >
@@ -814,7 +819,7 @@ export function DeliverableAuditEditor({
       <div
         className={cn(
           'min-h-0 flex-1 overflow-auto workbench-scroll',
-          compact ? 'p-4' : 'p-5'
+          compact ? 'p-4' : 'px-6 py-5'
         )}
       >
         {editing ? (
@@ -828,7 +833,9 @@ export function DeliverableAuditEditor({
             placeholder="请输入待发沟通正文…"
           />
         ) : serverContent.trim().length > 0 ? (
-          <MarkdownContent content={serverContent} />
+          <div className={cn(!compact && 'max-w-3xl')}>
+            <MarkdownContent content={serverContent} />
+          </div>
         ) : (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             草稿内容为空，点击「编辑」补充正文。

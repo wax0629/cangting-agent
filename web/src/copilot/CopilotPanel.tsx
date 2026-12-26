@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Bot, Loader2, Wifi, WifiOff } from 'lucide-react';
+import { Bot, Loader2 } from 'lucide-react';
 import { isApiError } from '../api/client';
 import type { SseConnectionStatus } from '../api/sse';
 import { Badge, Banner } from '../components/ui';
@@ -221,12 +221,12 @@ export function CopilotPanel() {
 
   return (
     <div data-testid="copilot-panel" className="flex h-full flex-col bg-white">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-4">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/80">
             <Bot className="size-3.5" />
           </div>
-          <span className="truncate text-xs font-semibold text-foreground">
+          <span className="truncate text-[13px] font-semibold text-foreground">
             AI 销售助手
           </span>
           {isRunning && (
@@ -239,13 +239,16 @@ export function CopilotPanel() {
 
         <span
           title={`实时事件流状态：${sseStatus}`}
-          className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground"
         >
-          {sseIndicator.connected ? (
-            <Wifi className="size-3 text-emerald-600" />
-          ) : (
-            <WifiOff className="size-3 text-amber-500" />
-          )}
+          <span
+            aria-hidden="true"
+            className={
+              sseIndicator.connected
+                ? 'size-1.5 rounded-full bg-emerald-500'
+                : 'size-1.5 rounded-full bg-amber-500 animate-pulse'
+            }
+          />
           <span>{sseIndicator.label}</span>
         </span>
       </header>

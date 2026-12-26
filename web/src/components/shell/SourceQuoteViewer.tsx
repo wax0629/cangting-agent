@@ -101,38 +101,40 @@ export function SourceQuoteViewer({
 
   return (
     <div className={className} data-testid="source-quote-viewer">
-      {quote && (
-        <div className="border-b border-border bg-amber-50/60 px-4 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900">
-              <Quote className="size-3.5 text-amber-600" />
-              原文证据核对
-            </span>
-            {matched ? (
-              <Badge variant="success">
-                <CheckCircle2 className="size-3" />
-                已定位原话
-              </Badge>
-            ) : (
-              <Badge variant="warning">
-                <AlertCircle className="size-3" />
-                未在当前原文匹配
-              </Badge>
-            )}
+      <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs">
+        {quote && (
+          <div className="border-b border-border/80 bg-amber-50/45 px-4 py-2.5 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900">
+                <Quote className="size-3.5 text-amber-600" />
+                原文证据核对
+              </span>
+              {matched ? (
+                <Badge variant="success">
+                  <CheckCircle2 className="size-3" />
+                  已定位原话
+                </Badge>
+              ) : (
+                <Badge variant="warning">
+                  <AlertCircle className="size-3" />
+                  未在当前原文匹配
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-foreground/85 leading-relaxed line-clamp-2">
+              “{quote}”
+            </p>
           </div>
-          <p className="text-xs text-amber-950/90 leading-relaxed line-clamp-3">
-            “{quote}”
-          </p>
-        </div>
-      )}
+        )}
 
-      <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-4 py-1.5 text-[11px] text-muted-foreground">
-        <FileText className="size-3.5 shrink-0" />
-        <span className="truncate font-mono">{sourcePath}</span>
+        <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/35 px-4 py-1.5 text-[11px] text-muted-foreground">
+          <FileText className="size-3.5 shrink-0" />
+          <span className="truncate font-mono">{sourcePath}</span>
+        </div>
       </div>
 
-      <div className="p-4">
-        <div className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-foreground">
+      <div className="px-5 py-4">
+        <div className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-foreground/90">
           {segments.map((seg, idx) =>
             seg.highlighted ? (
               <mark

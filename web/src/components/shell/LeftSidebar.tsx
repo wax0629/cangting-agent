@@ -100,25 +100,25 @@ export function LeftSidebar() {
         data-collapsed={leftSidebarCollapsed ? 'true' : 'false'}
         className={cn(
           'flex h-full shrink-0 flex-col bg-sidebar text-sidebar-foreground transition-[width] duration-150 select-none',
-          leftSidebarCollapsed ? 'w-[52px]' : 'w-[220px]'
+          leftSidebarCollapsed ? 'w-[56px]' : 'w-[244px]'
         )}
       >
         <div
           className={cn(
-            'flex h-12 shrink-0 items-center px-2.5 pt-1',
+            'flex h-14 shrink-0 items-center px-3 pt-1.5',
             leftSidebarCollapsed ? 'justify-center' : 'justify-between'
           )}
         >
           {!leftSidebarCollapsed && (
-            <div className="flex min-w-0 items-center gap-2 px-1">
-              <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <Waves className="size-3.5" />
+            <div className="flex min-w-0 items-center gap-2.5 px-1">
+              <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-2xs">
+                <Waves className="size-4" />
               </div>
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold leading-tight text-foreground">
+              <div className="min-w-0 space-y-0.5">
+                <div className="truncate text-[13px] font-semibold leading-none text-foreground">
                   沧汀水下科技
                 </div>
-                <div className="truncate text-[10px] text-sidebar-muted">
+                <div className="truncate text-[10.5px] leading-none text-sidebar-muted">
                   AI 销售工作台
                 </div>
               </div>
@@ -146,19 +146,19 @@ export function LeftSidebar() {
           </Tooltip>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-2 workbench-scroll">
-          {/* Section 1: Compact Single-Row Projects */}
-          <div className="space-y-1">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 py-3 workbench-scroll">
+          {/* Section 1: Spacious Single-Row Projects */}
+          <div className="space-y-1.5">
             {!leftSidebarCollapsed ? (
-              <div className="flex items-center justify-between px-2 pb-0.5">
-                <span className="text-[11px] font-medium text-sidebar-muted">
+              <div className="flex items-center justify-between px-2.5 pb-1">
+                <span className="text-[11px] font-medium tracking-wide text-sidebar-muted">
                   跟进项目
-                  <span className="ml-1 tabular-nums opacity-75">{projects.length}</span>
+                  <span className="ml-1.5 tabular-nums opacity-75">{projects.length}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setCreateProjectModalOpen(true)}
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
+                  className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
                 >
                   <Plus className="size-3" />
                   新建项目
@@ -188,12 +188,12 @@ export function LeftSidebar() {
               </div>
             ) : projects.length === 0 ? (
               !leftSidebarCollapsed && (
-                <div className="rounded-md border border-dashed border-sidebar-border px-2.5 py-3 text-center text-[11px] text-sidebar-muted">
+                <div className="rounded-md border border-dashed border-sidebar-border px-3 py-4 text-center text-[11.5px] text-sidebar-muted">
                   暂无跟进项目
                 </div>
               )
             ) : (
-              <nav aria-label="跟进项目列表" className="space-y-0.5">
+              <nav aria-label="跟进项目列表" className="space-y-1">
                 {projects.map((proj) => {
                   const active = proj.id === selectedProjectId;
                   if (leftSidebarCollapsed) {
@@ -206,7 +206,7 @@ export function LeftSidebar() {
                             aria-label={`${proj.id} ${proj.name}`}
                             aria-current={active ? 'page' : undefined}
                             className={cn(
-                              'mx-auto flex size-7 items-center justify-center rounded-md text-[11px] font-semibold transition-colors cursor-pointer',
+                              'mx-auto flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors cursor-pointer',
                               active
                                 ? 'bg-sidebar-accent text-sidebar-accent-foreground'
                                 : 'text-sidebar-muted hover:bg-sidebar-accent/70 hover:text-foreground'
@@ -234,7 +234,7 @@ export function LeftSidebar() {
                           aria-current={active ? 'page' : undefined}
                           onClick={() => selectProject(proj.id)}
                           className={cn(
-                            'flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors cursor-pointer',
+                            'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] transition-colors cursor-pointer',
                             active
                               ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                               : 'text-sidebar-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground'
@@ -258,17 +258,17 @@ export function LeftSidebar() {
             )}
           </div>
 
-          <div className="my-3 h-px bg-sidebar-border/70" />
+          <div className="my-4 h-px bg-sidebar-border/75" />
 
           {/* Section 2: Current Project 4 Views */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             {!leftSidebarCollapsed && (
-              <div className="px-2 pb-0.5 text-[11px] font-medium text-sidebar-muted">
+              <div className="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-sidebar-muted">
                 工作区视图
               </div>
             )}
 
-            <nav aria-label="工作台视图切换" className="space-y-0.5">
+            <nav aria-label="工作台视图切换" className="space-y-1">
               {VIEW_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeView === item.key;
@@ -284,13 +284,13 @@ export function LeftSidebar() {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           className={cn(
-                            'relative mx-auto flex size-7 items-center justify-center rounded-md transition-colors cursor-pointer',
+                            'relative mx-auto flex size-8 items-center justify-center rounded-md transition-colors cursor-pointer',
                             active
                               ? 'bg-sidebar-accent text-foreground'
                               : 'text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-foreground'
                           )}
                         >
-                          <Icon className="size-3.5" />
+                          <Icon className="size-4" />
                           {badgeCount > 0 && (
                             <span
                               data-testid="pending-card-updates-badge"
@@ -317,14 +317,14 @@ export function LeftSidebar() {
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveView(item.key)}
                     className={cn(
-                      'flex h-7.5 w-full items-center justify-between gap-2 rounded-md px-2 text-xs transition-colors cursor-pointer',
+                      'flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] transition-colors cursor-pointer',
                       active
                         ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                         : 'text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-foreground'
                     )}
                   >
-                    <span className="inline-flex min-w-0 items-center gap-2">
-                      <Icon className="size-3.5 shrink-0 opacity-80" />
+                    <span className="inline-flex min-w-0 items-center gap-2.5">
+                      <Icon className="size-4 shrink-0 opacity-80" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {badgeCount > 0 && (
@@ -344,7 +344,7 @@ export function LeftSidebar() {
         </div>
 
         {/* Footer: Global Company Manual & Demo Reset */}
-        <div className="shrink-0 space-y-0.5 px-2 pb-2.5 pt-2">
+        <div className="shrink-0 space-y-1 border-t border-sidebar-border/70 px-2.5 py-3">
           {leftSidebarCollapsed ? (
             <>
               <Tooltip>
@@ -352,11 +352,11 @@ export function LeftSidebar() {
                   <Button
                     variant="ghost"
                     size="icon-xs"
-                    className="mx-auto flex"
+                    className="mx-auto flex size-8"
                     onClick={() => openSidePeek({ kind: 'company_manual' })}
                     aria-label="公司产品手册"
                   >
-                    <BookOpen className="size-3.5 text-sidebar-muted" />
+                    <BookOpen className="size-4 text-sidebar-muted" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">公司产品手册</TooltipContent>
@@ -366,11 +366,11 @@ export function LeftSidebar() {
                   <Button
                     variant="ghost"
                     size="icon-xs"
-                    className="mx-auto flex"
+                    className="mx-auto flex size-8"
                     onClick={() => setResetDialogOpen(true)}
                     aria-label="恢复初始演示状态"
                   >
-                    <RotateCcw className="size-3.5 text-sidebar-muted" />
+                    <RotateCcw className="size-4 text-sidebar-muted" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">恢复初始演示状态</TooltipContent>
@@ -381,17 +381,17 @@ export function LeftSidebar() {
               <button
                 type="button"
                 onClick={() => openSidePeek({ kind: 'company_manual' })}
-                className="flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-xs text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent/70 hover:text-foreground cursor-pointer"
+                className="flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent/70 hover:text-foreground cursor-pointer"
               >
-                <BookOpen className="size-3.5 shrink-0 text-sidebar-muted" />
+                <BookOpen className="size-4 shrink-0 text-sidebar-muted" />
                 <span className="truncate">公司产品手册</span>
               </button>
               <button
                 type="button"
                 onClick={() => setResetDialogOpen(true)}
-                className="flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-xs text-sidebar-muted transition-colors hover:bg-red-50/70 hover:text-red-700 cursor-pointer"
+                className="flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-sidebar-muted transition-colors hover:bg-red-50/70 hover:text-red-700 cursor-pointer"
               >
-                <RotateCcw className="size-3.5 shrink-0" />
+                <RotateCcw className="size-4 shrink-0" />
                 <span className="truncate">恢复初始演示状态</span>
               </button>
             </>

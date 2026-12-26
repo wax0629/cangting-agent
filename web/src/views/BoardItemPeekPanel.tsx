@@ -812,13 +812,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                           quote: ev.quote,
                         })
                       }
-                      className="flex w-full flex-col gap-1 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 text-left text-xs text-amber-950 transition-colors hover:bg-amber-100/70 cursor-pointer"
+                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 border-l-2 border-l-amber-500/80 bg-muted/20 p-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/45 cursor-pointer"
                     >
                       <div className="flex items-start gap-1.5">
-                        <Quote className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                        <Quote className="mt-0.5 size-3.5 shrink-0 text-amber-600/80" />
                         <span className="leading-relaxed">“{ev.quote}”</span>
                       </div>
-                      <span className="pl-5 font-mono text-[10px] text-amber-800/80">
+                      <span className="pl-5 font-mono text-[10px] text-muted-foreground">
                         {pathBasename(ev.source_path)}
                       </span>
                     </button>
@@ -844,13 +844,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                           quote: ev.quote,
                         })
                       }
-                      className="flex w-full flex-col gap-1 rounded-md border border-emerald-200 bg-emerald-50/60 p-2.5 text-left text-xs text-emerald-950 transition-colors hover:bg-emerald-100/70 cursor-pointer"
+                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 border-l-2 border-l-emerald-500/80 bg-muted/20 p-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/45 cursor-pointer"
                     >
                       <div className="flex items-start gap-1.5">
-                        <Quote className="mt-0.5 size-3.5 shrink-0 text-emerald-600" />
+                        <Quote className="mt-0.5 size-3.5 shrink-0 text-emerald-600/80" />
                         <span className="leading-relaxed">“{ev.quote}”</span>
                       </div>
-                      <span className="pl-5 font-mono text-[10px] text-emerald-800/80">
+                      <span className="pl-5 font-mono text-[10px] text-muted-foreground">
                         {pathBasename(ev.source_path)}
                       </span>
                     </button>

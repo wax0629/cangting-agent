@@ -17,7 +17,6 @@ import {
 import { apiClient } from '../api/client';
 import type { FileEntry, FirewallAuditRecord } from '../api/types';
 import {
-  Badge,
   Banner,
   Button,
   Dialog,
@@ -239,12 +238,12 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="source-doc-editor">
-      <div className="shrink-0 space-y-2.5 border-b border-border bg-muted/35 px-4 py-3">
+      <div className="shrink-0 space-y-2 border-b border-border/80 bg-white px-4 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Badge variant="outline" className="font-mono text-[11px]">
-              {path}
-            </Badge>
+            <span className="truncate font-mono text-xs font-medium text-foreground">
+              {pathBasename(path)}
+            </span>
             {entry && (
               <span className="text-[11px] text-muted-foreground tabular-nums">
                 {entry.lines} 行 · {formatFileSize(entry.size_bytes)}
@@ -389,7 +388,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5 workbench-scroll">
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-5 workbench-scroll">
         {editing ? (
           <Textarea
             aria-label="原始资料 Markdown 正文"
@@ -400,7 +399,9 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
             className="min-h-[380px] h-full font-mono text-xs leading-relaxed resize-none"
           />
         ) : (
-          <MarkdownContent content={serverContent} className="prose-preserve-breaks" />
+          <div className="max-w-3xl">
+            <MarkdownContent content={serverContent} className="prose-preserve-breaks" />
+          </div>
         )}
       </div>
     </div>

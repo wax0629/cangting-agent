@@ -18,6 +18,7 @@ import { LeftSidebar } from './LeftSidebar';
  */
 export function WorkbenchLayout() {
   const {
+    leftSidebarCollapsed,
     rightPanelOpen,
     rightPanelWidth,
     setRightPanelWidth,
@@ -27,6 +28,30 @@ export function WorkbenchLayout() {
 
   const [dragging, setDragging] = React.useState(false);
   const dragCleanupRef = React.useRef<(() => void) | null>(null);
+
+  const clampRightPanelForViewport = React.useCallback(
+    (desiredWidth: number) => {
+      if (typeof window === 'undefined' || !window.innerWidth) {
+        return desiredWidth;
+      }
+      const leftWidth = leftSidebarCollapsed ? 56 : 244;
+      const minCenterWidth = 440;
+      const maxAllowed = Math.max(
+        MIN_RIGHT_PANEL_WIDTH,
+        Math.min(MAX_RIGHT_PANEL_WIDTH, window.innerWidth - leftWidth - minCenterWidth - 24)
+      );
+      return Math.min(desiredWidth, maxAllowed);
+    },
+    [leftSidebarCollapsed]
+  );
+
+  React.useEffect(() => {
+    const onResize = () => {
+      setRightPanelWidth(clampRightPanelForViewport(rightPanelWidth));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [clampRightPanelForViewport, rightPanelWidth, setRightPanelWidth]);
 
   React.useEffect(() => {
     return () => {
@@ -45,7 +70,7 @@ export function WorkbenchLayout() {
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       const delta = startX - moveEvent.clientX;
-      setRightPanelWidth(startWidth + delta);
+      setRightPanelWidth(clampRightPanelForViewport(startWidth + delta));
     };
 
     const cleanup = () => {
@@ -65,7 +90,7 @@ export function WorkbenchLayout() {
   const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      setRightPanelWidth(rightPanelWidth + 24);
+      setRightPanelWidth(clampRightPanelForViewport(rightPanelWidth + 24));
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
       setRightPanelWidth(rightPanelWidth - 24);
