@@ -64,20 +64,7 @@ tasks:
 
   dev:
     desc: 并行启动全栈热更新联调（Go 后端 + Vite 前端，Ctrl+C 自动清理）
-    deps: [web:deps]
-    cmds:
-      - |
-        set -euo pipefail
-        if [ -f .env ]; then
-          set -a
-          . ./.env
-          set +a
-        fi
-        trap 'kill 0 2>/dev/null || true' EXIT INT TERM
-        printf '==> [dev] 启动全栈联调：API http://%s | Web http://127.0.0.1:5180\n' '{{.API_ADDR}}'
-        CGO_ENABLED=0 go run ./cmd/cangting --addr '{{.API_ADDR}}' --data-dir '{{.DATA_DIR}}' &
-        CANGTING_API_ORIGIN="http://{{.API_ADDR}}" npm --prefix web run dev &
-        wait
+    deps: [dev:api, dev:web]
 
   fmt:
     desc: 自动格式化全部 Go 源码（gofmt -w）
