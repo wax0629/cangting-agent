@@ -716,6 +716,32 @@ func TestReadToolAndWorkspaceFileReader(t *testing.T) {
 		}
 	})
 
+	t.Run("default line limit reads 250-line ledger in one pass without truncation", func(t *testing.T) {
+		rel := "projects/CT-26114/sources/2026-12-23_250lines.md"
+		var sb strings.Builder
+		for i := 1; i <= 250; i++ {
+			sb.WriteString("第 ")
+			sb.WriteString(strconv.Itoa(i))
+			sb.WriteString(" 行原始台账记录\n")
+		}
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte(sb.String()), 0o600); err != nil {
+			t.Fatalf("write 250-line file: %v", err)
+		}
+		res, err := readT.Execute(context.Background(), core.Call{
+			ToolName: tools.ToolNameRead,
+			Input:    readTestMarshalInput(t, map[string]any{"path": rel}),
+		})
+		if err != nil {
+			t.Fatalf("Execute 250-line read: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("unexpected error: %s", res.Output)
+		}
+		if res.Metadata["truncated"] != "false" || res.Metadata["total_lines"] != "250" || res.Metadata["end_line"] != "250" {
+			t.Fatalf("expected un-truncated 250-line read, got metadata=%+v", res.Metadata)
+		}
+	})
+
 	t.Run("long single line wraps safely within byte budget", func(t *testing.T) {
 		rel := "projects/CT-26114/sources/2026-12-23_巨长单行.md"
 		content := strings.Repeat("沧汀水下巡查", 2500)

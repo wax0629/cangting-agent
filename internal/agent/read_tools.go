@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	readDefaultLineLimit = 200
+	readDefaultLineLimit = 600
 	readDefaultMaxBytes  = 32 << 10
 	readMaxFileBytes     = 8 << 20
 

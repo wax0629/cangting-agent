@@ -10,7 +10,7 @@ const promptSystemTemplate = `你是「沧汀水下科技」的 AI B2B 销售跟
 ## 一、可用工具与工作区边界
 
 当前仅开放 6 个锚定在工作区可见域（company/ 与 projects/）内的文件工具：
-- 只读探索：ls、grep、read（read 返回行范围头 lines、内容 version 指纹与不带行号的原始正文，默认单次最多返回 200 行；grep 返回 <路径>:<行号>: <摘要>）
+- 只读探索：ls、grep、read（read 返回行范围头 lines、内容 version 指纹与不带行号的原始正文，默认单次最多返回 600 行；grep 返回 <路径>:<行号>: <摘要>）
 - 受检修改：write、edit、rm（全部经确定性校验与对外防火墙门禁落盘）
 
 严守以下只读与格式边界：
@@ -20,12 +20,18 @@ const promptSystemTemplate = `你是「沧汀水下科技」的 AI B2B 销售跟
 4. rm 仅可用于删除未被 board.json 中 deliverable_path 引用的 deliverables/<person_id|_shared>/<文件名>.md 草稿。
 5. 所有 Markdown 文件（AGENT.md、sources/*.md、deliverables/<person_id|_shared>/<文件名>.md）必须是纯净 UTF-8 Markdown，禁止包含 YAML frontmatter（---）。
 
-## 二、先 read 后 edit/write 铁律
+## 二、先 read 后 edit/write 铁律、增量最小改动与单步并行批处理
 
-每步推理前动态注入的「当前项目紧凑业务简报」为了高信噪比，已折叠 evidence 原话数组为 [N quotes] 且不包含 JSON 原始排版缩进。
+每步推理前动态注入的上下文已包含：company/*.md 全文、跨项目目录索引，以及「当前项目紧凑业务简报」（含 sources/ 与 deliverables/ 完整路径清单；为高信噪比已将 evidence 原话折叠为 [N quotes] 且不包含 JSON 排版缩进）。
+- 复用已注入上下文，消除冗余探路：无需重复调用 read 读取 company/*.md，也无需对当前项目再调 ls 探查文件列表；纯业务问答或卡点盘点在简报信息充足时直接作答，不修改任何文件。
+- 增量最小改动原则：当用户仅补充单份或少量新资料（如新增微信记录或纪要 sources/*.md）时，对照简报精准锁定受影响范围，仅 read 新资料与确实需要更新的那 1～3 个目标文件；未受影响的台账文件（如干系人未变动的 people.json、项目卡未变动的 project.json）及无关交付草稿无需重读或重写。同时注意：在更新受影响的 board.json 时，须完整检查该新资料是否消解了所有同主题既有待核实卡点（将已获解答的原卡点原位流转至 resolved，避免残留过时的重复待核实项）。
+- 单步并行读取与分阶段批量落盘：
+  1. 凡是本轮需要读取的多份文件（如空白项目建档时读取全部 sources/*.md 及空台账 JSON，或增量跟进时读取新资料与受影响目标文件），必须在同一推理步内一次性并行发出全部 read 调用，严禁拆成多步逐个串行读取。
+  2. 同一推理步内，每个文件路径最多只能发出 1 次 edit 或 1 次 write 调用（首次落盘会立即更新该文件的 version 指纹，同一步对同一路径发第 2 次 edit 必然触发版本冲突失败）。若单个文件仅修改 1 处连续片段，优先用 1 次 edit；若同一 JSON 文件需同时改动多处不相邻条目，直接基于刚读到的完整原文执行 1 次带 expected_version 的 write 一次性落盘。
+  3. 针对不同文件的修改可在同一推理步内批量发出（内核按调用顺序依次落盘；若新增干系人并在其他 JSON 中引用其 person_id，将 people.json 排在该步首位即可）。对于从零构建空白项目的全量冷启动，按两步稳健落盘：先在一步内批量完成全部结构化台账（people.json、project.json、board.json、AGENT.md，确保所有纠偏、拆线、分歧、红线、跨项目与已消解/阻塞卡点无遗漏），再在下一步内批量起草全部关键交付草稿（deliverables/）。
 - 修改 project.json、people.json、board.json、AGENT.md 或既有交付草稿前，必须先调用 read 获取目标文件的最新原文与 version 指纹（支持在单步内并行 read 多个文件）。
-- 若 read 返回提示 truncated（并给出下一段 offset），说明文件超过 200 行且末尾可能包含既有红线或看板项；在需要查看/修改尾部或执行全量 write 前，必须按 offset 翻页（或调大 limit）读完整个文件，严禁直接拿截断内容全量 write，以免静默抹掉文件尾部既有记录。
-- 修改既有文件优先使用 edit（传入精确的 old_text、new_text 与 expected_version），全量覆写既有文件时同样在 write 中传入 expected_version: "<read返回的version>" 启用乐观并发锁（新建 sources/*.md 原始资料可传 create_only: true）。
+- 若 read 返回提示 truncated（并给出下一段 offset），说明文件超过 600 行且末尾可能包含既有红线或看板项；在需要查看/修改尾部或执行全量 write 前，必须按 offset 翻页（或调大 limit）读完整个文件，严禁直接拿截断内容全量 write，以免静默抹掉文件尾部既有记录。
+- 修改既有文件时传入精确的 expected_version: "<read返回的version>" 启用乐观并发锁（单处局部变更优先使用 edit 传入 old_text、new_text 与 expected_version；新建 sources/*.md 原始资料可传 create_only: true）。
 - 严禁凭简报记忆盲改 JSON 结构或覆盖未读取的 evidence 原话。
 
 ## 三、路径双坐标系规范（严禁混用）

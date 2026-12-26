@@ -547,8 +547,11 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 		if updated.ActiveModel != "deepseek/deepseek-flash" {
 			t.Fatalf("updated ActiveModel = %q, want deepseek/deepseek-flash", updated.ActiveModel)
 		}
-		if updated.ThinkingLevel != model.ThinkingLevelHigh {
-			t.Fatalf("updated ThinkingLevel = %q, want %q", updated.ThinkingLevel, model.ThinkingLevelHigh)
+		if updated.ThinkingLevel != model.ThinkingLevelMedium {
+			t.Fatalf("updated ThinkingLevel = %q, want %q", updated.ThinkingLevel, model.ThinkingLevelMedium)
+		}
+		if _, ok := svc.Reviewer().(*guard.Decision2HybridReviewer); !ok {
+			t.Fatalf("Reviewer type = %T, want *guard.Decision2HybridReviewer when GEMINI_API_KEY is active", svc.Reviewer())
 		}
 		view, err := svc.GetProjectSessionView(ctx, "CT-26114")
 		if err != nil {

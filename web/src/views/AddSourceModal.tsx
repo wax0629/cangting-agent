@@ -192,7 +192,7 @@ export function AddSourceModal() {
     if (mode === 'sync') {
       try {
         await submitPrompt(
-          `我刚新增了资料 ${submittedPath}，请阅读新资料并同步更新项目卡、看板事项、人物边界与相关交付草稿。`,
+          `我刚新增了资料 ${submittedPath}。请按增量最小改动原则：仅读取这份新资料及当前简报中确实受影响的台账或交付草稿，优先用 edit 局部更新变化项（未受影响的文件无需重读或重写），并简要说明本次同步结果。`,
           { projectId: targetProjectId, openCopilot: true }
         );
         pushToast({

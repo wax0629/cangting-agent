@@ -604,7 +604,7 @@ func (s *Service) SubmitPrompt(ctx context.Context, req PromptRequest) (PromptSu
 		idemKey = "prompt:" + store.NewEventID()
 	}
 
-	thinkingLevel := cmp.Or(req.ThinkingLevel, sess.ThinkingLevel, model.ThinkingLevelHigh)
+	thinkingLevel := cmp.Or(req.ThinkingLevel, sess.ThinkingLevel, model.ThinkingLevelMedium)
 
 	ev, inserted, err := s.rt.SendUserMessage(ctx, core.SendUserMessageRequest{
 		IdempotencyKey: idemKey,
@@ -945,7 +945,7 @@ func (s *Service) svcEnsureProjectSessionLocked(ctx context.Context, projectID s
 		ProjectID:     storeProjID,
 		Title:         projTitle,
 		ActiveModel:   s.defaultModel,
-		ThinkingLevel: model.ThinkingLevelHigh,
+		ThinkingLevel: model.ThinkingLevelMedium,
 		Metadata:      metaJSON,
 	})
 	if err != nil {
