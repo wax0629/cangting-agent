@@ -720,12 +720,8 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   </Badge>
                 )}
                 {item.deadline && (
-                  <Badge
-                    variant="outline"
-                    className="border-amber-200/85 bg-amber-50/85 text-amber-800 tabular-nums"
-                    title={`DDL ${item.deadline}`}
-                  >
-                    <CalendarClock className="size-3 shrink-0 text-amber-600" />
+                  <Badge variant="muted" className="tabular-nums" title={`DDL ${item.deadline}`}>
+                    <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
                     <span className="min-w-0 truncate">DDL {item.deadline}</span>
                   </Badge>
                 )}
@@ -736,8 +732,8 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
             </div>
 
             {item.resolution_note && (
-              <div className="rounded-r-md border border-emerald-200/70 border-l-[3px] border-l-emerald-500/80 bg-emerald-50/45 p-3 text-xs text-foreground space-y-1">
-                <div className="text-[11px] font-medium text-emerald-800">解决说明</div>
+              <div className="rounded-r-md border border-border/75 border-l-2 border-l-emerald-600/45 bg-muted/35 p-3 text-xs text-foreground space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">解决说明</div>
                 <p className="leading-relaxed whitespace-pre-wrap">{item.resolution_note}</p>
               </div>
             )}
@@ -747,23 +743,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 className={cn(
                   'rounded-md border p-3 text-xs text-foreground space-y-2',
                   item.cross_project.transferred
-                    ? 'border-emerald-200/80 bg-emerald-50/50'
-                    : 'border-indigo-200/90 bg-indigo-50/65'
+                    ? 'border-border/80 bg-muted/35'
+                    : 'border-slate-300/90 bg-slate-100/75'
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={cn(
-                      'inline-flex min-w-0 items-center gap-1.5 font-semibold',
-                      item.cross_project.transferred ? 'text-emerald-800' : 'text-indigo-800'
-                    )}
-                  >
-                    <ArrowRightLeft
-                      className={cn(
-                        'size-3.5 shrink-0',
-                        item.cross_project.transferred ? 'text-emerald-600' : 'text-indigo-600'
-                      )}
-                    />
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
+                    <ArrowRightLeft className="size-3.5 shrink-0 text-slate-600" />
                     <span className="truncate">
                       跨项目事项 → {item.cross_project.target_project_id}
                     </span>
@@ -775,12 +761,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     </Badge>
                   )}
                 </div>
-                <p
-                  className={cn(
-                    'leading-relaxed',
-                    item.cross_project.transferred ? 'text-emerald-900/80' : 'text-indigo-950/80'
-                  )}
-                >
+                <p className="leading-relaxed text-muted-foreground">
                   {item.cross_project.reason}
                 </p>
                 {!item.cross_project.transferred && (
@@ -789,7 +770,6 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     size="xs"
                     disabled={transferring}
                     onClick={() => void handleTransfer()}
-                    className="bg-indigo-600 text-white hover:bg-indigo-700"
                   >
                     {transferring ? (
                       <Loader2 className="size-3.5 animate-spin" />
@@ -811,7 +791,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   onClick={() =>
                     openSidePeek({ kind: 'deliverable', path: item.deliverable_path! })
                   }
-                  className="flex w-full items-center justify-between gap-2 rounded-md border border-sky-200/80 bg-sky-50/45 px-3 py-2 text-left text-xs text-slate-800 transition-colors hover:border-sky-300 hover:bg-sky-50/85 cursor-pointer"
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/70 cursor-pointer"
                 >
                   <span className="inline-flex min-w-0 items-center gap-1.5">
                     <FileCheck2 className="size-3.5 shrink-0 text-brand" />

@@ -409,12 +409,6 @@ export function BoardView() {
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
-          const colCountTone =
-            colKey === 'blocked'
-              ? 'bg-amber-100/85 text-amber-800'
-              : colKey === 'todo'
-                ? 'bg-blue-100/75 text-blue-700'
-                : 'bg-emerald-100/75 text-emerald-700';
           return (
             <section
               key={colKey}
@@ -432,12 +426,7 @@ export function BoardView() {
                       <span className="truncate text-[12.5px] font-semibold text-foreground">
                         {meta.label}
                       </span>
-                      <span
-                        className={cn(
-                          'rounded-full px-1.5 py-0.25 text-[11px] font-semibold tabular-nums',
-                          colCountTone
-                        )}
-                      >
+                      <span className="text-xs text-muted-foreground tabular-nums">
                         {items.length}
                       </span>
                     </div>
@@ -488,23 +477,16 @@ export function BoardView() {
                       item.cross_project && !item.cross_project.transferred
                     );
                     const isResolved = item.column === 'resolved';
-                    const isBlocked = item.column === 'blocked';
                     const hasFooter = Boolean(
                       targetPerson || item.resolved_by_user || firstEvidence
                     );
 
                     const deliverableToneClass =
                       firewallState === 'block'
-                        ? 'border-red-200/95 bg-red-50/75 text-red-950 hover:border-red-300 hover:bg-red-50'
-                        : firewallState === 'unreviewed'
-                          ? 'border-amber-200/85 bg-amber-50/55 text-amber-950 hover:border-amber-300 hover:bg-amber-50/85'
-                          : 'border-sky-200/80 bg-sky-50/50 text-slate-800 hover:border-sky-300 hover:bg-sky-50/90';
+                        ? 'border-red-200/90 bg-red-50/55 text-red-950 hover:border-red-300 hover:bg-red-50/85'
+                        : 'border-border/75 bg-muted/25 text-foreground/85 hover:border-foreground/25 hover:bg-muted/55';
                     const deliverableIconTone =
-                      firewallState === 'block'
-                        ? 'text-red-600'
-                        : firewallState === 'unreviewed'
-                          ? 'text-amber-600'
-                          : 'text-sky-600';
+                      firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
 
                     return (
                       <Card
@@ -519,12 +501,10 @@ export function BoardView() {
                         className={cn(
                           'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg shadow-2xs transition-all hover:shadow-xs',
                           isPendingCrossProject
-                            ? 'border-indigo-200/95 bg-white ring-1 ring-indigo-100/80 hover:border-indigo-300'
-                            : isBlocked
-                              ? 'border-border/75 border-l-[3px] border-l-amber-400/90 bg-white hover:border-foreground/20 hover:border-l-amber-500'
-                              : isResolved
-                                ? 'border-border/65 bg-white/80 hover:border-foreground/20 hover:bg-white'
-                                : 'border-border/75 bg-white hover:border-foreground/20'
+                            ? 'border-slate-300/90 bg-white hover:border-slate-400'
+                            : isResolved
+                              ? 'border-border/65 bg-white/80 hover:border-foreground/20 hover:bg-white'
+                              : 'border-border/75 bg-white hover:border-foreground/25'
                         )}
                       >
                         {item.cross_project && (
@@ -534,28 +514,16 @@ export function BoardView() {
                             className={cn(
                               'min-w-0 border-b px-3 py-2 text-[11px] space-y-1',
                               item.cross_project.transferred
-                                ? 'border-emerald-200/70 bg-emerald-50/55'
-                                : 'border-indigo-200/80 bg-indigo-50/85'
+                                ? 'border-border/70 bg-muted/35'
+                                : 'border-slate-200/90 bg-slate-100/80'
                             )}
                           >
                             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
                               <span
-                                className={cn(
-                                  'inline-flex shrink-0 items-center gap-1 font-semibold',
-                                  item.cross_project.transferred
-                                    ? 'text-emerald-800'
-                                    : 'text-indigo-800'
-                                )}
+                                className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground/90"
                                 title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
                               >
-                                <ArrowRightLeft
-                                  className={cn(
-                                    'size-3 shrink-0',
-                                    item.cross_project.transferred
-                                      ? 'text-emerald-600'
-                                      : 'text-indigo-600'
-                                  )}
-                                />
+                                <ArrowRightLeft className="size-3 shrink-0 text-slate-600" />
                                 <span>跨项目</span>
                               </span>
 
@@ -568,7 +536,7 @@ export function BoardView() {
                                     e.stopPropagation();
                                     void handleTransfer(item);
                                   }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[10.5px] font-medium text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-foreground px-2 py-0.5 text-[10.5px] font-medium text-background transition-colors hover:bg-foreground/85 disabled:opacity-50 cursor-pointer"
                                 >
                                   {isTransferring && (
                                     <Loader2 className="size-2.5 animate-spin" />
@@ -592,7 +560,7 @@ export function BoardView() {
                                         e.stopPropagation();
                                         selectProject(item.cross_project!.target_project_id);
                                       }}
-                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-emerald-700 hover:underline cursor-pointer"
+                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-foreground/80 hover:underline cursor-pointer"
                                     >
                                       <span>前往</span>
                                       <ExternalLink className="size-2.5 shrink-0" />
@@ -605,12 +573,7 @@ export function BoardView() {
                             {(crossTargetProject || item.cross_project.reason) && (
                               <p
                                 title={item.cross_project.reason || crossTargetProject?.name}
-                                className={cn(
-                                  'truncate text-[10.5px] font-medium leading-snug',
-                                  item.cross_project.transferred
-                                    ? 'text-emerald-900/80'
-                                    : 'text-indigo-900/85'
-                                )}
+                                className="truncate text-[10.5px] leading-snug text-muted-foreground"
                               >
                                 {crossTargetProject
                                   ? `${item.cross_project.target_project_id} · ${crossTargetProject.name}`
@@ -688,9 +651,9 @@ export function BoardView() {
                             <div className="min-w-0">
                               <span
                                 title={`DDL ${item.deadline}`}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-amber-200/90 bg-amber-50/90 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 tabular-nums"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11px] font-medium text-amber-800/90 tabular-nums"
                               >
-                                <CalendarClock className="size-3 shrink-0 text-amber-600" />
+                                <CalendarClock className="size-3 shrink-0 text-amber-600/90" />
                                 <span className="min-w-0 truncate">{item.deadline}</span>
                               </span>
                             </div>
@@ -749,23 +712,23 @@ export function BoardView() {
                           )}
 
                           {isResolved && item.resolution_note && (
-                            <div className="rounded-r-md border-l-[3px] border-emerald-500/70 bg-emerald-50/45 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
+                            <div className="rounded-r-md border-l-2 border-emerald-600/35 bg-muted/40 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
                               <p className="line-clamp-2 break-words">
-                                <span className="font-medium text-emerald-900/85">解决说明：</span>
+                                <span className="font-medium text-foreground/75">解决说明：</span>
                                 {item.resolution_note}
                               </p>
                             </div>
                           )}
 
                           {hasFooter && (
-                            <div className="flex min-w-0 items-center justify-between gap-1.5 pt-0.5">
-                              <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                            <div className="flex min-w-0 items-center justify-between gap-1.5 border-t border-border/45 pt-2">
+                              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                                 {targetPerson && (
                                   <span
                                     title={targetPerson.name}
-                                    className="inline-flex min-w-0 items-center gap-1 rounded-md bg-slate-100/90 px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
+                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] font-medium text-foreground/75"
                                   >
-                                    <User className="size-2.5 shrink-0 text-slate-500" />
+                                    <User className="size-3 shrink-0 text-muted-foreground/80" />
                                     <span className="min-w-0 truncate">{targetPerson.name}</span>
                                   </span>
                                 )}
@@ -773,7 +736,7 @@ export function BoardView() {
                                   <span
                                     data-testid={`user-locked-${item.id}`}
                                     title="人工锁定"
-                                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700"
+                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-700/90"
                                   >
                                     <Lock className="size-2.5 shrink-0" />
                                     <span>已锁定</span>
@@ -794,9 +757,9 @@ export function BoardView() {
                                       quote: firstEvidence.quote,
                                     });
                                   }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-amber-50/80 hover:text-amber-900 cursor-pointer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                                 >
-                                  <Quote className="size-2.5 shrink-0 text-amber-600/80" />
+                                  <Quote className="size-2.5 shrink-0 text-muted-foreground/80" />
                                   <span>
                                     {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
                                   </span>
