@@ -522,8 +522,10 @@ export function ProjectCardView() {
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-foreground">{cu.field}</span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words text-xs font-semibold text-foreground">
+                        {cu.field}
+                      </span>
                       {cu.status === 'pending' ? (
                         <Badge variant="warning">待拍板</Badge>
                       ) : cu.status === 'confirmed' ? (
@@ -919,12 +921,14 @@ export function ProjectCardView() {
                     </div>
                   ) : (
                     <>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-foreground">{ws.title}</span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                          <span className="min-w-0 break-words text-xs font-semibold text-foreground">
+                            {ws.title}
+                          </span>
                           <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1">
                           <Button
                             variant="ghost"
                             size="icon-xs"
@@ -1315,9 +1319,11 @@ export function ProjectCardView() {
                   ) : (
                     <>
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-start gap-2">
+                        <div className="flex min-w-0 flex-1 items-start gap-2">
                           <RuleLevelBadge level={rule.level} />
-                          <span className="leading-relaxed text-foreground">{rule.content}</span>
+                          <span className="min-w-0 flex-1 leading-relaxed text-foreground break-words">
+                            {rule.content}
+                          </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
                           <Button

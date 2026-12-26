@@ -400,7 +400,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
             className="min-h-[380px] h-full font-mono text-xs leading-relaxed resize-none"
           />
         ) : (
-          <MarkdownContent content={serverContent} />
+          <MarkdownContent content={serverContent} className="prose-preserve-breaks" />
         )}
       </div>
     </div>

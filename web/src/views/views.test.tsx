@@ -2020,6 +2020,12 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     ).not.toBeNull();
     expect(container.querySelector('[data-testid="person-card-person-he"]')).toBeNull();
 
+    const personRedlineBadge = Array.from(
+      container.querySelectorAll('[data-testid="people-detail-pane"] [data-slot="badge"]')
+    ).find((el) => el.textContent?.includes('REDLINE'));
+    expect(personRedlineBadge).toBeDefined();
+    expect(personRedlineBadge?.className).toContain('shrink-0');
+
     // Selecting second person switches right detail pane
     const heItem = container.querySelector(
       '[data-testid="person-list-item-person-he"]'
@@ -2032,5 +2038,64 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(
       container.querySelector('[data-testid="people-detail-pane"]')?.textContent
     ).toContain('分项粗估回复.md');
+  });
+
+  it('opens board detail when clicking card body, preserves inner button propagation guards, uses 已解决 copy, and prevents REDLINE shrinking', async () => {
+    state.board.items.push({
+      id: 'bi-resolved-note',
+      title: '确认周四短会是否需要到场',
+      description: '已由业主回复确认。',
+      column: 'resolved',
+      resolution_note: '邱主任微信确认无需前往，只需周三下午前直发资料清单即可。',
+      raised_evidence: [{ source_path: 'sources/note.md', quote: '实际水深尚未核实' }],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const resolvedCol = container.querySelector('[data-testid="board-column-resolved"]')!;
+    expect(resolvedCol.textContent).toContain('已解决');
+    expect(resolvedCol.textContent).not.toContain('已消解');
+    expect(resolvedCol.textContent).toContain('解决说明：');
+
+    const resolvedCard = container.querySelector('[data-testid="board-card-bi-resolved-note"]')!;
+    const noteParagraph = Array.from(resolvedCard.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('解决说明：')
+    );
+    expect(noteParagraph?.className).toContain('line-clamp-2');
+    expect(noteParagraph?.parentElement?.className).not.toContain('line-clamp-2');
+
+    // Clicking card description body opens BoardItemPeekPanel
+    const blockedCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const cardDesc = blockedCard.querySelector('p') as HTMLParagraphElement;
+    await act(async () => {
+      cardDesc.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')?.textContent).toContain(
+      '核实进水口真实水深'
+    );
+
+    // Clicking inner evidence button opens evidence viewer instead of BoardItemPeekPanel
+    const quoteTrigger = blockedCard.querySelector(
+      '[data-testid="evidence-quote-trigger"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      quoteTrigger.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="source-quote-viewer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')).toBeNull();
+
+    // REDLINE badge in ProjectCardView carries shrink-0 so long rules never clip it
+    await clickNavTab(container, '项目卡');
+    const redlineBadge = Array.from(
+      container.querySelectorAll('[data-testid="guardrails-section"] [data-slot="badge"]')
+    ).find((el) => el.textContent?.includes('REDLINE'));
+    expect(redlineBadge).toBeDefined();
+    expect(redlineBadge?.className).toContain('shrink-0');
   });
 });

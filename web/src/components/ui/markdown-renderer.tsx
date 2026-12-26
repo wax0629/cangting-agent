@@ -6,5 +6,18 @@ export interface MarkdownRendererProps {
 }
 
 export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
-  return <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>;
+  return (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        table: ({ children, ...props }) => (
+          <div className="prose-table-wrap workbench-scroll">
+            <table {...props}>{children}</table>
+          </div>
+        ),
+      }}
+    >
+      {content}
+    </Markdown>
+  );
 }

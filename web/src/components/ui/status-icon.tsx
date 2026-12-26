@@ -58,7 +58,7 @@ export function StatusIcon({
       height={size}
       viewBox="0 0 14 14"
       fill="none"
-      aria-label="已消解"
+      aria-label="已解决"
       className={cn('shrink-0', className)}
     >
       <circle cx="7" cy="7" r="6.25" fill="#059669" />

@@ -198,7 +198,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
           const mergedTargetPerson = mergeScalar('targetPersonId', '跟进对象');
           const mergedDeadline = mergeScalar('deadline', '截止时间');
           const mergedDeliverable = mergeScalar('deliverablePath', '关联草稿');
-          const mergedResolutionNote = mergeScalar('resolutionNote', '消解说明');
+          const mergedResolutionNote = mergeScalar('resolutionNote', '解决说明');
 
           let mergedColumn: BoardColumn = latest.column;
           let mergedResolvedByUser = latest.resolved_by_user;
@@ -567,7 +567,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
 
             {form.column === 'resolved' && item.column !== 'resolved' && (
               <p className="rounded bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
-                移入「已消解」后将自动挂上人工锁定标记，后续 AI 同步不会误将其退回待办。
+                移入「已解决」后将自动挂上人工锁定标记，后续 AI 同步不会误将其退回待办。
               </p>
             )}
 
@@ -608,7 +608,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
 
             <div className="space-y-1">
               <label htmlFor="edit-board-note" className="text-xs font-medium text-foreground">
-                消解说明（选填）
+                解决说明（选填）
               </label>
               <Textarea
                 id="edit-board-note"
@@ -733,7 +733,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
 
             {item.resolution_note && (
               <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground space-y-1">
-                <div className="text-[11px] font-medium text-muted-foreground">消解说明</div>
+                <div className="text-[11px] font-medium text-muted-foreground">解决说明</div>
                 <p className="leading-relaxed whitespace-pre-wrap">{item.resolution_note}</p>
               </div>
             )}
@@ -830,7 +830,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
             {item.resolved_evidence && item.resolved_evidence.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-muted-foreground">
-                  消解依据 ({item.resolved_evidence.length})
+                  解决依据 ({item.resolved_evidence.length})
                 </div>
                 <div className="space-y-1.5">
                   {item.resolved_evidence.map((ev, idx) => (
