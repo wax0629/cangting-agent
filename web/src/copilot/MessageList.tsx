@@ -426,20 +426,28 @@ export function MessageList({
         ref={scrollRef}
         onScroll={handleScroll}
         data-testid="copilot-message-list"
-        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 workbench-scroll"
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-3 workbench-scroll"
       >
-        <div ref={contentRef} className="space-y-3 pb-8">
+        <div
+          ref={contentRef}
+          className={cn(
+            'space-y-3',
+            !hasTimelineContent ? 'flex min-h-full flex-col justify-center pb-4' : 'pb-8'
+          )}
+        >
         {!hasTimelineContent ? (
-          <div className="rounded-xl border border-dashed border-border bg-muted/25 p-4 text-xs text-muted-foreground space-y-2">
-            <div className="flex items-center gap-2 font-medium text-foreground">
-              <div className="flex size-6 items-center justify-center rounded-md bg-brand-soft text-brand">
-                <Sparkles className="size-3.5" />
-              </div>
-              <span>{projectName ? `「${projectName}」AI 销售助手已就绪` : '项目常驻 AI 助手已就绪'}</span>
+          <div className="mx-auto max-w-[260px] py-8 text-center space-y-2.5">
+            <div className="mx-auto flex size-9 items-center justify-center rounded-xl border border-border/80 bg-muted/40 text-foreground/75">
+              <Sparkles className="size-4" />
             </div>
-            <p className="leading-relaxed">
-              可直接粘贴客户最新微信、追问项目卡与看板优先级，或让助手起草并自动过审对外话术与交付文档。
-            </p>
+            <div className="space-y-1">
+              <p className="text-[13px] font-semibold text-foreground">
+                {projectName ? `「${projectName}」助手已就绪` : '项目常驻 AI 助手已就绪'}
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                可直接粘贴客户最新微信、追问项目卡与看板优先级，或起草并自动过审对外话术与交付文档。
+              </p>
+            </div>
           </div>
         ) : (
           <>
