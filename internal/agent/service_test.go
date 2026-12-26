@@ -511,20 +511,20 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 			refs = append(refs, m.Ref)
 		}
 		wantRefs := []string{
+			"gemini/gemini-helium",
 			"gemini/gemini-4-neon",
 			"gemini/gemini-4-carbon",
-			"gemini/gemini-helium",
-			"deepseek/deepseek-chat",
-			"deepseek/deepseek-reasoner",
+			"deepseek/deepseek-flash",
+			"deepseek/deepseek-v4-pro",
 		}
 		if !slices.Equal(refs, wantRefs) {
 			t.Fatalf("ListModels refs = %v, want %v", refs, wantRefs)
 		}
-		if svc.DefaultModel() != "gemini/gemini-4-neon" {
-			t.Fatalf("DefaultModel = %q, want gemini/gemini-4-neon", svc.DefaultModel())
+		if svc.DefaultModel() != "gemini/gemini-helium" {
+			t.Fatalf("DefaultModel = %q, want gemini/gemini-helium", svc.DefaultModel())
 		}
-		if svc.FirewallModel() != "gemini/gemini-4-neon" {
-			t.Fatalf("FirewallModel = %q, want gemini/gemini-4-neon", svc.FirewallModel())
+		if svc.FirewallModel() != "gemini/gemini-helium" {
+			t.Fatalf("FirewallModel = %q, want gemini/gemini-helium", svc.FirewallModel())
 		}
 		if svc.Reviewer() == nil {
 			t.Fatalf("expected non-nil firewall reviewer when model provider is configured")
@@ -534,25 +534,28 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal models: %v", err)
 		}
-		for _, secret := range []string{"test-gemini-secret-key", "test-deepseek-secret-key", "gemini-2.5"} {
+		for _, secret := range []string{"test-gemini-secret-key", "test-deepseek-secret-key", "gemini-2.5", "deepseek-chat"} {
 			if strings.Contains(string(rawJSON), secret) {
 				t.Fatalf("ListModels JSON unexpectedly contains %q", secret)
 			}
 		}
 
-		updated, err := svc.SetProjectModel(ctx, "CT-26114", "deepseek/deepseek-reasoner")
+		updated, err := svc.SetProjectModel(ctx, "CT-26114", "deepseek/deepseek-flash")
 		if err != nil {
 			t.Fatalf("SetProjectModel: %v", err)
 		}
-		if updated.ActiveModel != "deepseek/deepseek-reasoner" {
-			t.Fatalf("updated ActiveModel = %q, want deepseek/deepseek-reasoner", updated.ActiveModel)
+		if updated.ActiveModel != "deepseek/deepseek-flash" {
+			t.Fatalf("updated ActiveModel = %q, want deepseek/deepseek-flash", updated.ActiveModel)
+		}
+		if updated.ThinkingLevel != model.ThinkingLevelHigh {
+			t.Fatalf("updated ThinkingLevel = %q, want %q", updated.ThinkingLevel, model.ThinkingLevelHigh)
 		}
 		view, err := svc.GetProjectSessionView(ctx, "CT-26114")
 		if err != nil {
 			t.Fatalf("GetProjectSessionView: %v", err)
 		}
-		if view.ActiveModel != "deepseek/deepseek-reasoner" {
-			t.Fatalf("view ActiveModel = %q, want deepseek/deepseek-reasoner", view.ActiveModel)
+		if view.ActiveModel != "deepseek/deepseek-flash" {
+			t.Fatalf("view ActiveModel = %q, want deepseek/deepseek-flash", view.ActiveModel)
 		}
 
 		for _, badRef := range []string{"", "gemini/gemini-2.5-pro", "openai/gpt-4o"} {
@@ -566,7 +569,7 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 		dir := svcTestInitSeedDir(t)
 		env := map[string]string{
 			EnvDeepSeekAPIKey: "ds-key",
-			EnvFirewallModel:  "deepseek/deepseek-reasoner",
+			EnvFirewallModel:  "deepseek/deepseek-v4-pro",
 		}
 		svc, err := NewService(context.Background(), Config{
 			DataDir: dir,
@@ -580,11 +583,11 @@ func TestServiceModelRegistryDualProvidersAndModelSwitching(t *testing.T) {
 		}
 		defer func() { _ = svc.Close() }()
 
-		if svc.DefaultModel() != DefaultDeepSeekModelRef {
-			t.Fatalf("DefaultModel = %q, want %q", svc.DefaultModel(), DefaultDeepSeekModelRef)
+		if svc.DefaultModel() != "deepseek/deepseek-flash" {
+			t.Fatalf("DefaultModel = %q, want deepseek/deepseek-flash", svc.DefaultModel())
 		}
-		if svc.FirewallModel() != "deepseek/deepseek-reasoner" {
-			t.Fatalf("FirewallModel = %q, want deepseek/deepseek-reasoner", svc.FirewallModel())
+		if svc.FirewallModel() != "deepseek/deepseek-v4-pro" {
+			t.Fatalf("FirewallModel = %q, want deepseek/deepseek-v4-pro", svc.FirewallModel())
 		}
 	})
 

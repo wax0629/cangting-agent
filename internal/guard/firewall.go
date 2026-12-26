@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	firewallDefaultMaxOutputTokens = 2048
+	// Shared budget covers internal reasoning tokens plus structured multi-rule checks JSON on thinking models.
+	firewallDefaultMaxOutputTokens = 16384
 	firewallMetadataPurpose        = "firewall_review"
 	firewallFallbackViolationRule  = "firewall_verdict"
 	firewallCompanyManualScopedID  = "company:manual"

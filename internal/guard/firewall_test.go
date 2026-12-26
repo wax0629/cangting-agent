@@ -33,7 +33,7 @@ func (p *reviewCaptureProvider) Stream(ctx context.Context, req *model.GenerateR
 func reviewTestModelSpec() model.ModelSpec {
 	return model.ModelSpec{
 		Provider: "replay",
-		Model:    "gemini-2.5-pro",
+		Model:    "gemini-helium",
 		WireAPI:  model.WireAPIGoogleGemini,
 	}
 }
@@ -242,8 +242,8 @@ func TestModelReviewerZeroHistoryIsolation(t *testing.T) {
 		t.Fatalf("len(calls) = %d, want 1", len(calls))
 	}
 	req := calls[0].Request
-	if req.Model.Model != "gemini-2.5-pro" {
-		t.Fatalf("req.Model.Model = %q, want gemini-2.5-pro", req.Model.Model)
+	if req.Model.Model != "gemini-helium" {
+		t.Fatalf("req.Model.Model = %q, want gemini-helium", req.Model.Model)
 	}
 	if len(req.Tools) != 0 {
 		t.Fatalf("expected zero tools mounted, got %d", len(req.Tools))
