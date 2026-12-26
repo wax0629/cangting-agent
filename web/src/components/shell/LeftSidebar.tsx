@@ -218,7 +218,7 @@ export function LeftSidebar() {
                         <TooltipContent side="right">
                           <div className="font-medium">{proj.name}</div>
                           <div className="opacity-80">
-                            {proj.id} · {proj.client_org} · {proj.stage}
+                            {proj.client_org} · {proj.stage}
                           </div>
                         </TooltipContent>
                       </Tooltip>
@@ -246,9 +246,7 @@ export function LeftSidebar() {
                       </TooltipTrigger>
                       <TooltipContent side="right" className="max-w-60 space-y-0.5">
                         <div className="font-medium">{proj.name}</div>
-                        <div className="text-[11px] opacity-85">
-                          {proj.id} · {proj.stage}
-                        </div>
+                        <div className="text-[11px] opacity-85">{proj.stage}</div>
                         <div className="text-[11px] opacity-75">{proj.client_org}</div>
                       </TooltipContent>
                     </Tooltip>
@@ -504,7 +502,7 @@ function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>新建跟进项目</DialogTitle>
           <DialogDescription>
-            创建空白销售项目工作区；项目编号留空将自动按 CT-XXXXX 递增生成。
+            创建空白销售项目工作区，方便沉淀拜访记录、干系人档案与推进事项。
           </DialogDescription>
         </DialogHeader>
 

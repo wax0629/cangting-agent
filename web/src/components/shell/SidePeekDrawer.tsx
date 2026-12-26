@@ -30,19 +30,19 @@ function getPeekHeader(target: SidePeekTarget): {
     case 'deliverable':
       return {
         title: '交付草稿审校',
-        subtitle: target.path,
+        subtitle: pathBasename(target.path),
         icon: <FileCheck2 className="size-3.5 text-foreground/80" />,
       };
     case 'company_manual':
       return {
         title: '沧汀产品与业务手册',
-        subtitle: 'company/product-manual.md',
+        subtitle: '公司标准口径与服务边界',
         icon: <BookOpen className="size-3.5 text-foreground/80" />,
       };
     case 'agent_md':
       return {
         title: '项目记忆与守则',
-        subtitle: 'AGENT.md',
+        subtitle: '项目长期记忆与跟进纪要',
         icon: <Brain className="size-3.5 text-foreground/80" />,
       };
     case 'board_item':

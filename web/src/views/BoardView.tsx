@@ -905,7 +905,7 @@ export function BoardView() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label htmlFor="new-board-ddl" className="text-xs font-medium text-foreground">
-                  截止时间 DDL（选填）
+                  截止时间（选填）
                 </label>
                 <Input
                   id="new-board-ddl"

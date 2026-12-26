@@ -12,6 +12,7 @@ import type {
   ProjectListResponse,
 } from '../api/types';
 import { App } from '../App';
+import { humanizeBusinessText } from './viewShared';
 
 class MockEventSource {
   static CONNECTING = 0;
@@ -347,6 +348,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    window.localStorage.clear();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     MockEventSource.instances = [];
     vi.stubGlobal('EventSource', MockEventSource);
@@ -2099,5 +2101,110 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     ).find((el) => el.textContent?.includes('REDLINE'));
     expect(redlineBadge).toBeDefined();
     expect(redlineBadge?.className).toContain('shrink-0');
+  });
+
+  it('humanizes leaked backend status tokens in read-only card updates without mangling English words', async () => {
+    expect(
+      humanizeBusinessText(
+        '大坝复查（active，计划内优先推进）与缠绕物清理（needs_eval，先探明工况并经研发评估）'
+      )
+    ).toBe('大坝复查（推进中，计划内优先推进）与缠绕物清理（待评估，先探明工况并经研发评估）');
+    expect(
+      humanizeBusinessText(
+        '南渡桥暂缓（on_hold），列为 `on_hold`，选配（`optional`），标记 `cross_project`'
+      )
+    ).toBe('南渡桥暂缓，列为 暂缓，选配（可选跟进），标记 跨项目');
+    expect(humanizeBusinessText('interactive Python API active client')).toBe(
+      'interactive Python API active client'
+    );
+
+    state.project.card_updates[0].new_value =
+      '大坝迎水面复查（active，优先推进）与进水口清理（needs_eval，待研发评估）';
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    await clickNavTab(container, '项目卡');
+    const updateCard = container.querySelector('[data-testid="card-update-cu-budget"]');
+    expect(updateCard?.textContent).toContain('推进中，优先推进');
+    expect(updateCard?.textContent).toContain('待评估，待研发评估');
+    expect(updateCard?.textContent).not.toContain('needs_eval');
+    expect(updateCard?.textContent).not.toContain('active');
+  });
+
+  it('collapses and expands inner left panels in PeopleView and DocsView while preserving quick switching', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    // 1. PeopleView collapse & quick-switch pills
+    await clickNavTab(container, '人物');
+    expect(container.querySelector('[data-testid="people-directory"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="people-collapsed-bar"]')).toBeNull();
+
+    const collapsePeopleBtn = container.querySelector(
+      '[data-testid="collapse-people-directory-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      collapsePeopleBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="people-directory"]')).toBeNull();
+    expect(container.querySelector('[data-testid="people-collapsed-bar"]')).not.toBeNull();
+
+    const hePill = container.querySelector(
+      '[data-testid="person-pill-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      hePill.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="person-card-person-he"]')).not.toBeNull();
+
+    const expandPeopleBtn = container.querySelector(
+      '[data-testid="expand-people-directory-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      expandPeopleBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="people-directory"]')).not.toBeNull();
+
+    // 2. DocsView collapse & quick-switch select
+    await clickNavTab(container, '资料');
+    expect(container.querySelector('[data-testid="docs-tree"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="docs-collapsed-bar"]')).toBeNull();
+
+    const collapseDocsBtn = container.querySelector(
+      '[data-testid="collapse-docs-tree-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      collapseDocsBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="docs-tree"]')).toBeNull();
+    expect(container.querySelector('[data-testid="docs-collapsed-bar"]')).not.toBeNull();
+
+    const quickSwitcher = container.querySelector(
+      '[data-testid="docs-quick-switcher"]'
+    ) as HTMLSelectElement;
+    await act(async () => {
+      quickSwitcher.value = 'source::sources/2026-12-22_现场录音转写.md';
+      quickSwitcher.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushUi(40);
+    expect(container.querySelector('[data-testid="source-doc-editor"]')).not.toBeNull();
+
+    const expandDocsBtn = container.querySelector(
+      '[data-testid="expand-docs-tree-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      expandDocsBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="docs-tree"]')).not.toBeNull();
   });
 });

@@ -6,6 +6,8 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Pencil,
   Plus,
@@ -29,6 +31,9 @@ import {
   MarkdownContent,
   Select,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   getFirewallBadgeState,
 } from '../components/ui';
 import { cn, formatFileSize, formatTimestamp, pathBasename } from '../lib/utils';
@@ -409,9 +414,20 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
   );
 }
 
+const DOCS_TREE_COLLAPSED_KEY = 'cangting.docsTreeCollapsed';
+
+function readStoredCollapse(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * DocsView: Plane Pages style two-pane workspace with Sources & recipient-grouped Deliverables tree,
- * inline Markdown preview/source editor, shared firewall review header, and 409 anti-broken-link alerts.
+ * DocsView: Plane Pages style two-pane workspace with collapsible Sources & recipient-grouped
+ * Deliverables tree, inline Markdown preview/source editor, shared firewall review header,
+ * and 409 anti-broken-link alerts.
  */
 export function DocsView() {
   const {
@@ -422,7 +438,19 @@ export function DocsView() {
     pushToast,
   } = useWorkbench();
 
+  const [treeCollapsed, setTreeCollapsed] = React.useState<boolean>(() =>
+    readStoredCollapse(DOCS_TREE_COLLAPSED_KEY)
+  );
   const [selected, setSelected] = React.useState<SelectedDoc | null>(null);
+
+  const toggleTree = React.useCallback((next: boolean) => {
+    setTreeCollapsed(next);
+    try {
+      window.localStorage.setItem(DOCS_TREE_COLLAPSED_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage failures in restricted environments.
+    }
+  }, []);
 
   const [newDelivOpen, setNewDelivOpen] = React.useState(false);
   const [newDelivBucket, setNewDelivBucket] = React.useState('_shared');
@@ -514,7 +542,7 @@ export function DocsView() {
     );
     if (existing) {
       setCreateDelivError(
-        `该目录下已存在同名草稿 ${existing.rel_path}，请更换文件名，或直接在左侧文档树打开原草稿编辑。`
+        `该目录下已存在同名草稿「${pathBasename(existing.rel_path)}」，请更换文件名，或直接在目录中打开原草稿编辑。`
       );
       return;
     }
@@ -529,7 +557,7 @@ export function DocsView() {
       pushToast({
         tone: 'success',
         title: '已新建交付草稿',
-        description: `${relPath}（建议点击「重新过审」校验合规边界）`,
+        description: `${pathBasename(relPath)}（建议点击「重新过审」校验合规边界）`,
       });
     } catch (err) {
       setCreateDelivError(formatErrorMessage(err));
@@ -538,157 +566,281 @@ export function DocsView() {
     }
   };
 
+  const openNewDelivDialog = () => {
+    setNewDelivBucket(projectDetail.people.people[0]?.id ?? '_shared');
+    setNewDelivName('');
+    setNewDelivContent('');
+    setCreateDelivError(null);
+    setNewDelivOpen(true);
+  };
+
   const selectedSourceEntry =
     selected?.kind === 'source'
       ? projectDetail.sources.find((s) => s.rel_path === selected.path)
       : undefined;
+
+  const totalDocsCount = projectDetail.sources.length + projectDetail.deliverables.length;
 
   return (
     <div
       data-testid="docs-view"
       className="flex h-full min-h-0 flex-col md:flex-row overflow-hidden"
     >
-      {/* Left Document Tree */}
-      <aside
-        data-testid="docs-tree"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-64 md:border-b-0 md:border-r"
-      >
-        <div className="flex-1 space-y-4 overflow-y-auto p-3 workbench-scroll">
-          {/* Sources group */}
-          <section className="space-y-1.5">
-            <div className="flex items-center justify-between gap-1 px-1">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <FolderOpen className="size-3.5" />
-                原始资料 ({projectDetail.sources.length})
+      {/* Left Document Tree (collapsible) */}
+      {!treeCollapsed && (
+        <aside
+          data-testid="docs-tree"
+          className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/70 bg-muted/20 md:max-h-none md:w-[236px] md:border-b-0 md:border-r"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
+            <span className="truncate text-xs font-semibold text-foreground">
+              资料目录
+              <span className="ml-1 text-[11px] font-normal text-muted-foreground tabular-nums">
+                ({totalDocsCount})
               </span>
-              <button
-                type="button"
-                onClick={() => setAddSourceModalOpen(true)}
-                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-              >
-                <Plus className="size-3" />
-                添加资料
-              </button>
-            </div>
+            </span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  data-testid="collapse-docs-tree-btn"
+                  aria-label="收起资料目录"
+                  onClick={() => toggleTree(true)}
+                >
+                  <PanelLeftClose className="size-3.5 text-muted-foreground" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="right">收起资料目录</TooltipContent>
+            </Tooltip>
+          </div>
 
-            {projectDetail.sources.length === 0 ? (
-              <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无原始资料</p>
-            ) : (
-              <div className="space-y-0.5">
-                {projectDetail.sources.map((entry) => {
-                  const active =
-                    selected?.kind === 'source' && selected.path === entry.rel_path;
-                  return (
-                    <button
-                      key={entry.rel_path}
-                      type="button"
-                      data-testid={`doc-tree-item-${entry.rel_path}`}
-                      onClick={() => setSelected({ kind: 'source', path: entry.rel_path })}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
-                        active
-                          ? 'bg-accent font-medium text-foreground'
-                          : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
-                      )}
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-1.5">
-                        <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{pathBasename(entry.rel_path)}</span>
-                      </span>
-                      <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                        {entry.lines}行
-                      </span>
-                    </button>
-                  );
-                })}
+          <div className="flex-1 space-y-4 overflow-y-auto p-3 workbench-scroll">
+            {/* Sources group */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1 px-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                  <FolderOpen className="size-3.5" />
+                  原始资料 ({projectDetail.sources.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddSourceModalOpen(true)}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                >
+                  <Plus className="size-3" />
+                  添加资料
+                </button>
               </div>
-            )}
-          </section>
 
-          {/* Deliverables grouped by person */}
-          <section className="space-y-2 border-t border-border/70 pt-3">
-            <div className="flex items-center justify-between gap-1 px-1">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <FileCheck2 className="size-3.5" />
-                交付草稿 ({projectDetail.deliverables.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewDelivBucket(projectDetail.people.people[0]?.id ?? '_shared');
-                  setNewDelivName('');
-                  setNewDelivContent('');
-                  setCreateDelivError(null);
-                  setNewDelivOpen(true);
-                }}
-                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-              >
-                <FilePlus2 className="size-3" />
-                新建
-              </button>
-            </div>
+              {projectDetail.sources.length === 0 ? (
+                <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无原始资料</p>
+              ) : (
+                <div className="space-y-0.5">
+                  {projectDetail.sources.map((entry) => {
+                    const active =
+                      selected?.kind === 'source' && selected.path === entry.rel_path;
+                    return (
+                      <button
+                        key={entry.rel_path}
+                        type="button"
+                        data-testid={`doc-tree-item-${entry.rel_path}`}
+                        onClick={() => setSelected({ kind: 'source', path: entry.rel_path })}
+                        className={cn(
+                          'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                          active
+                            ? 'bg-accent font-medium text-foreground'
+                            : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                        )}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{pathBasename(entry.rel_path)}</span>
+                        </span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                          {entry.lines}行
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
-            {sortedBuckets.length === 0 ? (
-              <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无交付草稿</p>
-            ) : (
-              <div className="space-y-2.5">
-                {sortedBuckets.map((bucket) => {
-                  const entries = deliverableGroups.get(bucket) ?? [];
-                  const person = bucket !== '_shared' ? peopleById.get(bucket) : undefined;
-                  const groupLabel =
-                    bucket === '_shared'
-                      ? '公共共享'
-                      : person
-                        ? person.name
-                        : bucket;
-
-                  return (
-                    <div key={bucket} className="space-y-1">
-                      <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium text-muted-foreground">
-                        <Users className="size-3 shrink-0" />
-                        <span className="truncate">{groupLabel}</span>
-                      </div>
-                      <div className="space-y-0.5 pl-1">
-                        {entries.map((entry) => {
-                          const active =
-                            selected?.kind === 'deliverable' &&
-                            selected.path === entry.rel_path;
-                          const audit = projectDetail.audits.records[entry.rel_path];
-                          return (
-                            <button
-                              key={entry.rel_path}
-                              type="button"
-                              data-testid={`doc-tree-item-${entry.rel_path}`}
-                              onClick={() =>
-                                setSelected({ kind: 'deliverable', path: entry.rel_path })
-                              }
-                              className={cn(
-                                'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
-                                active
-                                  ? 'bg-accent font-medium text-foreground'
-                                  : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
-                              )}
-                            >
-                              <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate">{pathBasename(entry.rel_path)}</span>
-                              </span>
-                              <AuditStatusDot audit={audit} />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+            {/* Deliverables grouped by person */}
+            <section className="space-y-2 border-t border-border/70 pt-3">
+              <div className="flex items-center justify-between gap-1 px-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                  <FileCheck2 className="size-3.5" />
+                  交付草稿 ({projectDetail.deliverables.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={openNewDelivDialog}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                >
+                  <FilePlus2 className="size-3" />
+                  新建
+                </button>
               </div>
-            )}
-          </section>
-        </div>
-      </aside>
+
+              {sortedBuckets.length === 0 ? (
+                <p className="px-2 py-2 text-[11px] text-muted-foreground">暂无交付草稿</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {sortedBuckets.map((bucket) => {
+                    const entries = deliverableGroups.get(bucket) ?? [];
+                    const person = bucket !== '_shared' ? peopleById.get(bucket) : undefined;
+                    const groupLabel =
+                      bucket === '_shared'
+                        ? '公共共享'
+                        : person
+                          ? person.name
+                          : bucket;
+
+                    return (
+                      <div key={bucket} className="space-y-1">
+                        <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium text-muted-foreground">
+                          <Users className="size-3 shrink-0" />
+                          <span className="truncate">{groupLabel}</span>
+                        </div>
+                        <div className="space-y-0.5 pl-1">
+                          {entries.map((entry) => {
+                            const active =
+                              selected?.kind === 'deliverable' &&
+                              selected.path === entry.rel_path;
+                            const audit = projectDetail.audits.records[entry.rel_path];
+                            return (
+                              <button
+                                key={entry.rel_path}
+                                type="button"
+                                data-testid={`doc-tree-item-${entry.rel_path}`}
+                                onClick={() =>
+                                  setSelected({ kind: 'deliverable', path: entry.rel_path })
+                                }
+                                className={cn(
+                                  'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                                  active
+                                    ? 'bg-accent font-medium text-foreground'
+                                    : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                                )}
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                                  <span className="truncate">{pathBasename(entry.rel_path)}</span>
+                                </span>
+                                <AuditStatusDot audit={audit} />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </aside>
+      )}
 
       {/* Right Document Pane */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+        {treeCollapsed && (
+          <div
+            data-testid="docs-collapsed-bar"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-1.5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid="expand-docs-tree-btn"
+                    aria-label="展开资料目录"
+                    onClick={() => toggleTree(false)}
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                  >
+                    <PanelLeftOpen className="size-3.5" />
+                    <span>目录</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">展开左侧资料目录</TooltipContent>
+              </Tooltip>
+
+              <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/70" />
+
+              {totalDocsCount > 0 ? (
+                <Select
+                  size="xs"
+                  aria-label="快速切换文档"
+                  data-testid="docs-quick-switcher"
+                  containerClassName="min-w-0 max-w-sm flex-1"
+                  value={selected ? `${selected.kind}::${selected.path}` : ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw.startsWith('source::')) {
+                      setSelected({ kind: 'source', path: raw.slice('source::'.length) });
+                    } else if (raw.startsWith('deliverable::')) {
+                      setSelected({
+                        kind: 'deliverable',
+                        path: raw.slice('deliverable::'.length),
+                      });
+                    }
+                  }}
+                >
+                  {projectDetail.sources.length > 0 && (
+                    <optgroup label="原始资料">
+                      {projectDetail.sources.map((entry) => (
+                        <option key={entry.rel_path} value={`source::${entry.rel_path}`}>
+                          {pathBasename(entry.rel_path)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {sortedBuckets.map((bucket) => {
+                    const entries = deliverableGroups.get(bucket) ?? [];
+                    const person = bucket !== '_shared' ? peopleById.get(bucket) : undefined;
+                    const groupLabel =
+                      bucket === '_shared'
+                        ? '交付草稿 · 公共共享'
+                        : `交付草稿 · ${person ? person.name : bucket}`;
+                    return (
+                      <optgroup key={bucket} label={groupLabel}>
+                        {entries.map((entry) => (
+                          <option
+                            key={entry.rel_path}
+                            value={`deliverable::${entry.rel_path}`}
+                          >
+                            {pathBasename(entry.rel_path)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
+                </Select>
+              ) : (
+                <span className="text-xs text-muted-foreground">暂无资料或交付草稿</span>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="xxs"
+                onClick={() => setAddSourceModalOpen(true)}
+              >
+                <Plus className="size-3" />
+                添加资料
+              </Button>
+              <Button variant="outline" size="xxs" onClick={openNewDelivDialog}>
+                <FilePlus2 className="size-3" />
+                新建草稿
+              </Button>
+            </div>
+          </div>
+        )}
         {!selected ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-xs text-muted-foreground">
             <p>当前项目暂无资料或交付草稿，点击下方按钮添加第一份原始材料。</p>
@@ -722,7 +874,7 @@ export function DocsView() {
           <DialogHeader>
             <DialogTitle>新建交付草稿</DialogTitle>
             <DialogDescription>
-              创建纯 Markdown 交付件并归属至指定联系对象或公共目录，创建后可点击「重新过审」执行防火墙检查。
+              新建待发交付草稿并归属至指定联系对象或公共目录，创建后可点击「重新过审」执行防火墙检查。
             </DialogDescription>
           </DialogHeader>
 
@@ -763,7 +915,7 @@ export function DocsView() {
 
             <div className="space-y-1">
               <label htmlFor="new-deliv-content" className="text-xs font-medium">
-                纯净 Markdown 正文 *
+                草稿正文 *
               </label>
               <Textarea
                 id="new-deliv-content"

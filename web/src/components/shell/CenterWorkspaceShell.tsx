@@ -90,7 +90,7 @@ export function CenterWorkspaceShell() {
                 size="xs"
                 disabled={!project}
                 onClick={() => openSidePeek({ kind: 'agent_md' })}
-                title="项目记忆 AGENT.md"
+                title="项目记忆与跟进纪要"
                 aria-label="项目记忆"
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -98,7 +98,7 @@ export function CenterWorkspaceShell() {
                 <span className="hidden @xl:inline">项目记忆</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">项目记忆 AGENT.md</TooltipContent>
+            <TooltipContent side="bottom">项目记忆与跟进纪要</TooltipContent>
           </Tooltip>
 
           <Button

@@ -576,7 +576,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
 
             <div className="space-y-1">
               <label htmlFor="edit-board-ddl" className="text-xs font-medium text-foreground">
-                截止时间 DDL
+                截止时间
               </label>
               <Input
                 id="edit-board-ddl"
@@ -721,9 +721,9 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   </Badge>
                 )}
                 {item.deadline && (
-                  <Badge variant="muted" className="tabular-nums" title={`DDL ${item.deadline}`}>
+                  <Badge variant="muted" className="tabular-nums" title={`截止时间 ${item.deadline}`}>
                     <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
-                    <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                    <span className="min-w-0 truncate">截止 {item.deadline}</span>
                   </Badge>
                 )}
               </div>

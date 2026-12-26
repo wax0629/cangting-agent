@@ -12,7 +12,7 @@ import {
   Input,
   Textarea,
 } from '../components/ui';
-import { cn } from '../lib/utils';
+import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 import { describeApiConflict } from './viewShared';
 
@@ -174,6 +174,7 @@ export function AddSourceModal() {
 
     // Bind both save and optional Agent sync to the project snapshot at submission time.
     const targetProjectId = activeDetail.project.id;
+    const targetProjectName = activeDetail.project.name;
     const submittedPath = relPath;
     const submittedContent = content;
 
@@ -198,20 +199,20 @@ export function AddSourceModal() {
         pushToast({
           tone: 'success',
           title: '已保存资料并通知助手同步',
-          description: `${targetProjectId} · ${submittedPath}`,
+          description: `${targetProjectName} · ${pathBasename(submittedPath)}`,
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
           title: '资料已保存，但自动触发 AI 同步失败',
-          description: `${targetProjectId} · ${submittedPath} · ${formatErrorMessage(err)}`,
+          description: `${targetProjectName} · ${pathBasename(submittedPath)} · ${formatErrorMessage(err)}`,
         });
       }
     } else {
       pushToast({
         tone: 'success',
         title: duplicateSource ? '已覆盖更新资料' : '已保存新资料',
-        description: `${targetProjectId} · ${submittedPath}`,
+        description: `${targetProjectName} · ${pathBasename(submittedPath)}`,
       });
     }
 
@@ -237,7 +238,7 @@ export function AddSourceModal() {
         <DialogHeader>
           <DialogTitle>添加新资料</DialogTitle>
           <DialogDescription>
-            为 {activeDetail?.project.id ?? '当前项目'} 添加新的拜访纪要、聊天记录或客户材料，支持直接粘贴文本或拖入本地 .md / .txt 文件。
+            为「{activeDetail?.project.name ?? '当前项目'}」添加新的拜访纪要、聊天记录或客户材料，支持直接粘贴文本或拖入本地 .md / .txt 文件。
           </DialogDescription>
         </DialogHeader>
 
@@ -354,7 +355,7 @@ export function AddSourceModal() {
 
           <div className="space-y-1">
             <label htmlFor="add-source-content" className="text-xs font-medium text-foreground">
-              资料正文（纯 Markdown）
+              资料正文
             </label>
             <Textarea
               id="add-source-content"

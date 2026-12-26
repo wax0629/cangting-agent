@@ -68,7 +68,7 @@ export function LastDiffBanner() {
     summaryParts.push(`${diff.people_changed.length} 位人物档案变更`);
   }
   if (diff.agent_md_changed) {
-    summaryParts.push('AGENT.md 已更新');
+    summaryParts.push('项目记忆已更新');
   }
 
   return (
@@ -206,7 +206,7 @@ export function LastDiffBanner() {
                     onClick={() => openSidePeek({ kind: 'agent_md' })}
                     className="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
                   >
-                    查看 AGENT.md
+                    查看项目记忆
                   </button>
                 )}
               </div>

@@ -48,6 +48,7 @@ import {
   WORKSTREAM_STATUS_META,
   WORKSTREAM_STATUS_OPTIONS,
   createUniqueId,
+  humanizeBusinessText,
 } from './viewShared';
 
 function sortCardUpdates(updates: CardUpdate[]): CardUpdate[] {
@@ -571,7 +572,7 @@ export function ProjectCardView() {
                         原项目卡记录
                       </div>
                       <p className="text-muted-foreground line-through decoration-muted-foreground/60 leading-relaxed">
-                        {cu.old_value || '（原记录空白）'}
+                        {cu.old_value ? humanizeBusinessText(cu.old_value) : '（原记录空白）'}
                       </p>
                     </div>
 
@@ -584,7 +585,7 @@ export function ProjectCardView() {
                         最新核实事实
                       </div>
                       <p className="font-medium text-foreground leading-relaxed">
-                        {cu.new_value || '（清空）'}
+                        {cu.new_value ? humanizeBusinessText(cu.new_value) : '（清空）'}
                       </p>
                     </div>
                   </div>
@@ -592,7 +593,7 @@ export function ProjectCardView() {
                   {cu.reason && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       <span className="font-medium text-foreground/80">变更原因：</span>
-                      {cu.reason}
+                      {humanizeBusinessText(cu.reason)}
                     </p>
                   )}
 
@@ -769,7 +770,7 @@ export function ProjectCardView() {
                 </div>
               </div>
               <div className="rounded-md bg-muted/40 px-3 py-2 leading-relaxed text-foreground">
-                {project.summary}
+                {humanizeBusinessText(project.summary)}
               </div>
             </div>
           )}
@@ -949,7 +950,7 @@ export function ProjectCardView() {
                       </div>
                       {ws.summary && (
                         <p className="text-xs leading-relaxed text-muted-foreground">
-                          {ws.summary}
+                          {humanizeBusinessText(ws.summary)}
                         </p>
                       )}
                     </>
@@ -1209,7 +1210,7 @@ export function ProjectCardView() {
                       : 'border-border bg-surface text-muted-foreground'
                   )}
                 >
-                  REDLINE（硬红线）
+                  硬红线
                 </button>
                 <button
                   type="button"
@@ -1217,11 +1218,11 @@ export function ProjectCardView() {
                   className={cn(
                     'rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer',
                     ruleDraft.level === 'guideline'
-                      ? 'border-slate-400 bg-slate-200 text-slate-900'
+                      ? 'border-foreground/30 bg-accent text-foreground'
                       : 'border-border bg-surface text-muted-foreground'
                   )}
                 >
-                  GUIDELINE（沟通准则）
+                  沟通准则
                 </button>
               </div>
               <Textarea
@@ -1281,8 +1282,8 @@ export function ProjectCardView() {
                             setRuleDraft((d) => ({ ...d, level: e.target.value as RuleLevel }))
                           }
                         >
-                          <option value="redline">REDLINE（硬红线）</option>
-                          <option value="guideline">GUIDELINE（沟通准则）</option>
+                          <option value="redline">硬红线</option>
+                          <option value="guideline">沟通准则</option>
                         </Select>
                       </div>
                       <Textarea

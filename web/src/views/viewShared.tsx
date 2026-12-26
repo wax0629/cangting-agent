@@ -54,7 +54,7 @@ export const BOARD_COLUMN_META: Record<
   todo: {
     label: '待推进',
     shortLabel: '待推进',
-    description: '前提已具备、动作明确，可直接执行并按截止时间（DDL）推进',
+    description: '前提已具备、动作明确，可直接执行并按截止时间推进',
   },
   resolved: {
     label: '已解决',
@@ -62,6 +62,32 @@ export const BOARD_COLUMN_META: Record<
     description: '已完成处理，或已被新消息澄清确认无需再做',
   },
 };
+
+/** Replaces leaked backend status/enum identifiers in read-only prose with plain Chinese labels. */
+export function humanizeBusinessText(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/暂缓\s*[（(]\s*`?on_hold`?\s*[）)]/gi, '暂缓')
+    .replace(/(?:待(?:内部研发)?评估)\s*[（(]\s*`?needs?_eval`?\s*[）)]/gi, (m) =>
+      m.replace(/\s*[（(]\s*`?needs?_eval`?\s*[）)]/i, '')
+    )
+    .replace(/推进中\s*[（(]\s*`?active`?\s*[）)]/gi, '推进中')
+    .replace(/(?:可选跟进|独立选配)\s*[（(]\s*`?optional`?\s*[）)]/gi, (m) =>
+      m.replace(/\s*[（(]\s*`?optional`?\s*[）)]/i, '')
+    )
+    .replace(/([（(])\s*`?active`?(\s*[，,、；;）)])/gi, '$1推进中$2')
+    .replace(/([（(])\s*`?needs?_eval`?(\s*[，,、；;）)])/gi, '$1待评估$2')
+    .replace(/([（(])\s*`?on_hold`?(\s*[，,、；;）)])/gi, '$1暂缓$2')
+    .replace(/([（(])\s*`?optional`?(\s*[，,、；;）)])/gi, '$1可选跟进$2')
+    .replace(/`needs?_eval`|\bneeds?_eval\b/gi, '待评估')
+    .replace(/`on_hold`|\bon_hold\b/gi, '暂缓')
+    .replace(/`in_progress`|\bin_progress\b/gi, '推进中')
+    .replace(/`cross_project`|\bcross_project\b/gi, '跨项目')
+    .replace(/`pending_transfer`|\bpending_transfer\b/gi, '待转出')
+    .replace(/`resolved_by_user`|\bresolved_by_user\b/gi, '人工已锁定')
+    .replace(/`active`/gi, '推进中')
+    .replace(/`optional`/gi, '可选跟进');
+}
 
 export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
   active: '跟进中',
@@ -177,7 +203,7 @@ export function RuleLevelBadge({
       <TooltipTrigger asChild>
         <span
           data-slot="badge"
-          aria-label={isRedline ? '硬红线（REDLINE）' : '沟通准则（GUIDELINE）'}
+          aria-label={isRedline ? '硬红线' : '沟通准则'}
           className={cn(
             'mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md cursor-default',
             isRedline
@@ -409,7 +435,7 @@ export function DeliverableAuditEditor({
         copyTimerRef.current = null;
         setCopied(false);
       }, 1600);
-      pushToast({ tone: 'success', title: '已复制纯净 Markdown 正文' });
+      pushToast({ tone: 'success', title: '已复制正文' });
     } catch {
       pushToast({ tone: 'error', title: '复制失败，请手动选中复制' });
     }
@@ -556,7 +582,7 @@ export function DeliverableAuditEditor({
                 接收人：{recipientPerson.name}
               </Badge>
             ) : recipientBucket === '_shared' ? (
-              <Badge variant="outline" title="公共共享 (_shared)">公共共享 (_shared)</Badge>
+              <Badge variant="outline" title="公共共享">公共共享</Badge>
             ) : null}
             {(isDirty || !audit || !audit.passed) && (
               <FirewallShieldBadge audit={isDirty ? null : audit} />
@@ -790,9 +816,7 @@ export function DeliverableAuditEditor({
                         <XCircle className="mt-0.5 size-3 shrink-0 text-red-600" />
                       )}
                       <div className="min-w-0 flex-1">
-                        <span className="font-mono text-[10px] text-muted-foreground mr-1.5">
-                          [{chk.rule_id}]
-                        </span>
+                        <span className="sr-only">[{chk.rule_id}]</span>
                         <span className="font-medium">{chk.rule_summary}</span>
                         {chk.note && (
                           <div className="mt-0.5 text-[11px] text-muted-foreground break-words">
