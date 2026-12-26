@@ -72,10 +72,26 @@ export function SidePeekDrawer() {
     createProjectModalOpen,
     addSourceModalOpen,
     resetDialogOpen,
+    pushToast,
   } = useWorkbench();
+
+  const [docDirty, setDocDirty] = React.useState(false);
 
   const hasOpenModal = createProjectModalOpen || addSourceModalOpen || resetDialogOpen;
   const isDocModal = isModalDocPeek(sidePeek);
+  const peekKind = sidePeek?.kind ?? null;
+
+  React.useEffect(() => {
+    setDocDirty(false);
+  }, [peekKind]);
+
+  const warnUnsavedDocEdit = React.useCallback(() => {
+    pushToast({
+      tone: 'warning',
+      title: '当前有未保存的修改',
+      description: '请先点击「保存」或「取消」退出编辑后再关闭窗口。',
+    });
+  }, [pushToast]);
 
   React.useEffect(() => {
     if (!sidePeek || isDocModal) return;
@@ -105,11 +121,19 @@ export function SidePeekDrawer() {
   const header = getPeekHeader(sidePeek);
 
   if (isDocModal) {
+    const handleRequestDocClose = () => {
+      if (docDirty) {
+        warnUnsavedDocEdit();
+        return;
+      }
+      closeSidePeek();
+    };
+
     return (
       <Dialog
         open
         onOpenChange={(open) => {
-          if (!open) closeSidePeek();
+          if (!open) handleRequestDocClose();
         }}
       >
         <DialogContent
@@ -119,6 +143,17 @@ export function SidePeekDrawer() {
           onEscapeKeyDown={(event) => {
             if (hasOpenModal) {
               event.preventDefault();
+              return;
+            }
+            if (docDirty) {
+              event.preventDefault();
+              warnUnsavedDocEdit();
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (docDirty) {
+              event.preventDefault();
+              warnUnsavedDocEdit();
             }
           }}
           className="flex h-[82vh] max-h-[82vh] w-[calc(100%-2rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
@@ -141,7 +176,7 @@ export function SidePeekDrawer() {
             <Button
               variant="ghost"
               size="icon-xs"
-              onClick={closeSidePeek}
+              onClick={handleRequestDocClose}
               aria-label="关闭文档弹窗"
               title="关闭 (ESC)"
             >
@@ -150,7 +185,11 @@ export function SidePeekDrawer() {
           </header>
 
           <div className="min-h-0 flex-1 overflow-hidden">
-            <MarkdownDocPeek mode={sidePeek.kind} projectId={selectedProjectId} />
+            <MarkdownDocPeek
+              mode={sidePeek.kind}
+              projectId={selectedProjectId}
+              onDirtyChange={setDocDirty}
+            />
           </div>
         </DialogContent>
       </Dialog>

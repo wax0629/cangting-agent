@@ -8,7 +8,6 @@
   --background: oklch(0.975 0.001 286.375);
   --foreground: oklch(0.141 0.005 285.823);
   --surface: #ffffff;
-  --container: #ffffff;
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.141 0.005 285.823);
   --popover: oklch(1 0 0);

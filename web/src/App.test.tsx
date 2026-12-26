@@ -1194,7 +1194,7 @@ describe('Workbench shell integration', () => {
     );
   });
 
-  it('preserves company manual edits across project switches, keeps SidePeek open when top modal consumes Escape, and reports unavailable clipboard', async () => {
+  it('guards unsaved company manual edits against accidental modal dismissal, closes cleanly after cancel, opens AGENT.md without extra GET, and reports unavailable clipboard', async () => {
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
       value: undefined,
@@ -1207,14 +1207,38 @@ describe('Workbench shell integration', () => {
       });
       await flushUi(30);
 
-      // 1. Open company manual in centered modal and start editing.
+      // 1. Open company manual in centered modal; in read-only mode Escape closes it directly.
       const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('公司产品手册')
       );
       await act(async () => {
         manualBtn!.click();
       });
-      await flushUi(30);
+      await waitForCondition(() =>
+        Boolean(
+          document
+            .querySelector('[data-testid="doc-modal-dialog"]')
+            ?.textContent?.includes('蓝鲸-600')
+        )
+      );
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await flushUi(20);
+      expect(document.querySelector('[data-testid="doc-modal-dialog"]')).toBeNull();
+
+      // Reopen company manual, enter edit mode, and make an unsaved change.
+      await act(async () => {
+        manualBtn!.click();
+      });
+      await waitForCondition(() =>
+        Boolean(
+          document
+            .querySelector('[data-testid="doc-modal-dialog"]')
+            ?.textContent?.includes('蓝鲸-600')
+        )
+      );
 
       const editBtn = Array.from(
         document.querySelectorAll('[data-testid="doc-modal-dialog"] button')
@@ -1234,36 +1258,11 @@ describe('Workbench shell integration', () => {
         manualTextarea.dispatchEvent(new Event('input', { bubbles: true }));
       });
 
-      // Switch project -> company manual editing state & unsaved draft must remain intact.
-      const proj2Btn = container.querySelector(
-        'button[data-project-id="CT-26110"]'
-      ) as HTMLButtonElement;
+      // Attempting to dismiss via Escape or close button while dirty must keep modal & draft open and show warning toast.
       await act(async () => {
-        proj2Btn.click();
-      });
-      await flushUi(30);
-      expect(
-        (
-          document.querySelector(
-            'textarea[aria-label="公司产品手册内容"]'
-          ) as HTMLTextAreaElement
-        )?.value
-      ).toBe('# 修改中的未保存手册草稿');
-
-      // 2. Open New Project modal on top, dispatch a defaultPrevented Escape event -> doc modal must NOT close.
-      const newProjBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('新建项目')
-      ) as HTMLButtonElement;
-      await act(async () => {
-        newProjBtn.click();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       });
       await flushUi(20);
-
-      const consumedEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
-      consumedEsc.preventDefault();
-      await act(async () => {
-        window.dispatchEvent(consumedEsc);
-      });
       expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
       expect(
         (
@@ -1272,15 +1271,39 @@ describe('Workbench shell integration', () => {
           ) as HTMLTextAreaElement
         )?.value
       ).toBe('# 修改中的未保存手册草稿');
+      expect(container.textContent).toContain('当前有未保存的修改');
 
-      // Close New Project modal via cancel button, then verify AGENT.md opens in centered modal without GET /docs?path=AGENT.md.
-      const cancelModalBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
-        (b) => b.textContent?.includes('取消') && !b.closest('[data-testid="doc-modal-dialog"]')
+      const closeDocBtn = document.querySelector(
+        '[data-testid="doc-modal-dialog"] button[aria-label="关闭文档弹窗"]'
       ) as HTMLButtonElement;
       await act(async () => {
-        cancelModalBtn.click();
+        closeDocBtn.click();
       });
       await flushUi(20);
+      expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
+
+      // Cancel edit discards unsaved draft cleanly and allows closing the modal.
+      const cancelEditBtn = Array.from(
+        document.querySelectorAll('[data-testid="doc-modal-dialog"] button')
+      ).find((b) => b.textContent?.includes('取消')) as HTMLButtonElement;
+      await act(async () => {
+        cancelEditBtn.click();
+      });
+      await flushUi(20);
+      await act(async () => {
+        closeDocBtn.click();
+      });
+      await flushUi(20);
+      expect(document.querySelector('[data-testid="doc-modal-dialog"]')).toBeNull();
+
+      // 2. Switch to CT-26110 and verify AGENT.md opens in centered modal without GET /docs?path=AGENT.md.
+      const proj2Btn = container.querySelector(
+        'button[data-project-id="CT-26110"]'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        proj2Btn.click();
+      });
+      await flushUi(30);
 
       const agentMdBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('AGENT.md')
@@ -1306,7 +1329,6 @@ describe('Workbench shell integration', () => {
       );
       expect(agentDocGet).toBeUndefined();
 
-      // Close AGENT.md modal before switching back to CT-26114.
       const closeAgentBtn = document.querySelector(
         '[data-testid="doc-modal-dialog"] button[aria-label="关闭文档弹窗"]'
       ) as HTMLButtonElement;
@@ -1315,7 +1337,8 @@ describe('Workbench shell integration', () => {
       });
       await flushUi(20);
 
-      // 3. Switch back to CT-26114, open deliverable peek, click copy with clipboard unavailable -> error toast.
+      // 3. Switch back to CT-26114, open deliverable SidePeek, verify top modal Escape does not close SidePeek,
+      //    and verify unavailable clipboard reports error toast.
       const proj1Btn = container.querySelector(
         'button[data-project-id="CT-26114"]'
       ) as HTMLButtonElement;
@@ -1336,6 +1359,30 @@ describe('Workbench shell integration', () => {
         delivBtn.click();
       });
       await flushUi(30);
+      expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+
+      const newProjBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('新建项目')
+      ) as HTMLButtonElement;
+      await act(async () => {
+        newProjBtn.click();
+      });
+      await flushUi(20);
+
+      const consumedEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      consumedEsc.preventDefault();
+      await act(async () => {
+        window.dispatchEvent(consumedEsc);
+      });
+      expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+
+      const cancelModalBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+        (b) => b.textContent?.includes('取消')
+      ) as HTMLButtonElement;
+      await act(async () => {
+        cancelModalBtn.click();
+      });
+      await flushUi(20);
 
       const copyBtn = Array.from(
         container.querySelectorAll('[data-testid="deliverable-peek-panel"] button')

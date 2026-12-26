@@ -28,7 +28,10 @@ export type BadgeProps = React.ComponentProps<'span'> &
   VariantProps<typeof badgeVariants>;
 
 export function Badge({ className, variant, children, ...props }: BadgeProps) {
-  const isPlainText = typeof children === 'string' || typeof children === 'number';
+  const childArray = React.Children.toArray(children);
+  const isPlainText =
+    childArray.length > 0 &&
+    childArray.every((child) => typeof child === 'string' || typeof child === 'number');
   return (
     <span
       data-slot="badge"

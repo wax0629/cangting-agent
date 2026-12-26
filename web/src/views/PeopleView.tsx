@@ -521,6 +521,7 @@ export function PeopleView() {
                     setSelectedPersonId(person.id);
                     setConfirmDeleteId(null);
                     setQuickRulePersonId(null);
+                    setPageError(null);
                   }}
                   className={cn(
                     'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
@@ -541,7 +542,10 @@ export function PeopleView() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-medium text-foreground">
+                      <span
+                        title={person.name}
+                        className="truncate text-xs font-medium text-foreground"
+                      >
                         {person.name}
                       </span>
                       {redlineCount > 0 && (
@@ -557,7 +561,12 @@ export function PeopleView() {
                     <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
                       <span className="shrink-0">{roleMeta.label}</span>
                       <span className="opacity-50">·</span>
-                      <span className="truncate">{person.title || person.org}</span>
+                      <span
+                        title={person.title || person.org}
+                        className="truncate"
+                      >
+                        {person.title || person.org}
+                      </span>
                     </div>
                   </div>
                 </button>
@@ -578,6 +587,7 @@ export function PeopleView() {
               tone="error"
               title={pageError.title}
               description={pageError.detail}
+              onDismiss={() => setPageError(null)}
               data-testid="people-conflict-banner"
             />
           </div>
@@ -613,7 +623,10 @@ export function PeopleView() {
                         {activePerson.id}
                       </span>
                     </div>
-                    <p className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                    <p
+                      title={`${activePerson.org}${activePerson.title ? ` · ${activePerson.title}` : ''}`}
+                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground"
+                    >
                       <Building2 className="size-3.5 shrink-0" />
                       <span className="truncate">
                         {activePerson.org}
@@ -833,6 +846,7 @@ export function PeopleView() {
                       <button
                         key={item.id}
                         type="button"
+                        title={item.title}
                         onClick={() =>
                           openSidePeek({ kind: 'board_item', itemId: item.id })
                         }
@@ -872,6 +886,7 @@ export function PeopleView() {
                         <button
                           key={entry.rel_path}
                           type="button"
+                          title={pathBasename(entry.rel_path)}
                           onClick={() =>
                             openSidePeek({ kind: 'deliverable', path: entry.rel_path })
                           }

@@ -778,6 +778,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 <div className="text-[11px] font-semibold text-muted-foreground">关联交付草稿</div>
                 <button
                   type="button"
+                  title={pathBasename(item.deliverable_path)}
                   onClick={() =>
                     openSidePeek({ kind: 'deliverable', path: item.deliverable_path! })
                   }

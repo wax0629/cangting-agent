@@ -785,6 +785,27 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(conflictBanner?.textContent).toContain('409');
     expect(conflictBanner?.textContent).toContain('bi-todo-early');
 
+    // Switching to another stakeholder clears the previous person's 409 error banner.
+    const selectHeBtn = container.querySelector(
+      '[data-testid="person-list-item-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectHeBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="people-conflict-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="person-card-person-he"]')).not.toBeNull();
+
+    // Filtering by role auto-selects the first matching stakeholder when current selection is filtered out.
+    const decisionFilterBtn = Array.from(
+      container.querySelectorAll('[data-testid="people-directory"] button')
+    ).find((b) => b.textContent?.includes('业主决策人')) as HTMLButtonElement;
+    await act(async () => {
+      decisionFilterBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="person-card-person-qiu"]')).not.toBeNull();
+
     const addPersonBtn = container.querySelector(
       '[data-testid="add-person-btn"]'
     ) as HTMLButtonElement;
@@ -807,7 +828,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       submitPersonBtn.click();
     });
     await flushUi(40);
-    expect(container.querySelector('[data-testid="people-view"]')?.textContent).toContain('吕师傅');
+    expect(container.querySelector('[data-testid="person-card-lv-shifu"]')).not.toBeNull();
     expect(state.people.people.find((p) => p.name === '吕师傅')?.id).toBe('lv-shifu');
   });
 

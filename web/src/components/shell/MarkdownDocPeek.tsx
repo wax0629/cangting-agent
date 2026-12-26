@@ -10,6 +10,7 @@ import { Banner } from '../ui/toast';
 export interface MarkdownDocPeekProps {
   mode: 'company_manual' | 'agent_md';
   projectId: string | null;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
@@ -17,7 +18,7 @@ export interface MarkdownDocPeekProps {
  * independent of selected project) and `projects/<id>/AGENT.md` (sourced solely from the
  * active project detail snapshot to prevent stale GET races across resets).
  */
-export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
+export function MarkdownDocPeek({ mode, projectId, onDirtyChange }: MarkdownDocPeekProps) {
   const {
     projectDetail,
     projectLoading,
@@ -46,6 +47,16 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   // Global company manual lifecycle: strictly decoupled from projectId so switching projects never discards edits.
   React.useEffect(() => {

@@ -523,11 +523,11 @@ export function DeliverableAuditEditor({
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <FirewallShieldBadge audit={isDirty ? null : audit} />
             {recipientPerson ? (
-              <Badge variant="outline">
+              <Badge variant="outline" title={`接收人：${recipientPerson.name}`}>
                 接收人：{recipientPerson.name}
               </Badge>
             ) : recipientBucket === '_shared' ? (
-              <Badge variant="outline">公共共享 (_shared)</Badge>
+              <Badge variant="outline" title="公共共享 (_shared)">公共共享 (_shared)</Badge>
             ) : null}
             {isDirty ? (
               <span className="text-[11px] text-amber-800">未保存修改 · 待审校</span>
