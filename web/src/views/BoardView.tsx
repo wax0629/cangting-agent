@@ -521,7 +521,7 @@ export function BoardView() {
                         className={cn(
                           'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg transition-all',
                           isPendingCrossProject
-                            ? 'border-red-300/85 bg-card shadow-[0_1px_3px_rgba(220,38,38,0.08)] hover:border-red-400/90 hover:shadow-[0_3px_8px_rgba(220,38,38,0.12)]'
+                            ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
                             : isResolved
                               ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
                               : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
@@ -532,54 +532,29 @@ export function BoardView() {
                             data-testid={`cross-project-box-${item.id}`}
                             onClick={(e) => e.stopPropagation()}
                             className={cn(
-                              'min-w-0 border-b px-3 py-2 text-[11px] space-y-1',
+                              'flex min-w-0 items-center justify-between gap-2.5 border-b px-3 py-2',
                               item.cross_project.transferred
-                                ? 'border-border/60 bg-muted/35'
-                                : 'border-red-200/80 bg-red-50/75'
+                                ? 'border-border/60 bg-muted/30'
+                                : 'border-red-500/12 bg-red-500/[0.04]'
                             )}
                           >
-                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                              <span
-                                className={cn(
-                                  'inline-flex shrink-0 items-center gap-1 font-semibold',
-                                  item.cross_project.transferred
-                                    ? 'text-foreground/80'
-                                    : 'text-red-800'
-                                )}
-                                title={`跨项目归属：${crossTargetLabel}`}
-                              >
-                                <ArrowRightLeft
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span
                                   className={cn(
-                                    'size-3 shrink-0',
+                                    'inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium leading-none',
                                     item.cross_project.transferred
                                       ? 'text-muted-foreground'
                                       : 'text-red-600'
                                   )}
-                                />
-                                <span>
-                                  {item.cross_project.transferred ? '跨项目' : '跨项目异常'}
-                                </span>
-                              </span>
-
-                              {!item.cross_project.transferred ? (
-                                <button
-                                  type="button"
-                                  data-testid={`transfer-item-${item.id}`}
-                                  disabled={isTransferring}
-                                  title={`转入「${crossTargetLabel}」`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleTransfer(item);
-                                  }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-300/90 bg-white px-2 py-0.5 text-[10.5px] font-medium text-red-700 shadow-2xs transition-colors hover:border-red-600 hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
+                                  title={`归属其他项目：${crossTargetLabel}`}
                                 >
-                                  {isTransferring && (
-                                    <Loader2 className="size-2.5 animate-spin" />
-                                  )}
-                                  <span>转入该项目</span>
-                                </button>
-                              ) : (
-                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <ArrowRightLeft className="size-3 shrink-0" />
+                                  <span>
+                                    {item.cross_project.transferred ? '已转出至' : '归属其他项目'}
+                                  </span>
+                                </span>
+                                {item.cross_project.transferred && (
                                   <Badge
                                     variant="success"
                                     className="shrink-0 px-1.5 py-0 text-[10px]"
@@ -587,38 +562,62 @@ export function BoardView() {
                                     <CheckCircle2 className="size-2.5" />
                                     <span>已转入</span>
                                   </Badge>
-                                  {crossTargetProject && (
-                                    <button
-                                      type="button"
-                                      title={`前往「${crossTargetProject.name}」查看`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        selectProject(item.cross_project!.target_project_id);
-                                      }}
-                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-foreground/75 hover:text-foreground hover:underline cursor-pointer"
-                                    >
-                                      <span>前往查看</span>
-                                      <ExternalLink className="size-2.5 shrink-0" />
-                                    </button>
+                                )}
+                              </div>
+
+                              {(crossTargetProject || item.cross_project.reason) && (
+                                <p
+                                  title={item.cross_project.reason || crossTargetProject?.name}
+                                  className={cn(
+                                    'truncate text-[11.5px] leading-snug',
+                                    item.cross_project.transferred
+                                      ? 'text-muted-foreground'
+                                      : 'font-medium text-foreground/85'
                                   )}
-                                </div>
+                                >
+                                  {crossTargetProject
+                                    ? crossTargetProject.name
+                                    : item.cross_project.reason}
+                                </p>
                               )}
                             </div>
 
-                            {(crossTargetProject || item.cross_project.reason) && (
-                              <p
-                                title={item.cross_project.reason || crossTargetProject?.name}
-                                className={cn(
-                                  'truncate text-[11px] leading-snug',
-                                  item.cross_project.transferred
-                                    ? 'text-muted-foreground'
-                                    : 'font-medium text-red-900/75'
-                                )}
+                            {!item.cross_project.transferred ? (
+                              <button
+                                type="button"
+                                data-testid={`transfer-item-${item.id}`}
+                                disabled={isTransferring}
+                                title={`移入「${crossTargetLabel}」`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleTransfer(item);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-700 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
                               >
-                                {crossTargetProject
-                                  ? crossTargetProject.name
-                                  : item.cross_project.reason}
-                              </p>
+                                {isTransferring ? (
+                                  <Loader2 className="size-3 animate-spin" />
+                                ) : (
+                                  <>
+                                    <span>转入</span>
+                                    <ArrowRight className="size-3 shrink-0" />
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              crossTargetProject && (
+                                <button
+                                  type="button"
+                                  title={`前往「${crossTargetProject.name}」查看`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectProject(item.cross_project!.target_project_id);
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <span>查看</span>
+                                  <ExternalLink className="size-3 shrink-0" />
+                                </button>
+                              )
                             )}
                           </div>
                         )}

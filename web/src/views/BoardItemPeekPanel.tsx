@@ -742,62 +742,53 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
             {item.cross_project && (
               <div
                 className={cn(
-                  'rounded-md border p-3 text-xs text-foreground space-y-2',
+                  'rounded-lg border p-3 text-xs text-foreground space-y-2',
                   item.cross_project.transferred
-                    ? 'border-border/80 bg-muted/35'
-                    : 'border-red-200/90 bg-red-50/60'
+                    ? 'border-border/75 bg-muted/30'
+                    : 'border-red-500/25 bg-red-500/[0.04]'
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={cn(
-                      'inline-flex min-w-0 items-center gap-1.5 font-semibold',
-                      item.cross_project.transferred ? 'text-foreground' : 'text-red-800'
-                    )}
-                  >
-                    <ArrowRightLeft
+                  <div className="min-w-0 space-y-0.5">
+                    <span
                       className={cn(
-                        'size-3.5 shrink-0',
+                        'inline-flex items-center gap-1 text-[11px] font-medium',
                         item.cross_project.transferred ? 'text-muted-foreground' : 'text-red-600'
                       )}
-                    />
-                    <span className="truncate">
-                      {item.cross_project.transferred
-                        ? `跨项目归属 · ${crossTargetLabel}`
-                        : `跨项目异常 · ${crossTargetLabel}`}
+                    >
+                      <ArrowRightLeft className="size-3 shrink-0" />
+                      <span>
+                        {item.cross_project.transferred ? '已转出至其他项目' : '归属其他项目'}
+                      </span>
                     </span>
-                  </span>
-                  {item.cross_project.transferred && (
-                    <Badge variant="success">
+                    <div className="truncate text-xs font-semibold text-foreground">
+                      {crossTargetLabel}
+                    </div>
+                  </div>
+                  {item.cross_project.transferred ? (
+                    <Badge variant="success" className="shrink-0">
                       <CheckCircle2 className="size-3" />
                       <span>已转入</span>
                     </Badge>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={transferring}
+                      onClick={() => void handleTransfer()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {transferring ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <ArrowRightLeft className="size-3" />
+                      )}
+                      <span>转入该项目</span>
+                    </button>
                   )}
                 </div>
-                <p
-                  className={cn(
-                    'leading-relaxed',
-                    item.cross_project.transferred ? 'text-muted-foreground' : 'text-red-900/80'
-                  )}
-                >
+                <p className="leading-relaxed text-muted-foreground">
                   {item.cross_project.reason}
                 </p>
-                {!item.cross_project.transferred && (
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={transferring}
-                    onClick={() => void handleTransfer()}
-                    className="border-red-300/90 bg-white text-red-700 hover:border-red-600 hover:bg-red-600 hover:text-white"
-                  >
-                    {transferring ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <ArrowRightLeft className="size-3.5" />
-                    )}
-                    一键转入该项目
-                  </Button>
-                )}
               </div>
             )}
 
