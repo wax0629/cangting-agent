@@ -99,19 +99,19 @@ export function LeftSidebar() {
         data-testid="left-sidebar"
         data-collapsed={leftSidebarCollapsed ? 'true' : 'false'}
         className={cn(
-          'flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-150 select-none',
-          leftSidebarCollapsed ? 'w-[54px]' : 'w-[238px]'
+          'flex h-full shrink-0 flex-col bg-sidebar text-sidebar-foreground transition-[width] duration-150 select-none',
+          leftSidebarCollapsed ? 'w-[52px]' : 'w-[220px]'
         )}
       >
         <div
           className={cn(
-            'flex h-12 shrink-0 items-center border-b border-sidebar-border px-2.5',
+            'flex h-12 shrink-0 items-center px-2.5 pt-1',
             leftSidebarCollapsed ? 'justify-center' : 'justify-between'
           )}
         >
           {!leftSidebarCollapsed && (
-            <div className="flex min-w-0 items-center gap-2">
-              <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-brand text-white shadow-2xs">
+            <div className="flex min-w-0 items-center gap-2 px-1">
+              <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
                 <Waves className="size-3.5" />
               </div>
               <div className="min-w-0">
@@ -119,7 +119,7 @@ export function LeftSidebar() {
                   沧汀水下科技
                 </div>
                 <div className="truncate text-[10px] text-sidebar-muted">
-                  AI 销售跟进工作台
+                  AI 销售工作台
                 </div>
               </div>
             </div>
@@ -146,18 +146,19 @@ export function LeftSidebar() {
           </Tooltip>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-2.5 workbench-scroll">
-          {/* Section 1: Projects */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-2 workbench-scroll">
+          {/* Section 1: Compact Single-Row Projects */}
           <div className="space-y-1">
             {!leftSidebarCollapsed ? (
-              <div className="flex items-center justify-between px-1.5 pb-1">
+              <div className="flex items-center justify-between px-2 pb-0.5">
                 <span className="text-[11px] font-medium text-sidebar-muted">
-                  跟进项目 ({projects.length})
+                  跟进项目
+                  <span className="ml-1 tabular-nums opacity-75">{projects.length}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setCreateProjectModalOpen(true)}
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-soft cursor-pointer"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
                 >
                   <Plus className="size-3" />
                   新建项目
@@ -173,7 +174,7 @@ export function LeftSidebar() {
                       onClick={() => setCreateProjectModalOpen(true)}
                       aria-label="新建项目"
                     >
-                      <Plus className="size-3.5 text-brand" />
+                      <Plus className="size-3.5 text-sidebar-muted" />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="right">新建跟进项目</TooltipContent>
@@ -205,10 +206,10 @@ export function LeftSidebar() {
                             aria-label={`${proj.id} ${proj.name}`}
                             aria-current={active ? 'page' : undefined}
                             className={cn(
-                              'mx-auto flex size-8 items-center justify-center rounded-md text-[11px] font-semibold transition-colors cursor-pointer',
+                              'mx-auto flex size-7 items-center justify-center rounded-md text-[11px] font-semibold transition-colors cursor-pointer',
                               active
-                                ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-2xs ring-1 ring-border'
-                                : 'text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-foreground'
+                                ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                                : 'text-sidebar-muted hover:bg-sidebar-accent/70 hover:text-foreground'
                             )}
                           >
                             {proj.name.slice(0, 1)}
@@ -217,7 +218,7 @@ export function LeftSidebar() {
                         <TooltipContent side="right">
                           <div className="font-medium">{proj.name}</div>
                           <div className="opacity-80">
-                            {proj.id} · {proj.stage}
+                            {proj.id} · {proj.client_org} · {proj.stage}
                           </div>
                         </TooltipContent>
                       </Tooltip>
@@ -225,50 +226,45 @@ export function LeftSidebar() {
                   }
 
                   return (
-                    <button
-                      key={proj.id}
-                      type="button"
-                      data-project-id={proj.id}
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => selectProject(proj.id)}
-                      className={cn(
-                        'w-full rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer',
-                        active
-                          ? 'bg-surface text-foreground shadow-2xs ring-1 ring-border'
-                          : 'text-sidebar-foreground hover:bg-sidebar-accent/70'
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <Tooltip key={proj.id}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          data-project-id={proj.id}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => selectProject(proj.id)}
+                          className={cn(
+                            'flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors cursor-pointer',
+                            active
+                              ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                              : 'text-sidebar-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground'
+                          )}
+                        >
                           <ProjectStatusDot status={proj.status} />
-                          <span className="font-mono text-[10px] font-medium text-sidebar-muted">
-                            {proj.id}
-                          </span>
-                        </span>
-                        <span className="max-w-20 truncate rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          {proj.stage}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 truncate text-xs font-medium leading-snug">
-                        {proj.name}
-                      </div>
-                      <div className="truncate text-[11px] text-sidebar-muted">
-                        {proj.client_org}
-                      </div>
-                    </button>
+                          <span className="min-w-0 flex-1 truncate">{proj.name}</span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="right" className="max-w-60 space-y-0.5">
+                        <div className="font-medium">{proj.name}</div>
+                        <div className="text-[11px] opacity-85">
+                          {proj.id} · {proj.stage}
+                        </div>
+                        <div className="text-[11px] opacity-75">{proj.client_org}</div>
+                      </TooltipContent>
+                    </Tooltip>
                   );
                 })}
               </nav>
             )}
           </div>
 
-          <div className="my-3 h-px bg-sidebar-border" />
+          <div className="my-3 h-px bg-sidebar-border/70" />
 
           {/* Section 2: Current Project 4 Views */}
           <div className="space-y-1">
             {!leftSidebarCollapsed && (
-              <div className="px-1.5 pb-0.5 text-[11px] font-medium text-sidebar-muted">
-                当前项目视图
+              <div className="px-2 pb-0.5 text-[11px] font-medium text-sidebar-muted">
+                工作区视图
               </div>
             )}
 
@@ -288,17 +284,17 @@ export function LeftSidebar() {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           className={cn(
-                            'relative mx-auto flex size-8 items-center justify-center rounded-md transition-colors cursor-pointer',
+                            'relative mx-auto flex size-7 items-center justify-center rounded-md transition-colors cursor-pointer',
                             active
                               ? 'bg-sidebar-accent text-foreground'
                               : 'text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-foreground'
                           )}
                         >
-                          <Icon className="size-4" />
+                          <Icon className="size-3.5" />
                           {badgeCount > 0 && (
                             <span
                               data-testid="pending-card-updates-badge"
-                              className="absolute -right-0.5 -top-0.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white tabular-nums"
+                              className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white tabular-nums"
                             >
                               {badgeCount}
                             </span>
@@ -321,21 +317,21 @@ export function LeftSidebar() {
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveView(item.key)}
                     className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                      'flex h-7.5 w-full items-center justify-between gap-2 rounded-md px-2 text-xs transition-colors cursor-pointer',
                       active
-                        ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                        ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                         : 'text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-foreground'
                     )}
                   >
                     <span className="inline-flex min-w-0 items-center gap-2">
-                      <Icon className="size-3.5 shrink-0" />
+                      <Icon className="size-3.5 shrink-0 opacity-80" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {badgeCount > 0 && (
                       <Badge
                         variant="warning"
                         data-testid="pending-card-updates-badge"
-                        className="px-1.5 py-0 text-[10px] tabular-nums"
+                        className="shrink-0 px-1.5 py-0 text-[10px] tabular-nums"
                       >
                         {badgeCount}
                       </Badge>
@@ -348,7 +344,7 @@ export function LeftSidebar() {
         </div>
 
         {/* Footer: Global Company Manual & Demo Reset */}
-        <div className="shrink-0 space-y-1 border-t border-sidebar-border p-2">
+        <div className="shrink-0 space-y-0.5 px-2 pb-2.5 pt-2">
           {leftSidebarCollapsed ? (
             <>
               <Tooltip>
@@ -360,7 +356,7 @@ export function LeftSidebar() {
                     onClick={() => openSidePeek({ kind: 'company_manual' })}
                     aria-label="公司产品手册"
                   >
-                    <BookOpen className="size-4 text-sidebar-muted" />
+                    <BookOpen className="size-3.5 text-sidebar-muted" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">公司产品手册</TooltipContent>
@@ -374,7 +370,7 @@ export function LeftSidebar() {
                     onClick={() => setResetDialogOpen(true)}
                     aria-label="恢复初始演示状态"
                   >
-                    <RotateCcw className="size-4 text-sidebar-muted" />
+                    <RotateCcw className="size-3.5 text-sidebar-muted" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">恢复初始演示状态</TooltipContent>
@@ -385,15 +381,15 @@ export function LeftSidebar() {
               <button
                 type="button"
                 onClick={() => openSidePeek({ kind: 'company_manual' })}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent/70 cursor-pointer"
+                className="flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-xs text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent/70 hover:text-foreground cursor-pointer"
               >
-                <BookOpen className="size-3.5 text-blue-600 shrink-0" />
+                <BookOpen className="size-3.5 shrink-0 text-sidebar-muted" />
                 <span className="truncate">公司产品手册</span>
               </button>
               <button
                 type="button"
                 onClick={() => setResetDialogOpen(true)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-sidebar-muted hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                className="flex h-7.5 w-full items-center gap-2 rounded-md px-2 text-xs text-sidebar-muted transition-colors hover:bg-red-50/70 hover:text-red-700 cursor-pointer"
               >
                 <RotateCcw className="size-3.5 shrink-0" />
                 <span className="truncate">恢复初始演示状态</span>

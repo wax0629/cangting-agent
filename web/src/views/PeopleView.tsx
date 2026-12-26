@@ -22,10 +22,6 @@ import {
   Badge,
   Banner,
   Button,
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -127,13 +123,15 @@ function mergePersonBoundaries(
 }
 
 /**
- * PeopleView: stakeholder directory with role classification, built-in role communication tips,
- * personal boundaries (REDLINE / GUIDELINE), linked board items/deliverables, and 409-safe CRUD.
+ * PeopleView: full-height Master-Detail split workspace with left stakeholder directory
+ * and right full dossier (profile header, communication tips & concerns, personal boundaries,
+ * linked board items, and outbound deliverables) with 409-safe CRUD.
  */
 export function PeopleView() {
   const { projectDetail, openSidePeek, mutatePeople, pushToast } = useWorkbench();
 
   const [roleFilter, setRoleFilter] = React.useState<'all' | PersonRole>('all');
+  const [selectedPersonId, setSelectedPersonId] = React.useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [pageError, setPageError] = React.useState<{ title: string; detail: string } | null>(
@@ -153,8 +151,10 @@ export function PeopleView() {
 
   const projectId = projectDetail?.project.id ?? null;
   const peopleList = projectDetail?.people.people;
+
   React.useEffect(() => {
     setRoleFilter('all');
+    setSelectedPersonId(null);
     setConfirmDeleteId(null);
     setPageError(null);
     setQuickRulePersonId(null);
@@ -167,13 +167,30 @@ export function PeopleView() {
     }
   }, [peopleList, roleFilter]);
 
-  if (!projectDetail) return null;
-
-  const { people } = projectDetail.people;
+  const people = projectDetail?.people.people ?? [];
   const effectiveRoleFilter =
     roleFilter !== 'all' && people.some((p) => p.role === roleFilter) ? roleFilter : 'all';
   const visiblePeople =
     effectiveRoleFilter === 'all' ? people : people.filter((p) => p.role === effectiveRoleFilter);
+
+  const activePerson = React.useMemo(() => {
+    if (visiblePeople.length === 0) return null;
+    if (selectedPersonId) {
+      const matched = visiblePeople.find((p) => p.id === selectedPersonId);
+      if (matched) return matched;
+    }
+    return visiblePeople[0];
+  }, [selectedPersonId, visiblePeople]);
+
+  React.useEffect(() => {
+    if (activePerson && activePerson.id !== selectedPersonId) {
+      setSelectedPersonId(activePerson.id);
+    } else if (!activePerson && selectedPersonId !== null) {
+      setSelectedPersonId(null);
+    }
+  }, [activePerson, selectedPersonId]);
+
+  if (!projectDetail) return null;
 
   const openCreateDialog = () => {
     setForm(emptyPersonForm());
@@ -234,6 +251,7 @@ export function PeopleView() {
 
     setSavingForm(true);
     setFormError(null);
+    let createdPersonId: string | null = null;
     try {
       await mutatePeople(
         (latestPeople) => {
@@ -272,6 +290,7 @@ export function PeopleView() {
               concerns,
               boundaries: cleanedBoundaries,
             };
+            createdPersonId = personId;
             return [...latestPeople, created];
           }
 
@@ -323,6 +342,10 @@ export function PeopleView() {
         },
         { projectId: targetProjectId }
       );
+      if (createdPersonId) {
+        setSelectedPersonId(createdPersonId);
+        setRoleFilter('all');
+      }
       setDialogOpen(false);
       setEditBaseline(null);
       pushToast({
@@ -393,7 +416,7 @@ export function PeopleView() {
       pushToast({
         tone: 'success',
         title: `已为「${person.name}」添加个人沟通边界`,
-        description: '新边界已立即约束该联系人的交付草稿防火墙审校',
+        description: '新边界将自动生效并约束后续对外草稿审校',
       });
     } catch (err) {
       setPageError(describeApiConflict(err, '添加个人沟通边界失败'));
@@ -402,342 +425,475 @@ export function PeopleView() {
     }
   };
 
+  const activeRoleMeta = activePerson ? PERSON_ROLE_META[activePerson.role] : null;
+  const activeRoleTips = activePerson ? DEFAULT_ROLE_TIPS[activePerson.role] : [];
+  const activeOwnedDeliverables = activePerson
+    ? projectDetail.deliverables.filter((entry) =>
+        entry.rel_path.startsWith(`deliverables/${activePerson.id}/`)
+      )
+    : [];
+  const activeLinkedBoardItems = activePerson
+    ? projectDetail.board.items.filter((item) => item.target_person_id === activePerson.id)
+    : [];
+  const isDeletingActive = Boolean(activePerson && deletingId === activePerson.id);
+
   return (
-    <div data-testid="people-view" className="mx-auto max-w-5xl space-y-4 p-4 pb-10">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setRoleFilter('all')}
-            className={cn(
-              'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-              effectiveRoleFilter === 'all'
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:text-foreground'
-            )}
-          >
-            全部 ({people.length})
-          </button>
-          {PERSON_ROLE_OPTIONS.map((role) => {
-            const count = people.filter((p) => p.role === role).length;
-            if (count === 0) return null;
-            return (
-              <button
-                key={role}
-                type="button"
-                onClick={() => setRoleFilter(role)}
-                className={cn(
-                  'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                  effectiveRoleFilter === role
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {PERSON_ROLE_META[role].label} ({count})
-              </button>
-            );
-          })}
+    <div
+      data-testid="people-view"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-white md:flex-row"
+    >
+      {/* Left Directory Pane */}
+      <aside
+        data-testid="people-directory"
+        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-[252px] md:border-b-0 md:border-r"
+      >
+        <div className="shrink-0 space-y-2 border-b border-border/70 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              干系人名录
+              <span className="ml-1 text-[11px] font-normal text-muted-foreground tabular-nums">
+                ({people.length})
+              </span>
+            </span>
+            <Button
+              variant="outline"
+              size="xxs"
+              data-testid="add-person-btn"
+              onClick={openCreateDialog}
+            >
+              <UserPlus className="size-3" />
+              新增人物
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRoleFilter('all')}
+              className={cn(
+                'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                effectiveRoleFilter === 'all'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+              )}
+            >
+              全部 ({people.length})
+            </button>
+            {PERSON_ROLE_OPTIONS.map((role) => {
+              const count = people.filter((p) => p.role === role).length;
+              if (count === 0) return null;
+              return (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => setRoleFilter(role)}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                    effectiveRoleFilter === role
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                  )}
+                >
+                  {PERSON_ROLE_META[role].label} ({count})
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <Button
-          variant="outline"
-          size="xs"
-          data-testid="add-person-btn"
-          onClick={openCreateDialog}
-        >
-          <UserPlus className="size-3.5" />
-          新增人物
-        </Button>
-      </div>
-
-      {pageError && (
-        <Banner
-          tone="error"
-          title={pageError.title}
-          description={pageError.detail}
-          data-testid="people-conflict-banner"
-        />
-      )}
-
-      {visiblePeople.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border bg-surface p-10 text-center text-xs text-muted-foreground">
-          当前筛选下暂无人物档案记录。
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-          {visiblePeople.map((person) => {
-            const roleMeta = PERSON_ROLE_META[person.role];
-            const roleTips = DEFAULT_ROLE_TIPS[person.role];
-            const ownedDeliverables = projectDetail.deliverables.filter((entry) =>
-              entry.rel_path.startsWith(`deliverables/${person.id}/`)
-            );
-            const linkedBoardItems = projectDetail.board.items.filter(
-              (item) => item.target_person_id === person.id
-            );
-            const isDeleting = deletingId === person.id;
-
-            return (
-              <Card key={person.id} data-testid={`person-card-${person.id}`}>
-                <CardHeader className="pb-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CardTitle className="text-sm">{person.name}</CardTitle>
-                        <Badge variant={roleMeta.badgeVariant}>{roleMeta.label}</Badge>
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          {person.id}
-                        </span>
-                      </div>
-                      <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Building2 className="size-3.5 shrink-0" />
-                        <span>
-                          {person.org}
-                          {person.title ? ` · ${person.title}` : ''}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        data-testid={`edit-person-${person.id}`}
-                        aria-label={`编辑人物 ${person.name}`}
-                        onClick={() => openEditDialog(person)}
-                      >
-                        <Pencil className="size-3.5 text-muted-foreground" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        data-testid={`delete-person-${person.id}`}
-                        aria-label={`删除人物 ${person.name}`}
-                        onClick={() =>
-                          setConfirmDeleteId((prev) => (prev === person.id ? null : person.id))
-                        }
-                      >
-                        <Trash2 className="size-3.5 text-muted-foreground hover:text-red-600" />
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-
-                <CardContent className="space-y-3 text-xs">
-                  {confirmDeleteId === person.id && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50/80 px-3 py-2 text-red-900">
-                      <span>确认删除「{person.name}」？若仍存在引用将被拦截。</span>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="xxs"
-                          onClick={() => setConfirmDeleteId(null)}
-                          disabled={isDeleting}
-                        >
-                          取消
-                        </Button>
-                        <Button
-                          variant="destructive"
-                          size="xxs"
-                          data-testid={`confirm-delete-person-${person.id}`}
-                          onClick={() => void handleDeletePerson(person)}
-                          disabled={isDeleting}
-                        >
-                          {isDeleting && <Loader2 className="size-3 animate-spin" />}
-                          确认删除
-                        </Button>
-                      </div>
-                    </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-0.5 workbench-scroll">
+          {visiblePeople.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border/80 px-3 py-6 text-center text-[11px] text-muted-foreground">
+              当前筛选下暂无干系人
+            </div>
+          ) : (
+            visiblePeople.map((person) => {
+              const active = activePerson?.id === person.id;
+              const roleMeta = PERSON_ROLE_META[person.role];
+              const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
+              return (
+                <button
+                  key={person.id}
+                  type="button"
+                  data-testid={`person-list-item-${person.id}`}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => {
+                    setSelectedPersonId(person.id);
+                    setConfirmDeleteId(null);
+                    setQuickRulePersonId(null);
+                  }}
+                  className={cn(
+                    'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
+                    active
+                      ? 'bg-accent text-foreground'
+                      : 'text-foreground/85 hover:bg-accent/60'
                   )}
-
-                  {roleTips.length > 0 && (
-                    <div className="rounded-md border border-blue-200/70 bg-blue-50/50 px-2.5 py-2 space-y-1">
-                      <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900">
-                        <Lightbulb className="size-3 text-blue-600" />
-                        角色通用沟通提示
-                      </div>
-                      <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-blue-950/85">
-                        {roleTips.map((tip, idx) => (
-                          <li key={idx}>{tip}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-muted-foreground">
-                      核心诉求与关注点 ({person.concerns.length})
-                    </div>
-                    {person.concerns.length === 0 ? (
-                      <p className="text-[11px] text-muted-foreground">暂未记录核心诉求。</p>
-                    ) : (
-                      <ul className="list-disc space-y-1 pl-4 text-xs text-foreground/90 leading-relaxed">
-                        {person.concerns.map((concern, idx) => (
-                          <li key={idx}>{concern}</li>
-                        ))}
-                      </ul>
+                >
+                  <div
+                    className={cn(
+                      'flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
+                      active
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-white border border-border text-foreground/80'
                     )}
+                  >
+                    {person.name.slice(0, 1)}
                   </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
-                        <ShieldAlert className="size-3 text-red-600" />
-                        个人沟通边界 ({person.boundaries.length})
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {person.name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQuickRulePersonId((prev) =>
-                            prev === person.id ? null : person.id
-                          );
-                          setQuickRuleLevel('redline');
-                          setQuickRuleContent('');
-                        }}
-                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-brand hover:underline cursor-pointer"
-                      >
-                        <Plus className="size-3" />
-                        添加边界
-                      </button>
+                      {redlineCount > 0 && (
+                        <span
+                          title={`${redlineCount} 条沟通硬红线`}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-red-50 px-1 py-0 text-[10px] font-medium text-red-700 tabular-nums"
+                        >
+                          <span className="size-1.5 rounded-full bg-red-500" />
+                          {redlineCount}
+                        </span>
+                      )}
                     </div>
-
-                    {quickRulePersonId === person.id && (
-                      <div className="space-y-2 rounded-md border border-brand/40 bg-brand-soft/30 p-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            aria-label="新边界级别"
-                            value={quickRuleLevel}
-                            onChange={(e) => setQuickRuleLevel(e.target.value as RuleLevel)}
-                            className="h-7 rounded border border-input bg-surface px-2 text-[11px] outline-none"
-                          >
-                            <option value="redline">REDLINE（硬红线）</option>
-                            <option value="guideline">GUIDELINE（沟通准则）</option>
-                          </select>
-                        </div>
-                        <Textarea
-                          aria-label="新个人沟通边界内容"
-                          value={quickRuleContent}
-                          onChange={(e) => setQuickRuleContent(e.target.value)}
-                          rows={2}
-                          placeholder="输入针对该联系人的沟通红线或注意事项…"
-                        />
-                        <div className="flex justify-end gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="xxs"
-                            onClick={() => setQuickRulePersonId(null)}
-                            disabled={savingQuickRule}
-                          >
-                            取消
-                          </Button>
-                          <Button
-                            variant="brand"
-                            size="xxs"
-                            onClick={() => void handleSaveQuickBoundary(person)}
-                            disabled={savingQuickRule || !quickRuleContent.trim()}
-                          >
-                            {savingQuickRule && <Loader2 className="size-3 animate-spin" />}
-                            保存边界
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-
-                    {person.boundaries.length === 0 ? (
-                      <p className="text-[11px] text-muted-foreground">暂无专属个人沟通边界。</p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {person.boundaries.map((rule) => (
-                          <div
-                            key={rule.id}
-                            className={cn(
-                              'rounded-md border px-2.5 py-2 space-y-1.5',
-                              rule.level === 'redline'
-                                ? 'border-red-200 bg-red-50/45'
-                                : 'border-border bg-muted/25'
-                            )}
-                          >
-                            <div className="flex items-start gap-2">
-                              <RuleLevelBadge level={rule.level} />
-                              <span className="leading-relaxed text-foreground">
-                                {rule.content}
-                              </span>
-                            </div>
-                            <EvidenceTriggerList
-                              evidence={rule.evidence}
-                              label="出处原话"
-                              compact
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <span className="shrink-0">{roleMeta.label}</span>
+                      <span className="opacity-50">·</span>
+                      <span className="truncate">{person.title || person.org}</span>
+                    </div>
                   </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </aside>
 
-                  {(ownedDeliverables.length > 0 || linkedBoardItems.length > 0) && (
-                    <div className="space-y-2 border-t border-border/80 pt-2.5">
-                      {ownedDeliverables.length > 0 && (
-                        <div className="space-y-1">
-                          <div className="text-[11px] font-semibold text-muted-foreground">
-                            名下交付草稿 ({ownedDeliverables.length})
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {ownedDeliverables.map((entry) => {
-                              const audit = projectDetail.audits.records[entry.rel_path];
-                              return (
-                                <button
-                                  key={entry.rel_path}
-                                  type="button"
-                                  onClick={() =>
-                                    openSidePeek({ kind: 'deliverable', path: entry.rel_path })
-                                  }
-                                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-[11px] text-foreground transition-colors hover:border-brand hover:text-brand cursor-pointer"
-                                >
-                                  <FileCheck2 className="size-3 shrink-0 text-brand" />
-                                  <span className="max-w-44 truncate">
-                                    {pathBasename(entry.rel_path)}
-                                  </span>
-                                  <FirewallShieldBadge
-                                    audit={audit}
-                                    compact
-                                    className="border-0 bg-transparent px-0 py-0"
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+      {/* Right Full Dossier Workspace */}
+      <section
+        data-testid="people-detail-pane"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
+      >
+        {pageError && (
+          <div className="shrink-0 border-b border-border/70 px-6 py-3">
+            <Banner
+              tone="error"
+              title={pageError.title}
+              description={pageError.detail}
+              data-testid="people-conflict-banner"
+            />
+          </div>
+        )}
 
-                      {linkedBoardItems.length > 0 && (
-                        <div className="space-y-1">
-                          <div className="text-[11px] font-semibold text-muted-foreground">
-                            关联看板事项 ({linkedBoardItems.length})
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {linkedBoardItems.map((item) => (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() =>
-                                  openSidePeek({ kind: 'board_item', itemId: item.id })
-                                }
-                                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-brand hover:text-brand cursor-pointer"
-                              >
-                                <StatusIcon column={item.column} size={12} />
-                                <span className="max-w-48 truncate">{item.title}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+        {!activePerson || !activeRoleMeta ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-xs text-muted-foreground">
+            <p>暂无干系人档案记录，点击下方按钮新增第一位关键干系人。</p>
+            <Button variant="default" size="xs" onClick={openCreateDialog}>
+              <UserPlus className="size-3.5" />
+              新增人物
+            </Button>
+          </div>
+        ) : (
+          <div
+            data-testid={`person-card-${activePerson.id}`}
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-6 workbench-scroll"
+          >
+            {/* 1. Profile Header */}
+            <header className="space-y-3 border-b border-border/80 pb-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-semibold text-foreground">
+                    {activePerson.name.slice(0, 1)}
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-semibold tracking-tight text-foreground">
+                        {activePerson.name}
+                      </h2>
+                      <Badge variant={activeRoleMeta.badgeVariant}>{activeRoleMeta.label}</Badge>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {activePerson.id}
+                      </span>
+                    </div>
+                    <p className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                      <Building2 className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        {activePerson.org}
+                        {activePerson.title ? ` · ${activePerson.title}` : ''}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid={`edit-person-${activePerson.id}`}
+                    aria-label={`编辑人物 ${activePerson.name}`}
+                    onClick={() => openEditDialog(activePerson)}
+                  >
+                    <Pencil className="size-3.5" />
+                    编辑信息
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid={`delete-person-${activePerson.id}`}
+                    aria-label={`删除人物 ${activePerson.name}`}
+                    className="text-muted-foreground hover:bg-red-50 hover:text-red-700"
+                    onClick={() =>
+                      setConfirmDeleteId((prev) =>
+                        prev === activePerson.id ? null : activePerson.id
+                      )
+                    }
+                  >
+                    <Trash2 className="size-3.5" />
+                    删除
+                  </Button>
+                </div>
+              </div>
+
+              {confirmDeleteId === activePerson.id && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-900">
+                  <span>确认删除「{activePerson.name}」？若仍关联项目事项或草稿，将先保留该档案。</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="xxs"
+                      onClick={() => setConfirmDeleteId(null)}
+                      disabled={isDeletingActive}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="xxs"
+                      data-testid={`confirm-delete-person-${activePerson.id}`}
+                      onClick={() => void handleDeletePerson(activePerson)}
+                      disabled={isDeletingActive}
+                    >
+                      {isDeletingActive && <Loader2 className="size-3 animate-spin" />}
+                      确认删除
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* Role tips & concerns */}
+              <div className="grid grid-cols-1 gap-3 pt-1 lg:grid-cols-2">
+                <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1.5">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    核心关注点 ({activePerson.concerns.length})
+                  </div>
+                  {activePerson.concerns.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">暂未记录核心关注点。</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {activePerson.concerns.map((concern, idx) => (
+                        <span
+                          key={idx}
+                          title={concern}
+                          className="inline-flex max-w-full items-center rounded-md border border-border/80 bg-white px-2 py-0.5 text-xs text-foreground/90"
+                        >
+                          <span className="truncate">{concern}</span>
+                        </span>
+                      ))}
                     </div>
                   )}
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                </div>
+
+                {activeRoleTips.length > 0 && (
+                  <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                      <Lightbulb className="size-3 text-amber-600/80" />
+                      角色通用沟通提示
+                    </div>
+                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-foreground/85 leading-relaxed">
+                      {activeRoleTips.map((tip, idx) => (
+                        <li key={idx}>{tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </header>
+
+            {/* 2. Personal Communication Boundaries */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <ShieldAlert className="size-4 text-red-600/85" />
+                  <h3 className="text-xs font-semibold text-foreground">
+                    个人沟通红线与建议 ({activePerson.boundaries.length})
+                  </h3>
+                </div>
+                <Button
+                  variant="outline"
+                  size="xxs"
+                  onClick={() => {
+                    setQuickRulePersonId((prev) =>
+                      prev === activePerson.id ? null : activePerson.id
+                    );
+                    setQuickRuleLevel('redline');
+                    setQuickRuleContent('');
+                  }}
+                >
+                  <Plus className="size-3" />
+                  添加边界
+                </Button>
+              </div>
+
+              {quickRulePersonId === activePerson.id && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="新边界级别"
+                      value={quickRuleLevel}
+                      onChange={(e) => setQuickRuleLevel(e.target.value as RuleLevel)}
+                      className="h-7 rounded-md border border-input bg-white px-2 text-[11px] outline-none"
+                    >
+                      <option value="redline">REDLINE（硬红线）</option>
+                      <option value="guideline">GUIDELINE（沟通准则）</option>
+                    </select>
+                  </div>
+                  <Textarea
+                    aria-label="新个人沟通边界内容"
+                    value={quickRuleContent}
+                    onChange={(e) => setQuickRuleContent(e.target.value)}
+                    rows={2}
+                    placeholder="输入针对该联系人的沟通红线或注意事项…"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="xxs"
+                      onClick={() => setQuickRulePersonId(null)}
+                      disabled={savingQuickRule}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      variant="default"
+                      size="xxs"
+                      onClick={() => void handleSaveQuickBoundary(activePerson)}
+                      disabled={savingQuickRule || !quickRuleContent.trim()}
+                    >
+                      {savingQuickRule && <Loader2 className="size-3 animate-spin" />}
+                      保存边界
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {activePerson.boundaries.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border/80 px-4 py-6 text-center text-xs text-muted-foreground">
+                  暂无专属个人沟通红线或建议，点击右上角「添加边界」即可记录。
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {activePerson.boundaries.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className={cn(
+                        'rounded-lg border px-3.5 py-2.5 text-xs space-y-2',
+                        rule.level === 'redline'
+                          ? 'border-red-200/90 bg-red-50/35'
+                          : 'border-border/80 bg-muted/25'
+                      )}
+                    >
+                      <div className="flex items-start gap-2">
+                        <RuleLevelBadge level={rule.level} />
+                        <span className="leading-relaxed text-foreground break-words">
+                          {rule.content}
+                        </span>
+                      </div>
+                      <EvidenceTriggerList
+                        evidence={rule.evidence}
+                        label="出处原话"
+                        compact
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 3. Linked Board Items & Outbound Deliverables */}
+            <section className="grid grid-cols-1 gap-4 border-t border-border/80 pt-5 lg:grid-cols-2">
+              <div className="space-y-2.5 min-w-0">
+                <h3 className="text-xs font-semibold text-foreground">
+                  关联推进事项 ({activeLinkedBoardItems.length})
+                </h3>
+                {activeLinkedBoardItems.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border/80 px-3.5 py-5 text-center text-xs text-muted-foreground">
+                    暂无关联看板事项
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {activeLinkedBoardItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          openSidePeek({ kind: 'board_item', itemId: item.id })
+                        }
+                        className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-border/80 bg-white px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/35 cursor-pointer"
+                      >
+                        <span className="inline-flex min-w-0 flex-1 items-center gap-2">
+                          <StatusIcon column={item.column} size={13} />
+                          <span className="truncate font-medium">{item.title}</span>
+                        </span>
+                        {item.deadline && (
+                          <span
+                            title={item.deadline}
+                            className="max-w-28 shrink-0 truncate text-[11px] text-muted-foreground tabular-nums"
+                          >
+                            {item.deadline}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2.5 min-w-0">
+                <h3 className="text-xs font-semibold text-foreground">
+                  待发给 Ta 的交付草稿 ({activeOwnedDeliverables.length})
+                </h3>
+                {activeOwnedDeliverables.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border/80 px-3.5 py-5 text-center text-xs text-muted-foreground">
+                    暂无名下待发交付草稿
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {activeOwnedDeliverables.map((entry) => {
+                      const audit = projectDetail.audits.records[entry.rel_path];
+                      return (
+                        <button
+                          key={entry.rel_path}
+                          type="button"
+                          onClick={() =>
+                            openSidePeek({ kind: 'deliverable', path: entry.rel_path })
+                          }
+                          className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-border/80 bg-white px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/35 cursor-pointer"
+                        >
+                          <span className="inline-flex min-w-0 flex-1 items-center gap-2">
+                            <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate font-medium">
+                              {pathBasename(entry.rel_path)}
+                            </span>
+                          </span>
+                          <FirewallShieldBadge audit={audit} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+      </section>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto workbench-scroll">
@@ -746,7 +902,7 @@ export function PeopleView() {
               {form.mode === 'create' ? '新增项目人物' : `编辑人物：${form.name}`}
             </DialogTitle>
             <DialogDescription>
-              维护干系人角色、核心诉求与专属沟通边界；个人边界将自动参与其交付草稿的防火墙审校。
+              维护干系人角色、核心关注点与个人沟通边界；个人边界将自动参与后续交付草稿审校。
             </DialogDescription>
           </DialogHeader>
 
@@ -828,7 +984,7 @@ export function PeopleView() {
 
             <div className="space-y-1">
               <label htmlFor="person-form-concerns" className="text-xs font-medium">
-                核心诉求（每行一条）
+                核心关注点（每行一条）
               </label>
               <Textarea
                 id="person-form-concerns"

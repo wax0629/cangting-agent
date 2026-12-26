@@ -159,7 +159,7 @@ const ActionDisclosureRow = React.memo(function ActionDisclosureRow({
                 onOpenSidePeek(summary.sidePeekTarget!);
               }}
               title={`在侧边预览打开 ${summary.normalizedPath}`}
-              className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11px] text-brand hover:bg-brand-soft hover:underline cursor-pointer"
+              className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11px] text-foreground/80 hover:bg-accent hover:text-foreground hover:underline cursor-pointer"
             >
               <span className="truncate">{summary.targetLabel}</span>
               <ExternalLink className="size-2.5 shrink-0 opacity-70" />

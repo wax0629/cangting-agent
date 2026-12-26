@@ -422,7 +422,22 @@ describe('Workbench shell integration', () => {
     });
     expect(scrollSpy).toHaveBeenCalledTimes(1);
 
-    // 4. Press ESC closes SidePeek
+    // 4. Click backdrop outside drawer closes SidePeek; re-open and press ESC also closes it
+    const backdrop = canvasContainer.querySelector(
+      '[data-testid="side-peek-backdrop"]'
+    ) as HTMLDivElement;
+    expect(backdrop).not.toBeNull();
+    await act(async () => {
+      backdrop.click();
+    });
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).toBeNull();
+
+    await act(async () => {
+      quoteBtn!.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
@@ -545,7 +560,7 @@ describe('Workbench shell integration', () => {
     });
     await flushUi(30);
 
-    // Open company manual in SidePeek
+    // Open company manual in centered wide Dialog modal
     const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('公司产品手册')
     );
@@ -555,15 +570,29 @@ describe('Workbench shell integration', () => {
     });
     await waitForCondition(() =>
       Boolean(
-        container
-          .querySelector('[data-testid="side-peek-drawer"]')
+        document
+          .querySelector('[data-testid="doc-modal-dialog"]')
           ?.textContent?.includes('蓝鲸-600')
       )
     );
 
-    const drawer = container.querySelector('[data-testid="side-peek-drawer"]');
-    expect(drawer?.getAttribute('data-peek-kind')).toBe('company_manual');
-    expect(drawer?.textContent).toContain('蓝鲸-600');
+    const docModal = document.querySelector('[data-testid="doc-modal-dialog"]');
+    expect(docModal?.getAttribute('data-peek-kind')).toBe('company_manual');
+    expect(docModal?.textContent).toContain('蓝鲸-600');
+    // Ensure developer jargon badges are removed from MarkdownDocPeek
+    expect(docModal?.textContent).not.toContain('AI 硬只读');
+    expect(docModal?.textContent).not.toContain('人机共管');
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).toBeNull();
+
+    // Close company manual modal before interacting with background controls
+    const closeManualBtn = docModal?.querySelector(
+      'button[aria-label="关闭文档弹窗"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      closeManualBtn.click();
+    });
+    await flushUi(20);
+    expect(document.querySelector('[data-testid="doc-modal-dialog"]')).toBeNull();
 
     // Collapse left sidebar and right copilot, then re-expand
     const collapseLeftBtn = container.querySelector(
@@ -1178,7 +1207,7 @@ describe('Workbench shell integration', () => {
       });
       await flushUi(30);
 
-      // 1. Open company manual and start editing.
+      // 1. Open company manual in centered modal and start editing.
       const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('公司产品手册')
       );
@@ -1188,12 +1217,12 @@ describe('Workbench shell integration', () => {
       await flushUi(30);
 
       const editBtn = Array.from(
-        container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+        document.querySelectorAll('[data-testid="doc-modal-dialog"] button')
       ).find((b) => b.textContent?.includes('编辑')) as HTMLButtonElement;
       await act(async () => {
         editBtn.click();
       });
-      const manualTextarea = container.querySelector(
+      const manualTextarea = document.querySelector(
         'textarea[aria-label="公司产品手册内容"]'
       ) as HTMLTextAreaElement;
       const setter = Object.getOwnPropertyDescriptor(
@@ -1215,13 +1244,13 @@ describe('Workbench shell integration', () => {
       await flushUi(30);
       expect(
         (
-          container.querySelector(
+          document.querySelector(
             'textarea[aria-label="公司产品手册内容"]'
           ) as HTMLTextAreaElement
         )?.value
       ).toBe('# 修改中的未保存手册草稿');
 
-      // 2. Open New Project modal on top, dispatch a defaultPrevented Escape event -> SidePeek must NOT close.
+      // 2. Open New Project modal on top, dispatch a defaultPrevented Escape event -> doc modal must NOT close.
       const newProjBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('新建项目')
       ) as HTMLButtonElement;
@@ -1235,18 +1264,18 @@ describe('Workbench shell integration', () => {
       await act(async () => {
         window.dispatchEvent(consumedEsc);
       });
-      expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
       expect(
         (
-          container.querySelector(
+          document.querySelector(
             'textarea[aria-label="公司产品手册内容"]'
           ) as HTMLTextAreaElement
         )?.value
       ).toBe('# 修改中的未保存手册草稿');
 
-      // Close modal via cancel button, then verify AGENT.md uses projectDetail without issuing GET /docs?path=AGENT.md.
+      // Close New Project modal via cancel button, then verify AGENT.md opens in centered modal without GET /docs?path=AGENT.md.
       const cancelModalBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
-        (b) => b.textContent?.includes('取消')
+        (b) => b.textContent?.includes('取消') && !b.closest('[data-testid="doc-modal-dialog"]')
       ) as HTMLButtonElement;
       await act(async () => {
         cancelModalBtn.click();
@@ -1261,18 +1290,30 @@ describe('Workbench shell integration', () => {
       });
       await waitForCondition(() =>
         Boolean(
-          container
-            .querySelector('[data-testid="side-peek-drawer"]')
+          document
+            .querySelector('[data-testid="doc-modal-dialog"]')
             ?.textContent?.includes('北洄河项目记忆')
         )
       );
-      expect(container.querySelector('[data-testid="side-peek-drawer"]')?.textContent).toContain(
+      expect(document.querySelector('[data-testid="doc-modal-dialog"]')?.textContent).toContain(
         '北洄河项目记忆'
       );
+      expect(
+        document.querySelector('[data-testid="doc-modal-dialog"]')?.getAttribute('data-peek-kind')
+      ).toBe('agent_md');
       const agentDocGet = fetchMock.mock.calls.find(([url]) =>
         String(url).includes('path=AGENT.md')
       );
       expect(agentDocGet).toBeUndefined();
+
+      // Close AGENT.md modal before switching back to CT-26114.
+      const closeAgentBtn = document.querySelector(
+        '[data-testid="doc-modal-dialog"] button[aria-label="关闭文档弹窗"]'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        closeAgentBtn.click();
+      });
+      await flushUi(20);
 
       // 3. Switch back to CT-26114, open deliverable peek, click copy with clipboard unavailable -> error toast.
       const proj1Btn = container.querySelector(
@@ -1371,7 +1412,7 @@ describe('Workbench shell integration', () => {
     });
     await flushUi(30);
 
-    // 1. Editing company manual locks textarea while PUT is in flight.
+    // 1. Editing company manual inside centered modal locks textarea while PUT is in flight.
     const manualBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('公司产品手册')
     );
@@ -1380,16 +1421,16 @@ describe('Workbench shell integration', () => {
     });
     await waitForCondition(() =>
       Boolean(
-        container.querySelector('[data-testid="side-peek-drawer"]')?.textContent?.includes('蓝鲸-600')
+        document.querySelector('[data-testid="doc-modal-dialog"]')?.textContent?.includes('蓝鲸-600')
       )
     );
     const editBtn = Array.from(
-      container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+      document.querySelectorAll('[data-testid="doc-modal-dialog"] button')
     ).find((b) => b.textContent?.includes('编辑')) as HTMLButtonElement;
     await act(async () => {
       editBtn.click();
     });
-    const textarea = container.querySelector(
+    const textarea = document.querySelector(
       'textarea[aria-label="公司产品手册内容"]'
     ) as HTMLTextAreaElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -1398,7 +1439,7 @@ describe('Workbench shell integration', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const saveBtn = Array.from(
-      container.querySelectorAll('[data-testid="side-peek-drawer"] button')
+      document.querySelectorAll('[data-testid="doc-modal-dialog"] button')
     ).find((b) => b.textContent?.includes('保存')) as HTMLButtonElement;
     await act(async () => {
       saveBtn.click();
@@ -1417,11 +1458,19 @@ describe('Workbench shell integration', () => {
     });
     await waitForCondition(() =>
       Boolean(
-        container
-          .querySelector('[data-testid="side-peek-drawer"]')
+        document
+          .querySelector('[data-testid="doc-modal-dialog"]')
           ?.textContent?.includes('冻结保存版本')
       )
     );
+
+    const closeManualBtn = document.querySelector(
+      '[data-testid="doc-modal-dialog"] button[aria-label="关闭文档弹窗"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      closeManualBtn.click();
+    });
+    await flushUi(20);
 
     // 2. Trigger a slow background project list GET via resync_required, create a new project before it finishes,
     //    then resolve the stale list GET -> newly created CT-26116 must remain in the left sidebar.

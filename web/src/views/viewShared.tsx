@@ -69,9 +69,9 @@ export const WORKSTREAM_STATUS_META: Record<
   WorkstreamStatus,
   { label: string; variant: 'info' | 'warning' | 'secondary' | 'muted' }
 > = {
-  active: { label: '推进中', variant: 'info' },
+  active: { label: '推进中', variant: 'secondary' },
   needs_eval: { label: '待评估', variant: 'warning' },
-  optional: { label: '可选跟进', variant: 'secondary' },
+  optional: { label: '可选跟进', variant: 'muted' },
   on_hold: { label: '暂缓', variant: 'muted' },
 };
 
@@ -79,9 +79,9 @@ export const PERSON_ROLE_META: Record<
   PersonRole,
   { label: string; badgeVariant: 'info' | 'success' | 'warning' | 'secondary' | 'outline' }
 > = {
-  client_decision: { label: '业主决策人', badgeVariant: 'info' },
-  client_tech: { label: '一线技术/执行', badgeVariant: 'success' },
-  channel_partner: { label: '渠道/合作方', badgeVariant: 'warning' },
+  client_decision: { label: '业主决策人', badgeVariant: 'secondary' },
+  client_tech: { label: '一线技术/执行', badgeVariant: 'secondary' },
+  channel_partner: { label: '渠道/合作方', badgeVariant: 'secondary' },
   internal_team: { label: '内部协作', badgeVariant: 'secondary' },
   other: { label: '其他干系人', badgeVariant: 'outline' },
 };
@@ -171,7 +171,7 @@ export function RuleLevelBadge({ level }: { level: RuleLevel }) {
   );
 }
 
-/** Renders clickable amber quote pills that open the exact verbatim highlight in Side Peek. */
+/** Renders clickable subtle quote triggers that open the exact verbatim highlight in Side Peek. */
 export function EvidenceTriggerList({
   evidence,
   label = '查看原话',
@@ -189,7 +189,7 @@ export function EvidenceTriggerList({
   if (!evidence || evidence.length === 0) return null;
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden', className)}>
       {evidence.map((ev, idx) => (
         <button
           key={`${ev.source_path}-${idx}`}
@@ -205,12 +205,12 @@ export function EvidenceTriggerList({
             });
           }}
           className={cn(
-            'inline-flex max-w-full items-center gap-1 rounded-md border border-amber-200 bg-amber-50/90 px-1.5 py-0.5 text-[11px] text-amber-900 transition-colors hover:bg-amber-100 cursor-pointer',
+            'inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/80 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer',
             compact ? 'max-w-[200px]' : 'max-w-[320px]'
           )}
         >
-          <Quote className="size-3 shrink-0 text-amber-600" />
-          <span className="truncate">
+          <Quote className="size-3 shrink-0 text-amber-600/80" />
+          <span className="min-w-0 truncate">
             {evidence.length > 1 ? `${label} ${idx + 1}` : label}
             {!compact && ev.quote ? ` · ${ev.quote}` : ''}
           </span>
@@ -543,7 +543,7 @@ export function DeliverableAuditEditor({
               variant="outline"
               size="xs"
               data-testid="copy-deliverable-btn"
-              title="复制纯净 Markdown 正文（不含任何审校包装头）"
+              title="复制纯净正文，可直接粘贴发送"
               onClick={() => void handleCopyPureMarkdown()}
             >
               {copied ? (
@@ -598,7 +598,7 @@ export function DeliverableAuditEditor({
                 disabled={reviewing || deleting}
               >
                 <Pencil className="size-3.5" />
-                编辑源码
+                编辑
               </Button>
             )}
 
@@ -639,7 +639,7 @@ export function DeliverableAuditEditor({
 
         {confirmDelete && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-900">
-            <span>确认删除草稿「{pathBasename(path)}」？若仍被看板事项引用将被后端拦截。</span>
+            <span>确认删除草稿「{pathBasename(path)}」？若仍关联看板事项，需先解除关联。</span>
             <div className="flex items-center gap-1.5">
               <Button
                 variant="ghost"
@@ -817,13 +817,13 @@ export function DeliverableAuditEditor({
             disabled={saving}
             readOnly={saving}
             className="min-h-[360px] h-full font-mono text-xs leading-relaxed resize-none"
-            placeholder="请输入纯 Markdown 交付正文（不含 YAML 头与审校包装头）…"
+            placeholder="请输入待发沟通正文…"
           />
         ) : serverContent.trim().length > 0 ? (
           <MarkdownContent content={serverContent} />
         ) : (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-            草稿内容为空，点击「编辑源码」补充正文。
+            草稿内容为空，点击「编辑」补充正文。
           </div>
         )}
       </div>

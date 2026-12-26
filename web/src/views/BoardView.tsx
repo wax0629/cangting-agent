@@ -343,11 +343,11 @@ export function BoardView() {
   };
 
   return (
-    <div data-testid="board-view" className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-surface/80 px-4 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground mr-0.5">
-            按人物筛选：
+    <div data-testid="board-view" className="flex h-full min-h-0 flex-col bg-white">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-[11px] text-muted-foreground mr-1">
+            筛选
           </span>
           <button
             type="button"
@@ -356,7 +356,7 @@ export function BoardView() {
               'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
               effectivePersonFilter === 'all'
                 ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:text-foreground'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             )}
           >
             全部 ({projectDetail.board.items.length})
@@ -375,7 +375,7 @@ export function BoardView() {
                   'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
                   effectivePersonFilter === person.id
                     ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:text-foreground'
+                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                 )}
               >
                 {person.name} ({count})
@@ -401,7 +401,7 @@ export function BoardView() {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-4 lg:grid-cols-3">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-3.5 lg:grid-cols-3">
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
@@ -409,17 +409,17 @@ export function BoardView() {
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
-              className="flex min-h-0 min-w-0 flex-col rounded-lg border border-border bg-muted/40"
+              className="flex min-h-0 min-w-0 flex-col rounded-lg bg-muted/45 overflow-hidden"
             >
-              <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 py-2">
+              <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3">
                 <div className="flex min-w-0 items-center gap-2">
                   <StatusIcon column={colKey} />
-                  <span className="truncate text-xs font-semibold text-foreground">
+                  <span className="truncate text-xs font-medium text-foreground">
                     {meta.label}
                   </span>
-                  <Badge variant="muted" className="tabular-nums">
+                  <span className="text-xs text-muted-foreground tabular-nums">
                     {items.length}
-                  </Badge>
+                  </span>
                 </div>
                 <Button
                   variant="ghost"
@@ -432,9 +432,9 @@ export function BoardView() {
                 </Button>
               </header>
 
-              <div className="flex-1 space-y-2.5 overflow-auto p-2.5 workbench-scroll">
+              <div className="flex-1 space-y-2 overflow-auto px-2 pb-2.5 workbench-scroll">
                 {items.length === 0 ? (
-                  <div className="rounded-md border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-md border border-dashed border-border/70 py-8 text-center text-[11px] text-muted-foreground">
                     暂无事项
                   </div>
                 ) : (
@@ -461,34 +461,31 @@ export function BoardView() {
                       <Card
                         key={item.id}
                         data-testid={`board-card-${item.id}`}
-                        className={cn(
-                          'transition-colors hover:border-slate-300',
-                          item.cross_project &&
-                            !item.cross_project.transferred &&
-                            'border-indigo-200 bg-indigo-50/20'
-                        )}
+                        className="group min-w-0 overflow-hidden rounded-md border-border/60 bg-white shadow-2xs transition-colors hover:border-border"
                       >
-                        <CardContent className="space-y-2 p-3">
-                          <div className="flex items-start justify-between gap-2">
+                        <CardContent className="min-w-0 space-y-2 p-3">
+                          <div className="flex min-w-0 items-start justify-between gap-2">
                             <button
                               type="button"
                               onClick={() =>
                                 openSidePeek({ kind: 'board_item', itemId: item.id })
                               }
-                              className="flex min-w-0 flex-1 items-start gap-1.5 text-left text-xs font-semibold text-foreground hover:text-brand cursor-pointer"
+                              className="flex min-w-0 flex-1 items-start gap-1.5 text-left text-[12.5px] font-medium text-foreground hover:text-foreground/80 cursor-pointer"
                             >
-                              <StatusIcon column={item.column} className="mt-0.5" />
-                              <span className="leading-snug">{item.title}</span>
+                              <StatusIcon column={item.column} className="mt-0.5 shrink-0" />
+                              <span className="min-w-0 flex-1 leading-snug break-words">
+                                {item.title}
+                              </span>
                             </button>
 
-                            <div className="flex shrink-0 items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
                               {item.column === 'blocked' && (
                                 <button
                                   type="button"
                                   disabled={itemActionBusy}
                                   title="移入待推进"
                                   onClick={() => void handleQuickMove(item, 'todo')}
-                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-white px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
                                 >
                                   <ArrowRight className="size-2.5" />
                                   <span>待推进</span>
@@ -501,12 +498,12 @@ export function BoardView() {
                                   disabled={itemActionBusy}
                                   title="标记为已解决（自动挂人工锁定）"
                                   onClick={() => void handleQuickMove(item, 'resolved')}
-                                  className="inline-flex items-center gap-0.5 rounded border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-white px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
                                 >
                                   {isBusy ? (
                                     <Loader2 className="size-2.5 animate-spin" />
                                   ) : (
-                                    <Check className="size-2.5" />
+                                    <Check className="size-2.5 text-emerald-600" />
                                   )}
                                   <span>已解决</span>
                                 </button>
@@ -517,7 +514,7 @@ export function BoardView() {
                                   disabled={itemActionBusy}
                                   title="移回待推进（解除人工锁定）"
                                   onClick={() => void handleQuickMove(item, 'todo')}
-                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex items-center gap-0.5 rounded border border-border bg-white px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
                                 >
                                   {isBusy ? (
                                     <Loader2 className="size-2.5 animate-spin" />
@@ -530,13 +527,13 @@ export function BoardView() {
                             </div>
                           </div>
 
-                          <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                          <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
                             {item.description}
                           </p>
 
                           {item.column === 'resolved' && item.resolution_note && (
-                            <div className="rounded border border-emerald-200/80 bg-emerald-50/50 px-2 py-1 text-[11px] text-emerald-900 line-clamp-2">
-                              <span className="font-medium">消解说明：</span>
+                            <div className="rounded bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground line-clamp-2 break-words">
+                              <span className="font-medium text-foreground/80">消解说明：</span>
                               {item.resolution_note}
                             </div>
                           )}
@@ -544,35 +541,33 @@ export function BoardView() {
                           {item.cross_project && (
                             <div
                               data-testid={`cross-project-box-${item.id}`}
-                              className={cn(
-                                'rounded-md border px-2.5 py-2 text-[11px] space-y-1.5',
-                                item.cross_project.transferred
-                                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
-                                  : 'border-indigo-200 bg-indigo-50/80 text-indigo-950'
-                              )}
+                              className="min-w-0 rounded-md border border-border/80 bg-muted/45 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1 font-medium">
-                                  <ArrowRightLeft className="size-3 shrink-0" />
-                                  <span>
-                                    跨项目归属：{item.cross_project.target_project_id}
+                              <div className="flex min-w-0 items-center justify-between gap-2">
+                                <span
+                                  className="inline-flex min-w-0 flex-1 items-center gap-1 font-medium text-foreground/90"
+                                  title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
+                                >
+                                  <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
+                                  <span className="truncate">
+                                    跨项目：{item.cross_project.target_project_id}
                                     {crossTargetProject ? ` · ${crossTargetProject.name}` : ''}
                                   </span>
                                 </span>
                                 {item.cross_project.transferred && (
-                                  <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                                  <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
                                     <CheckCircle2 className="size-2.5" />
-                                    已转入
+                                    <span>已转入</span>
                                   </Badge>
                                 )}
                               </div>
-                              <p className="text-[11px] opacity-85 line-clamp-2">
+                              <p className="text-[11px] text-muted-foreground line-clamp-2 break-words">
                                 {item.cross_project.reason}
                               </p>
                               <div className="flex items-center gap-1.5 pt-0.5">
                                 {!item.cross_project.transferred ? (
                                   <Button
-                                    variant="brand"
+                                    variant="outline"
                                     size="xxs"
                                     data-testid={`transfer-item-${item.id}`}
                                     disabled={isTransferring}
@@ -594,10 +589,12 @@ export function BoardView() {
                                       onClick={() =>
                                         selectProject(item.cross_project!.target_project_id)
                                       }
-                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline cursor-pointer"
+                                      className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-foreground/80 hover:text-foreground hover:underline cursor-pointer"
                                     >
-                                      <ExternalLink className="size-3" />
-                                      前往 {item.cross_project.target_project_id} 查看
+                                      <ExternalLink className="size-3 shrink-0" />
+                                      <span className="truncate">
+                                        前往 {item.cross_project.target_project_id} 查看
+                                      </span>
                                     </button>
                                   )
                                 )}
@@ -605,39 +602,50 @@ export function BoardView() {
                             </div>
                           )}
 
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden pt-0.5">
                             {targetPerson && (
-                              <Badge variant="outline">
-                                <User className="size-3 text-muted-foreground" />
-                                {targetPerson.name}
-                              </Badge>
+                              <span
+                                title={targetPerson.name}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/80"
+                              >
+                                <User className="size-3 shrink-0 text-muted-foreground" />
+                                <span className="max-w-28 truncate">{targetPerson.name}</span>
+                              </span>
                             )}
                             {item.deadline && (
-                              <Badge variant="warning" className="tabular-nums">
-                                <CalendarClock className="size-3" />
-                                DDL {item.deadline}
-                              </Badge>
+                              <span
+                                title={`DDL ${item.deadline}`}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums"
+                              >
+                                <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
+                                <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                              </span>
                             )}
                             {item.resolved_by_user && (
-                              <Badge variant="success" data-testid={`user-locked-${item.id}`}>
-                                <Lock className="size-3" />
-                                人工锁定
-                              </Badge>
+                              <span
+                                data-testid={`user-locked-${item.id}`}
+                                title="人工锁定"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                              >
+                                <Lock className="size-3 shrink-0 text-emerald-600" />
+                                <span className="truncate">人工锁定</span>
+                              </span>
                             )}
                             {item.deliverable_path && (
                               <button
                                 type="button"
                                 data-testid={`deliverable-pill-${item.id}`}
+                                title={pathBasename(item.deliverable_path)}
                                 onClick={() =>
                                   openSidePeek({
                                     kind: 'deliverable',
                                     path: item.deliverable_path!,
                                   })
                                 }
-                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[11px] text-foreground transition-colors hover:border-brand hover:text-brand cursor-pointer"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/85 transition-colors hover:border-foreground/30 hover:bg-accent cursor-pointer"
                               >
-                                <FileCheck2 className="size-3 shrink-0" />
-                                <span className="max-w-32 truncate">
+                                <FileCheck2 className="size-3 shrink-0 text-muted-foreground" />
+                                <span className="min-w-0 max-w-36 truncate">
                                   {pathBasename(item.deliverable_path)}
                                 </span>
                                 <FirewallShieldBadge
@@ -659,10 +667,10 @@ export function BoardView() {
                                     quote: firstEvidence.quote,
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800 transition-colors hover:bg-amber-100 cursor-pointer"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer"
                               >
-                                <Quote className="size-3" />
-                                <span>
+                                <Quote className="size-3 shrink-0 text-amber-600/80" />
+                                <span className="truncate">
                                   {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
                                 </span>
                               </button>
@@ -684,7 +692,7 @@ export function BoardView() {
           <DialogHeader>
             <DialogTitle>新增看板事项</DialogTitle>
             <DialogDescription>
-              手动添加跟进卡点、待办动作或已消解记录，保存后立即写入项目 board.json。
+              手动添加跟进卡点、待办动作或已消解记录，保存后立即同步至当前项目看板。
             </DialogDescription>
           </DialogHeader>
 

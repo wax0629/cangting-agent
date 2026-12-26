@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { Eye, Loader2, Pencil, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { Eye, Loader2, Pencil, RefreshCw, Save } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { MarkdownContent } from '../ui/markdown';
 import { Textarea } from '../ui/textarea';
@@ -203,18 +202,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          {mode === 'company_manual' ? (
-            <Badge variant="info">
-              <ShieldCheck className="size-3" />
-              AI 硬只读 · 人工可维护
-            </Badge>
-          ) : (
-            <Badge variant="outline">人机共管 · 立即约束审校</Badge>
-          )}
-        </div>
-
+      <div className="flex items-center justify-end gap-2 border-b border-border/80 bg-muted/25 px-5 py-2">
         <div className="flex items-center gap-1.5 shrink-0">
           {editing ? (
             <>
@@ -232,7 +220,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
                 取消
               </Button>
               <Button
-                variant="brand"
+                variant="default"
                 size="xs"
                 onClick={() => void handleSave()}
                 disabled={saving}
@@ -260,13 +248,13 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
       </div>
 
       {error && (
-        <div className="px-4 pt-3">
+        <div className="px-5 pt-3">
           <Banner tone="error" title="保存或读取失败" description={error} />
         </div>
       )}
 
       {staleNotice && (
-        <div className="px-4 pt-3">
+        <div className="px-5 pt-3">
           <Banner
             tone="warning"
             title="文档已在后台更新"
@@ -288,7 +276,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-4 workbench-scroll">
+      <div className="flex-1 overflow-auto px-6 py-5 workbench-scroll">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
@@ -302,7 +290,7 @@ export function MarkdownDocPeek({ mode, projectId }: MarkdownDocPeekProps) {
             disabled={saving}
             readOnly={saving}
             className="min-h-[420px] h-full font-mono text-xs leading-relaxed resize-none"
-            placeholder="请输入纯 Markdown 正文（不含 YAML frontmatter）…"
+            placeholder="请输入 Markdown 正文…"
           />
         ) : serverContent.trim().length > 0 ? (
           <MarkdownContent content={serverContent} />
