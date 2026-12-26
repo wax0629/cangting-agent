@@ -19,9 +19,9 @@ import (
 const (
 	defaultGeminiBaseURL             = "https://generativelanguage.googleapis.com/v1beta"
 	defaultDeepSeekBaseURL           = "https://api.deepseek.com"
-	defaultDeepSeekChatMaxTokens     = 8192
-	defaultDeepSeekReasonerMaxTokens = 16384
-	baselineHTTPTimeout              = 3 * time.Minute
+	defaultDeepSeekChatMaxTokens     = 32768
+	defaultDeepSeekReasonerMaxTokens = 32768
+	baselineHTTPTimeout              = 5 * time.Minute
 )
 
 // BaselineClient invokes the exact same LLM as the Full Harness via a single raw
