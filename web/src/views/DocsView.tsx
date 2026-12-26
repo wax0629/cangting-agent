@@ -27,6 +27,7 @@ import {
   DialogTitle,
   Input,
   MarkdownContent,
+  Select,
   Textarea,
   getFirewallBadgeState,
 } from '../components/ui';
@@ -733,19 +734,18 @@ export function DocsView() {
                 <label htmlFor="new-deliv-bucket" className="text-xs font-medium">
                   接收对象目录
                 </label>
-                <select
+                <Select
                   id="new-deliv-bucket"
                   value={newDelivBucket}
                   onChange={(e) => setNewDelivBucket(e.target.value)}
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                 >
                   {projectDetail.people.people.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.id})
+                      {p.name}（{p.org}）
                     </option>
                   ))}
-                  <option value="_shared">公共共享 (_shared)</option>
-                </select>
+                  <option value="_shared">公共共享</option>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label htmlFor="new-deliv-name" className="text-xs font-medium">

@@ -34,6 +34,7 @@ import {
   CardTitle,
   Input,
   ProjectStatusDot,
+  Select,
   Textarea,
 } from '../components/ui';
 import { cn } from '../lib/utils';
@@ -642,21 +643,20 @@ export function ProjectCardView() {
                   <label htmlFor="proj-edit-status" className="text-xs font-medium">
                     跟进状态
                   </label>
-                  <select
+                  <Select
                     id="proj-edit-status"
                     value={metaDraft.status}
                     onChange={(e) =>
                       setMetaDraft((d) => ({ ...d, status: e.target.value as ProjectStatus }))
                     }
                     disabled={savingMeta}
-                    className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                   >
                     {PROJECT_STATUS_OPTIONS.map((st) => (
                       <option key={st} value={st}>
                         {PROJECT_STATUS_LABEL[st]}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
 
@@ -809,20 +809,19 @@ export function ProjectCardView() {
                   onChange={(e) => setWsDraft((d) => ({ ...d, title: e.target.value }))}
                   placeholder="工作线标题"
                 />
-                <select
+                <Select
                   aria-label="工作线状态"
                   value={wsDraft.status}
                   onChange={(e) =>
                     setWsDraft((d) => ({ ...d, status: e.target.value as WorkstreamStatus }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                 >
                   {WORKSTREAM_STATUS_OPTIONS.map((st) => (
                     <option key={st} value={st}>
                       {WORKSTREAM_STATUS_META[st].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <Textarea
                 value={wsDraft.summary}
@@ -870,7 +869,7 @@ export function ProjectCardView() {
                           value={wsDraft.title}
                           onChange={(e) => setWsDraft((d) => ({ ...d, title: e.target.value }))}
                         />
-                        <select
+                        <Select
                           aria-label="工作线状态"
                           value={wsDraft.status}
                           onChange={(e) =>
@@ -879,14 +878,13 @@ export function ProjectCardView() {
                               status: e.target.value as WorkstreamStatus,
                             }))
                           }
-                          className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                         >
                           {WORKSTREAM_STATUS_OPTIONS.map((st) => (
                             <option key={st} value={st}>
                               {WORKSTREAM_STATUS_META[st].label}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       <Textarea
                         value={wsDraft.summary}
@@ -993,7 +991,7 @@ export function ProjectCardView() {
                 {conflictDraft.sides.map((side, idx) => (
                   <div key={idx} className="space-y-1">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto] items-start">
-                      <select
+                      <Select
                         aria-label={`立场 ${idx + 1} 干系人`}
                         value={side.person_id}
                         onChange={(e) => {
@@ -1016,14 +1014,13 @@ export function ProjectCardView() {
                             }),
                           }));
                         }}
-                        className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2 text-xs outline-none"
                       >
                         {projectDetail.people.people.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                       <Input
                         value={side.stance}
                         onChange={(e) =>
@@ -1276,17 +1273,17 @@ export function ProjectCardView() {
                   {isEditing ? (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
-                        <select
+                        <Select
                           aria-label="守则级别"
+                          containerClassName="w-auto"
                           value={ruleDraft.level}
                           onChange={(e) =>
                             setRuleDraft((d) => ({ ...d, level: e.target.value as RuleLevel }))
                           }
-                          className="h-8 rounded-md border border-input bg-surface px-2 text-xs outline-none"
                         >
                           <option value="redline">REDLINE（硬红线）</option>
                           <option value="guideline">GUIDELINE（沟通准则）</option>
-                        </select>
+                        </Select>
                       </div>
                       <Textarea
                         value={ruleDraft.content}

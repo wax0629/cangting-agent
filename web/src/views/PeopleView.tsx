@@ -31,6 +31,7 @@ import {
   DialogTitle,
   FirewallShieldBadge,
   Input,
+  Select,
   StatusIcon,
   Textarea,
 } from '../components/ui';
@@ -753,15 +754,16 @@ export function PeopleView() {
               {quickRulePersonId === activePerson.id && (
                 <div className="space-y-2 rounded-lg border border-border bg-muted/35 p-3">
                   <div className="flex items-center gap-2">
-                    <select
+                    <Select
                       aria-label="新边界级别"
+                      size="xs"
+                      containerClassName="w-auto"
                       value={quickRuleLevel}
                       onChange={(e) => setQuickRuleLevel(e.target.value as RuleLevel)}
-                      className="h-7 rounded-md border border-input bg-white px-2 text-[11px] outline-none"
                     >
                       <option value="redline">REDLINE（硬红线）</option>
                       <option value="guideline">GUIDELINE（沟通准则）</option>
-                    </select>
+                    </Select>
                   </div>
                   <Textarea
                     aria-label="新个人沟通边界内容"
@@ -964,20 +966,19 @@ export function PeopleView() {
                 <label htmlFor="person-form-role" className="text-xs font-medium">
                   角色分类
                 </label>
-                <select
+                <Select
                   id="person-form-role"
                   value={form.role}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, role: e.target.value as PersonRole }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                 >
                   {PERSON_ROLE_OPTIONS.map((role) => (
                     <option key={role} value={role}>
                       {PERSON_ROLE_META[role].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label htmlFor="person-form-title" className="text-xs font-medium">
@@ -1046,8 +1047,10 @@ export function PeopleView() {
                       key={rule.id || idx}
                       className="flex items-start gap-2 rounded-md border border-border bg-muted/25 p-2"
                     >
-                      <select
+                      <Select
                         aria-label={`边界 ${idx + 1} 级别`}
+                        containerClassName="w-auto shrink-0"
+                        className="text-[11px]"
                         value={rule.level}
                         onChange={(e) =>
                           setForm((f) => ({
@@ -1057,11 +1060,10 @@ export function PeopleView() {
                             ),
                           }))
                         }
-                        className="h-8 shrink-0 rounded border border-input bg-surface px-1.5 text-[11px] outline-none"
                       >
                         <option value="redline">REDLINE</option>
                         <option value="guideline">GUIDELINE</option>
-                      </select>
+                      </Select>
                       <Input
                         aria-label={`边界 ${idx + 1} 内容`}
                         value={rule.content}

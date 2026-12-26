@@ -22,6 +22,7 @@ import {
   Button,
   FirewallShieldBadge,
   Input,
+  Select,
   StatusIcon,
   Textarea,
 } from '../components/ui';
@@ -118,6 +119,10 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     ? projectDetail.audits.records[item.deliverable_path]
     : undefined;
   const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
+  const crossTargetProject = item.cross_project
+    ? projects.find((p) => p.id === item.cross_project?.target_project_id)
+    : undefined;
+  const crossTargetLabel = crossTargetProject?.name ?? '目标项目';
 
   const startEdit = () => {
     const initial = toEditState(item);
@@ -340,8 +345,8 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
       pushToast({
         tone: 'success',
         title: res.already_applied
-          ? `事项此前已转入 ${item.cross_project.target_project_id}`
-          : `已一键转入 ${item.cross_project.target_project_id}`,
+          ? `事项此前已转入「${crossTargetLabel}」`
+          : `已一键转入「${crossTargetLabel}」`,
         description: item.title,
       });
     } catch (err) {
@@ -520,7 +525,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 <label htmlFor="edit-board-col" className="text-xs font-medium text-foreground">
                   所属列
                 </label>
-                <select
+                <Select
                   id="edit-board-col"
                   value={form.column}
                   onChange={(e) =>
@@ -529,14 +534,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     )
                   }
                   disabled={saving}
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                 >
                   {COLUMNS.map((col) => (
                     <option key={col} value={col}>
                       {BOARD_COLUMN_META[col].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1">
@@ -546,14 +550,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 >
                   关联人物
                 </label>
-                <select
+                <Select
                   id="edit-board-person"
                   value={form.targetPersonId}
                   onChange={(e) =>
                     setForm((prev) => prev && { ...prev, targetPersonId: e.target.value })
                   }
                   disabled={saving}
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                 >
                   <option value="">不指定人物</option>
                   {projectDetail.people.people.map((p) => (
@@ -561,7 +564,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -588,14 +591,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
               <label htmlFor="edit-board-deliv" className="text-xs font-medium text-foreground">
                 关联交付草稿
               </label>
-              <select
+              <Select
                 id="edit-board-deliv"
                 value={form.deliverablePath}
                 onChange={(e) =>
                   setForm((prev) => prev && { ...prev, deliverablePath: e.target.value })
                 }
                 disabled={saving}
-                className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
               >
                 <option value="">无关联草稿</option>
                 {projectDetail.deliverables.map((entry) => (
@@ -603,7 +605,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     {entry.rel_path}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1">
@@ -648,7 +650,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 </label>
                 {form.isCrossProject && (
                   <div className="space-y-2 pt-1">
-                    <select
+                    <Select
                       aria-label="跨项目目标项目"
                       value={form.crossTargetProjectId}
                       onChange={(e) =>
@@ -657,14 +659,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                         )
                       }
                       disabled={saving}
-                      className="flex h-8 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                     >
                       {otherProjects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.id} · {p.name}
+                          {p.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <Input
                       value={form.crossReason}
                       onChange={(e) =>
@@ -744,15 +745,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   'rounded-md border p-3 text-xs text-foreground space-y-2',
                   item.cross_project.transferred
                     ? 'border-border/80 bg-muted/35'
-                    : 'border-slate-300/90 bg-slate-100/75'
+                    : 'border-border bg-muted/55'
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
-                    <ArrowRightLeft className="size-3.5 shrink-0 text-slate-600" />
-                    <span className="truncate">
-                      跨项目事项 → {item.cross_project.target_project_id}
-                    </span>
+                    <ArrowRightLeft className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">跨项目归属 · {crossTargetLabel}</span>
                   </span>
                   {item.cross_project.transferred && (
                     <Badge variant="success">
@@ -776,7 +775,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     ) : (
                       <ArrowRightLeft className="size-3.5" />
                     )}
-                    一键转入 {item.cross_project.target_project_id}
+                    一键转入该项目
                   </Button>
                 )}
               </div>

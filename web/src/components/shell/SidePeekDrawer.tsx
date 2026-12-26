@@ -17,7 +17,7 @@ function isModalDocPeek(target: SidePeekTarget | null): target is { kind: 'compa
 
 function getPeekHeader(target: SidePeekTarget): {
   title: string;
-  subtitle: string;
+  subtitle?: string;
   icon: React.ReactNode;
 } {
   switch (target.kind) {
@@ -48,7 +48,6 @@ function getPeekHeader(target: SidePeekTarget): {
     case 'board_item':
       return {
         title: '看板事项详情',
-        subtitle: target.itemId,
         icon: <CheckSquare className="size-3.5 text-emerald-600" />,
       };
   }
@@ -163,7 +162,7 @@ export function SidePeekDrawer() {
               onDirtyChange={setDocDirty}
               modalHeader={{
                 title: header.title,
-                subtitle: header.subtitle,
+                subtitle: header.subtitle ?? '',
                 icon: header.icon,
                 onClose: handleRequestDocClose,
               }}
@@ -198,9 +197,11 @@ export function SidePeekDrawer() {
               <div className="truncate text-xs font-semibold text-foreground">
                 {header.title}
               </div>
-              <div className="truncate font-mono text-[11px] text-muted-foreground">
-                {header.subtitle}
-              </div>
+              {header.subtitle && (
+                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                  {header.subtitle}
+                </div>
+              )}
             </div>
           </div>
 

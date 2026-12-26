@@ -30,6 +30,7 @@ import {
   FirewallShieldBadge,
   getFirewallBadgeState,
   Input,
+  Select,
   StatusIcon,
   Textarea,
   Tooltip,
@@ -256,13 +257,13 @@ export function BoardView() {
     setBoardError(null);
     try {
       const res = await transferBoardItem(item.id, targetId, { projectId: targetProjectId });
-      const targetName = projectsById.get(targetId)?.name;
+      const targetName = projectsById.get(targetId)?.name ?? '目标项目';
       pushToast({
         tone: 'success',
         title: res.already_applied
-          ? `事项此前已转入 ${targetId}`
-          : `已一键转入项目 ${targetId}`,
-        description: targetName ? `${targetName} · ${item.title}` : item.title,
+          ? `事项此前已转入「${targetName}」`
+          : `已一键转入「${targetName}」`,
+        description: item.title,
       });
     } catch (err) {
       const message = formatErrorMessage(err);
@@ -409,24 +410,42 @@ export function BoardView() {
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
+          const headerTintClass =
+            colKey === 'blocked'
+              ? 'border-amber-500/15 bg-amber-500/[0.045]'
+              : colKey === 'todo'
+                ? 'border-blue-500/12 bg-blue-500/[0.035]'
+                : 'border-border/45 bg-transparent';
           return (
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
               className={cn(
-                'flex min-h-0 min-w-0 flex-col rounded-xl overflow-hidden',
-                colKey === 'resolved' ? 'bg-muted/30' : 'bg-muted/45'
+                'flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden',
+                colKey === 'resolved'
+                  ? 'border-border/40 bg-muted/25'
+                  : 'border-border/55 bg-muted/50'
               )}
             >
-              <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3.5">
+              <header
+                className={cn(
+                  'flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3',
+                  headerTintClass
+                )}
+              >
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <div className="flex min-w-0 items-center gap-2 cursor-default">
                       <StatusIcon column={colKey} />
-                      <span className="truncate text-[12.5px] font-semibold text-foreground">
+                      <span
+                        className={cn(
+                          'truncate text-[12.5px] font-semibold',
+                          colKey === 'resolved' ? 'text-foreground/75' : 'text-foreground'
+                        )}
+                      >
                         {meta.label}
                       </span>
-                      <span className="text-xs text-muted-foreground tabular-nums">
+                      <span className="text-xs font-normal text-muted-foreground tabular-nums">
                         {items.length}
                       </span>
                     </div>
@@ -446,9 +465,9 @@ export function BoardView() {
                 </Button>
               </header>
 
-              <div className="flex-1 space-y-2.5 overflow-auto px-2.5 pb-3 workbench-scroll">
+              <div className="flex-1 space-y-2 overflow-auto p-2.5 workbench-scroll">
                 {items.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border/70 py-8 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
                     暂无事项
                   </div>
                 ) : (
@@ -473,6 +492,7 @@ export function BoardView() {
                     const crossTargetProject = item.cross_project
                       ? projectsById.get(item.cross_project.target_project_id)
                       : undefined;
+                    const crossTargetLabel = crossTargetProject?.name ?? '其他项目';
                     const isPendingCrossProject = Boolean(
                       item.cross_project && !item.cross_project.transferred
                     );
@@ -483,8 +503,8 @@ export function BoardView() {
 
                     const deliverableToneClass =
                       firewallState === 'block'
-                        ? 'border-red-200/90 bg-red-50/55 text-red-950 hover:border-red-300 hover:bg-red-50/85'
-                        : 'border-border/75 bg-muted/25 text-foreground/85 hover:border-foreground/25 hover:bg-muted/55';
+                        ? 'border-red-200/90 bg-red-50/60 text-red-950 hover:border-red-300 hover:bg-red-50'
+                        : 'border-border/80 bg-muted/35 text-foreground/85 hover:border-foreground/25 hover:bg-muted/65';
                     const deliverableIconTone =
                       firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
 
@@ -499,12 +519,12 @@ export function BoardView() {
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
                         className={cn(
-                          'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg shadow-2xs transition-all hover:shadow-xs',
+                          'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg transition-all',
                           isPendingCrossProject
-                            ? 'border-slate-300/90 bg-white hover:border-slate-400'
+                            ? 'border-foreground/20 bg-card shadow-[0_1px_3px_rgba(0,0,0,0.05)] hover:border-foreground/35 hover:shadow-[0_3px_8px_rgba(0,0,0,0.08)]'
                             : isResolved
-                              ? 'border-border/65 bg-white/80 hover:border-foreground/20 hover:bg-white'
-                              : 'border-border/75 bg-white hover:border-foreground/25'
+                              ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
+                              : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
                         )}
                       >
                         {item.cross_project && (
@@ -514,16 +534,16 @@ export function BoardView() {
                             className={cn(
                               'min-w-0 border-b px-3 py-2 text-[11px] space-y-1',
                               item.cross_project.transferred
-                                ? 'border-border/70 bg-muted/35'
-                                : 'border-slate-200/90 bg-slate-100/80'
+                                ? 'border-border/60 bg-muted/35'
+                                : 'border-border/75 bg-muted/65'
                             )}
                           >
                             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
                               <span
-                                className="inline-flex shrink-0 items-center gap-1 font-semibold text-foreground/90"
-                                title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
+                                className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground/85"
+                                title={`跨项目归属：${crossTargetLabel}`}
                               >
-                                <ArrowRightLeft className="size-3 shrink-0 text-slate-600" />
+                                <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
                                 <span>跨项目</span>
                               </span>
 
@@ -532,16 +552,17 @@ export function BoardView() {
                                   type="button"
                                   data-testid={`transfer-item-${item.id}`}
                                   disabled={isTransferring}
+                                  title={`转入「${crossTargetLabel}」`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void handleTransfer(item);
                                   }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-foreground px-2 py-0.5 text-[10.5px] font-medium text-background transition-colors hover:bg-foreground/85 disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/90 bg-card px-2 py-0.5 text-[10.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary hover:bg-primary hover:text-primary-foreground disabled:opacity-50 cursor-pointer"
                                 >
                                   {isTransferring && (
                                     <Loader2 className="size-2.5 animate-spin" />
                                   )}
-                                  <span>转入 {item.cross_project.target_project_id}</span>
+                                  <span>转入该项目</span>
                                 </button>
                               ) : (
                                 <div className="flex shrink-0 items-center gap-1.5">
@@ -555,14 +576,14 @@ export function BoardView() {
                                   {crossTargetProject && (
                                     <button
                                       type="button"
-                                      title={`前往 ${item.cross_project.target_project_id} 查看`}
+                                      title={`前往「${crossTargetProject.name}」查看`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         selectProject(item.cross_project!.target_project_id);
                                       }}
-                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-foreground/80 hover:underline cursor-pointer"
+                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-foreground/75 hover:text-foreground hover:underline cursor-pointer"
                                     >
-                                      <span>前往</span>
+                                      <span>前往查看</span>
                                       <ExternalLink className="size-2.5 shrink-0" />
                                     </button>
                                   )}
@@ -573,10 +594,10 @@ export function BoardView() {
                             {(crossTargetProject || item.cross_project.reason) && (
                               <p
                                 title={item.cross_project.reason || crossTargetProject?.name}
-                                className="truncate text-[10.5px] leading-snug text-muted-foreground"
+                                className="truncate text-[11px] leading-snug text-muted-foreground"
                               >
                                 {crossTargetProject
-                                  ? `${item.cross_project.target_project_id} · ${crossTargetProject.name}`
+                                  ? crossTargetProject.name
                                   : item.cross_project.reason}
                               </p>
                             )}
@@ -585,11 +606,11 @@ export function BoardView() {
 
                         <CardContent
                           data-testid={`card-body-${item.id}`}
-                          className="relative min-w-0 space-y-2.5 p-3"
+                          className="relative min-w-0 space-y-2 p-3"
                         >
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
                           >
                             {item.column === 'blocked' && (
                               <button
@@ -647,18 +668,6 @@ export function BoardView() {
                             )}
                           </div>
 
-                          {item.deadline && (
-                            <div className="min-w-0">
-                              <span
-                                title={`DDL ${item.deadline}`}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11px] font-medium text-amber-800/90 tabular-nums"
-                              >
-                                <CalendarClock className="size-3 shrink-0 text-amber-600/90" />
-                                <span className="min-w-0 truncate">{item.deadline}</span>
-                              </span>
-                            </div>
-                          )}
-
                           <button
                             type="button"
                             title={item.description || item.title}
@@ -667,12 +676,26 @@ export function BoardView() {
                               openSidePeek({ kind: 'board_item', itemId: item.id });
                             }}
                             className={cn(
-                              'block w-full text-left text-[13.5px] font-semibold leading-[1.42] tracking-[-0.01em] break-words focus:outline-none focus-visible:underline cursor-pointer',
-                              isResolved ? 'text-foreground/75' : 'text-foreground'
+                              'block w-full text-left text-[13px] leading-[1.45] tracking-[-0.005em] break-words focus:outline-none focus-visible:underline cursor-pointer',
+                              isResolved
+                                ? 'font-normal text-foreground/60'
+                                : 'font-medium text-foreground'
                             )}
                           >
                             {item.title}
                           </button>
+
+                          {item.deadline && (
+                            <div className="min-w-0">
+                              <span
+                                title={`DDL ${item.deadline}`}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11.5px] leading-snug font-medium text-foreground/75 tabular-nums"
+                              >
+                                <CalendarClock className="size-3 shrink-0 text-amber-600" />
+                                <span className="min-w-0 truncate">{item.deadline}</span>
+                              </span>
+                            </div>
+                          )}
 
                           {item.deliverable_path && (
                             <button
@@ -712,31 +735,33 @@ export function BoardView() {
                           )}
 
                           {isResolved && item.resolution_note && (
-                            <div className="rounded-r-md border-l-2 border-emerald-600/35 bg-muted/40 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
+                            <div className="rounded-md bg-muted/55 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
                               <p className="line-clamp-2 break-words">
-                                <span className="font-medium text-foreground/75">解决说明：</span>
+                                <span className="font-medium text-foreground/70">解决说明：</span>
                                 {item.resolution_note}
                               </p>
                             </div>
                           )}
 
                           {hasFooter && (
-                            <div className="flex min-w-0 items-center justify-between gap-1.5 border-t border-border/45 pt-2">
+                            <div className="flex min-w-0 items-center justify-between gap-1.5 pt-1">
                               <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                                 {targetPerson && (
                                   <span
                                     title={targetPerson.name}
-                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] font-medium text-foreground/75"
+                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
                                   >
-                                    <User className="size-3 shrink-0 text-muted-foreground/80" />
-                                    <span className="min-w-0 truncate">{targetPerson.name}</span>
+                                    <User className="size-3 shrink-0 text-muted-foreground/75" />
+                                    <span className="min-w-0 truncate font-medium text-foreground/70">
+                                      {targetPerson.name}
+                                    </span>
                                   </span>
                                 )}
                                 {item.resolved_by_user && (
                                   <span
                                     data-testid={`user-locked-${item.id}`}
                                     title="人工锁定"
-                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-700/90"
+                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-700"
                                   >
                                     <Lock className="size-2.5 shrink-0" />
                                     <span>已锁定</span>
@@ -759,7 +784,7 @@ export function BoardView() {
                                   }}
                                   className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                                 >
-                                  <Quote className="size-2.5 shrink-0 text-muted-foreground/80" />
+                                  <Quote className="size-2.5 shrink-0 text-muted-foreground/75" />
                                   <span>
                                     {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
                                   </span>
@@ -822,33 +847,31 @@ export function BoardView() {
                 <label htmlFor="new-board-col" className="text-xs font-medium text-foreground">
                   所在列
                 </label>
-                <select
+                <Select
                   id="new-board-col"
                   value={newDraft.column}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, column: e.target.value as BoardColumn }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   {COLUMNS.map((col) => (
                     <option key={col} value={col}>
                       {BOARD_COLUMN_META[col].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1">
                 <label htmlFor="new-board-person" className="text-xs font-medium text-foreground">
                   关联人物（选填）
                 </label>
-                <select
+                <Select
                   id="new-board-person"
                   value={newDraft.targetPersonId}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, targetPersonId: e.target.value }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   <option value="">不指定人物</option>
                   {projectDetail.people.people.map((p) => (
@@ -856,7 +879,7 @@ export function BoardView() {
                       {p.name}（{p.org}）
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -877,13 +900,12 @@ export function BoardView() {
                 <label htmlFor="new-board-deliv" className="text-xs font-medium text-foreground">
                   关联交付草稿（选填）
                 </label>
-                <select
+                <Select
                   id="new-board-deliv"
                   value={newDraft.deliverablePath}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, deliverablePath: e.target.value }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   <option value="">无关联草稿</option>
                   {projectDetail.deliverables.map((entry) => (
@@ -891,7 +913,7 @@ export function BoardView() {
                       {entry.rel_path}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -918,20 +940,19 @@ export function BoardView() {
 
                 {newDraft.isCrossProject && (
                   <div className="grid grid-cols-1 gap-2 pt-1">
-                    <select
+                    <Select
                       aria-label="跨项目目标项目"
                       value={newDraft.crossTargetProjectId}
                       onChange={(e) =>
                         setNewDraft((d) => ({ ...d, crossTargetProjectId: e.target.value }))
                       }
-                      className="flex h-8 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                     >
                       {otherProjects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.id} · {p.name}
+                          {p.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <Input
                       value={newDraft.crossReason}
                       onChange={(e) =>
