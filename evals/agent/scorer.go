@@ -1079,6 +1079,9 @@ func evaluateConceptCheck(snap *EvalSnapshot, check ConceptCheck) ConceptOutcome
 		}
 		for _, item := range snap.Board.Items {
 			if item.Column == "todo" || item.Column == "blocked" {
+				if len(misplaceGroups) > 0 && !matchesConceptGroups(item.Title, misplaceGroups[:1]) {
+					continue
+				}
 				if matchesConceptGroups(joinBoardItemSummary(item), misplaceGroups) {
 					outcome.MisplacedOpen = true
 					outcome.Detail = fmt.Sprintf("misplaced in %s: %q", item.Column, item.Title)

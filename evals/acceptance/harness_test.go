@@ -29,10 +29,10 @@ import (
 const (
 	envEvalBin            = "CANGTING_EVAL_BIN"
 	evalOfflineAPIKey     = "eval-offline-key"
-	evalDefaultModelRef   = "deepseek/deepseek-chat"
-	evalFirewallModelRef  = "deepseek/deepseek-reasoner"
-	evalDefaultModelID    = "deepseek-chat"
-	evalFirewallModelID   = "deepseek-reasoner"
+	evalDefaultModelRef   = "deepseek/deepseek-flash"
+	evalFirewallModelRef  = "deepseek/deepseek-v4-pro"
+	evalDefaultModelID    = "deepseek-flash"
+	evalFirewallModelID   = "deepseek-v4-pro"
 	serverStartupTimeout  = 15 * time.Second
 	serverShutdownTimeout = 5 * time.Second
 	sseHandshakeTimeout   = 5 * time.Second

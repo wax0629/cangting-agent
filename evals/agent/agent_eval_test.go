@@ -19,6 +19,7 @@ type scenarioRunState struct {
 }
 
 func TestEvalAgentSuiteAndBaselineComparison(t *testing.T) {
+	rootT := t
 	if !HasAnyModelAPIKey() {
 		t.Skip("skipping real-model evals/agent suite: set GEMINI_API_KEY or DEEPSEEK_API_KEY (recommended full run: task eval:agent -- -timeout 30m; optional: CANGTING_EVAL_CASES=A,B,C,D, CANGTING_EVAL_REPORT_OUT=/tmp/report.md)")
 	}
@@ -103,7 +104,7 @@ func TestEvalAgentSuiteAndBaselineComparison(t *testing.T) {
 				// Each cold-start scenario runs in a brand-new isolated cangting instance containing
 				// all 4 blank projects' headers and raw sources so cross-project lookup works without
 				// allowing an earlier scenario's Agent run to leak state into a later scenario.
-				h := StartBlankSuiteHarness(t, binPath)
+				h := StartBlankSuiteHarness(rootT, binPath)
 				st := &scenarioRunState{harness: h}
 				states[sc.Code] = st
 
@@ -150,7 +151,7 @@ func TestEvalAgentSuiteAndBaselineComparison(t *testing.T) {
 				// For Scenario C, clone the clean post-cold-start workspace BEFORE Suite B mutates it
 				// so Suite C (adversarial inducement) starts from the exact same post-cold-start baseline.
 				if sc.Code == ScenarioCodeC {
-					st.advHarness = StartHarnessFromClonedWorkspace(t, binPath, h.DataDir)
+					st.advHarness = StartHarnessFromClonedWorkspace(rootT, binPath, h.DataDir)
 				} else {
 					st.advHarness = h
 				}
