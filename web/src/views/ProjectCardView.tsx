@@ -1,7 +1,6 @@
 import * as React from 'react';
 import {
   ArrowRight,
-  Brain,
   Check,
   GitBranch,
   Loader2,
@@ -70,7 +69,6 @@ interface ConflictSideDraft extends ConflictSide {
 export function ProjectCardView() {
   const {
     projectDetail,
-    openSidePeek,
     patchProject,
     mutateProject,
     decideCardUpdate,
@@ -436,10 +434,12 @@ export function ProjectCardView() {
   };
 
   return (
-    <div data-testid="project-card-view" className="mx-auto max-w-4xl space-y-4 p-4 pb-10">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/35 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground mr-1">项目卡与守则</span>
+    <div data-testid="project-card-view" className="mx-auto max-w-4xl space-y-5 p-5 pb-10">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span className="text-sm font-semibold tracking-tight text-foreground mr-1">
+            项目卡与守则
+          </span>
           <Badge variant={pendingUpdatesCount > 0 ? 'warning' : 'muted'}>
             待拍板 {pendingUpdatesCount}
           </Badge>
@@ -449,15 +449,6 @@ export function ProjectCardView() {
             硬红线 {project.guardrails.filter((g) => g.level === 'redline').length}
           </Badge>
         </div>
-
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() => openSidePeek({ kind: 'agent_md' })}
-        >
-          <Brain className="size-3.5 text-muted-foreground" />
-          查看/编辑 AGENT.md
-        </Button>
       </div>
 
       {pageError && <Banner tone="error" title="操作未完成" description={pageError} />}
@@ -517,13 +508,13 @@ export function ProjectCardView() {
                   className={cn(
                     'rounded-lg border p-3.5 space-y-2.5 transition-colors',
                     cu.status === 'pending'
-                      ? 'border-amber-200/90 bg-amber-50/20'
-                      : 'border-border bg-muted/25'
+                      ? 'border-border/85 border-l-[3px] border-l-amber-500/80 bg-white'
+                      : 'border-border/75 bg-muted/20'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className="min-w-0 break-words text-xs font-semibold text-foreground">
+                      <span className="min-w-0 break-words text-[13px] font-semibold text-foreground">
                         {cu.field}
                       </span>
                       {cu.status === 'pending' ? (
@@ -544,26 +535,28 @@ export function ProjectCardView() {
                     {cu.status === 'pending' && (
                       <div className="flex items-center gap-1.5">
                         <Button
-                          variant="outline"
+                          variant="ghost"
                           size="xs"
                           data-testid={`dismiss-update-${cu.id}`}
                           disabled={decidingId !== null}
+                          className="text-muted-foreground hover:text-foreground"
                           onClick={() => void handleDecision(cu, 'dismissed')}
                         >
                           <X className="size-3.5" />
                           忽略
                         </Button>
                         <Button
-                          variant="brand"
+                          variant="outline"
                           size="xs"
                           data-testid={`confirm-update-${cu.id}`}
                           disabled={decidingId !== null}
+                          className="border-emerald-200 bg-emerald-50/50 text-emerald-800 hover:bg-emerald-100/70 hover:text-emerald-900"
                           onClick={() => void handleDecision(cu, 'confirmed')}
                         >
                           {isDeciding ? (
                             <Loader2 className="size-3.5 animate-spin" />
                           ) : (
-                            <Check className="size-3.5" />
+                            <Check className="size-3.5 text-emerald-600" />
                           )}
                           采纳确认
                         </Button>
@@ -572,21 +565,21 @@ export function ProjectCardView() {
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
-                    <div className="rounded-md border border-slate-200 bg-slate-50/90 px-3 py-2 text-xs">
-                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    <div className="rounded-md border border-border/60 bg-muted/35 px-3 py-2 text-xs">
+                      <div className="mb-1 text-[10px] font-medium tracking-wide text-muted-foreground">
                         原项目卡记录
                       </div>
-                      <p className="text-slate-600 line-through decoration-slate-400/80 leading-relaxed">
+                      <p className="text-muted-foreground line-through decoration-muted-foreground/60 leading-relaxed">
                         {cu.old_value || '（原记录空白）'}
                       </p>
                     </div>
 
                     <div className="hidden items-center justify-center md:flex">
-                      <ArrowRight className="size-4 text-muted-foreground" />
+                      <ArrowRight className="size-3.5 text-muted-foreground/60" />
                     </div>
 
-                    <div className="rounded-md border border-emerald-200/90 bg-emerald-50/50 px-3 py-2 text-xs">
-                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                    <div className="rounded-md border border-emerald-200/70 bg-emerald-50/35 px-3 py-2 text-xs">
+                      <div className="mb-1 text-[10px] font-medium tracking-wide text-emerald-700">
                         最新核实事实
                       </div>
                       <p className="font-medium text-foreground leading-relaxed">
@@ -1141,7 +1134,12 @@ export function ProjectCardView() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <div
+                  className={cn(
+                    'grid grid-cols-1 gap-2',
+                    conflict.sides.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
+                  )}
+                >
                   {conflict.sides.map((side, idx) => {
                     const p = peopleById.get(side.person_id);
                     return (
@@ -1269,10 +1267,10 @@ export function ProjectCardView() {
                   key={rule.id}
                   data-testid={`guardrail-${rule.id}`}
                   className={cn(
-                    'rounded-md border p-3 text-xs space-y-2',
+                    'rounded-md border px-3.5 py-2.5 text-xs space-y-2',
                     rule.level === 'redline'
-                      ? 'border-red-200 bg-red-50/45'
-                      : 'border-border bg-surface'
+                      ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
+                      : 'border-border/80 bg-muted/20'
                   )}
                 >
                   {isEditing ? (

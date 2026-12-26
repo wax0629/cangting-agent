@@ -39,8 +39,8 @@
   --status-blocked: #d97706;
   --status-todo: #2563eb;
   --status-resolved: #059669;
-  --quote-highlight: #fef08a;
-  --quote-highlight-border: #eab308;
+  --quote-highlight: #fef3c7;
+  --quote-highlight-border: #d97706;
 }
 
 @theme inline {

@@ -1,6 +1,5 @@
 import {
   Brain,
-  Building2,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
@@ -10,7 +9,7 @@ import {
 import type { ProjectStatus } from '../../api/types';
 import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
 import { BoardView, DocsView, PeopleView, ProjectCardView } from '../../views';
-import { Badge, Banner, Button, ProjectStatusDot } from '../ui';
+import { Badge, Banner, Button, ProjectStatusDot, Tooltip, TooltipContent, TooltipTrigger } from '../ui';
 import { LastDiffBanner } from './LastDiffBanner';
 import { SidePeekDrawer } from './SidePeekDrawer';
 
@@ -52,37 +51,33 @@ export function CenterWorkspaceShell() {
       data-testid="center-workspace-shell"
       className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xs"
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5 @lg:px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/80 px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {project ? (
             <>
-              <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground">
+              <ProjectStatusDot
+                status={project.status}
+                className="shrink-0"
+              />
+              <span className="hidden shrink-0 font-mono text-[11px] font-medium text-muted-foreground @md:inline">
                 {project.id}
               </span>
-              <span className="shrink-0 text-border select-none">/</span>
+              <span className="hidden shrink-0 text-border select-none @md:inline">/</span>
               <h1
-                title={project.name}
-                className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground"
+                title={`${project.name}（${project.client_org}${project.partner_org ? ` · ${project.partner_org}` : ''}）`}
+                className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-foreground"
               >
                 {project.name}
               </h1>
-              <span className="hidden min-w-0 max-w-[200px] shrink items-center gap-1 truncate text-xs text-muted-foreground @3xl:inline-flex">
-                <Building2 className="size-3.5 shrink-0 opacity-70" />
-                <span className="truncate">{project.client_org}</span>
-                {project.partner_org && (
-                  <span className="truncate text-muted-foreground/75">
-                    · {project.partner_org}
-                  </span>
-                )}
-              </span>
-              <Badge
-                variant="muted"
-                className="hidden max-w-[190px] shrink-0 gap-1.5 @2xl:inline-flex"
-                title={`${statusLabel[project.status]} · ${project.stage}`}
-              >
-                <ProjectStatusDot status={project.status} />
-                <span className="min-w-0 truncate">{statusLabel[project.status]} · {project.stage}</span>
-              </Badge>
+              {project.stage && (
+                <Badge
+                  variant="muted"
+                  className="hidden max-w-[152px] shrink-0 border-border/60 bg-muted/55 px-2 py-0.5 text-[11px] font-normal text-muted-foreground @3xl:inline-flex"
+                  title={`${statusLabel[project.status]} · ${project.stage}`}
+                >
+                  {project.stage}
+                </Badge>
+              )}
             </>
           ) : (
             <span className="truncate text-xs text-muted-foreground">
@@ -92,42 +87,56 @@ export function CenterWorkspaceShell() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={!project}
-            onClick={() => openSidePeek({ kind: 'agent_md' })}
-            title="项目记忆 AGENT.md"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Brain className="size-3.5" />
-            <span className="hidden @md:inline">项目记忆</span>
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={!project}
+                onClick={() => openSidePeek({ kind: 'agent_md' })}
+                title="项目记忆 AGENT.md"
+                aria-label="项目记忆"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <Brain className="size-3.5" />
+                <span className="hidden @xl:inline">项目记忆</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">项目记忆 AGENT.md</TooltipContent>
+          </Tooltip>
 
           <Button
             variant="default"
             size="xs"
             disabled={!project}
             onClick={() => setAddSourceModalOpen(true)}
+            aria-label="添加资料"
           >
             <Plus className="size-3.5" />
-            <span>添加资料</span>
+            <span className="hidden @sm:inline">添加资料</span>
           </Button>
 
-          <Button
-            variant={rightPanelOpen ? 'secondary' : 'outline'}
-            size="xs"
-            onClick={toggleRightPanel}
-            aria-pressed={rightPanelOpen}
-            aria-label={rightPanelOpen ? '收起 AI 助手' : '展开 AI 助手'}
-          >
-            {rightPanelOpen ? (
-              <PanelRightClose className="size-3.5" />
-            ) : (
-              <PanelRightOpen className="size-3.5" />
-            )}
-            <span className="hidden @lg:inline">AI 助手</span>
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={rightPanelOpen ? 'secondary' : 'outline'}
+                size="xs"
+                onClick={toggleRightPanel}
+                aria-pressed={rightPanelOpen}
+                aria-label={rightPanelOpen ? '收起 AI 助手' : '展开 AI 助手'}
+              >
+                {rightPanelOpen ? (
+                  <PanelRightClose className="size-3.5" />
+                ) : (
+                  <PanelRightOpen className="size-3.5" />
+                )}
+                <span className="hidden @2xl:inline">AI 助手</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {rightPanelOpen ? '收起 AI 助手栏' : '展开 AI 助手栏'}
+            </TooltipContent>
+          </Tooltip>
         </div>
       </header>
 

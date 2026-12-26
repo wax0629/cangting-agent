@@ -404,7 +404,7 @@ export function BoardView() {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 p-3 lg:grid-cols-3">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-3.5 @xl:grid-cols-3">
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
@@ -412,14 +412,14 @@ export function BoardView() {
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
-              className="flex min-h-0 min-w-0 flex-col rounded-lg bg-muted/45 overflow-hidden"
+              className="flex min-h-0 min-w-0 flex-col rounded-xl bg-muted/40 overflow-hidden"
             >
-              <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3">
+              <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3.5">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <div className="flex min-w-0 items-center gap-2 cursor-default">
                       <StatusIcon column={colKey} />
-                      <span className="truncate text-xs font-medium text-foreground">
+                      <span className="truncate text-[12.5px] font-semibold text-foreground">
                         {meta.label}
                       </span>
                       <span className="text-xs text-muted-foreground tabular-nums">
@@ -442,9 +442,9 @@ export function BoardView() {
                 </Button>
               </header>
 
-              <div className="flex-1 space-y-2 overflow-auto px-2 pb-2.5 workbench-scroll">
+              <div className="flex-1 space-y-2.5 overflow-auto px-2.5 pb-3 workbench-scroll">
                 {items.length === 0 ? (
-                  <div className="rounded-md border border-dashed border-border/70 py-8 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border/70 py-8 text-center text-[11px] text-muted-foreground">
                     暂无事项
                   </div>
                 ) : (
@@ -466,6 +466,9 @@ export function BoardView() {
                     const crossTargetProject = item.cross_project
                       ? projectsById.get(item.cross_project.target_project_id)
                       : undefined;
+                    const hasFooter = Boolean(
+                      targetPerson || item.resolved_by_user || firstEvidence
+                    );
 
                     return (
                       <Card
@@ -477,11 +480,11 @@ export function BoardView() {
                           if (window.getSelection()?.toString()) return;
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
-                        className="group relative min-w-0 cursor-pointer overflow-hidden rounded-md border-border/60 bg-white shadow-2xs transition-all hover:border-foreground/25 hover:shadow-xs"
+                        className="group relative min-w-0 cursor-pointer overflow-hidden rounded-lg border-border/70 bg-white shadow-2xs transition-all hover:border-foreground/20 hover:shadow-xs"
                       >
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="pointer-events-none absolute right-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                          className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
                         >
                           {item.column === 'blocked' && (
                             <button
@@ -539,29 +542,28 @@ export function BoardView() {
                           )}
                         </div>
 
-                        <CardContent className="min-w-0 space-y-2 p-2.5">
-                          <div className="flex min-w-0 items-start gap-1.5">
-                            <StatusIcon column={item.column} className="mt-0.5 shrink-0" />
+                        <CardContent className="min-w-0 space-y-2 p-3">
+                          <div className="space-y-1">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 openSidePeek({ kind: 'board_item', itemId: item.id });
                               }}
-                              className="min-w-0 flex-1 text-left text-[12.5px] font-medium leading-snug text-foreground break-words focus:outline-none focus-visible:underline cursor-pointer"
+                              className="block w-full text-left text-[13px] font-semibold leading-snug text-foreground break-words focus:outline-none focus-visible:underline cursor-pointer"
                             >
                               {item.title}
                             </button>
+
+                            <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
+                              {item.description}
+                            </p>
                           </div>
 
-                          <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
-                            {item.description}
-                          </p>
-
                           {item.column === 'resolved' && item.resolution_note && (
-                            <div className="rounded-md bg-muted/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                            <div className="rounded-r-md border-l-2 border-emerald-500/50 bg-emerald-50/35 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
                               <p className="line-clamp-2 break-words">
-                                <span className="font-medium text-foreground/80">解决说明：</span>
+                                <span className="font-medium text-emerald-900/80">解决说明：</span>
                                 {item.resolution_note}
                               </p>
                             </div>
@@ -570,7 +572,7 @@ export function BoardView() {
                           {item.cross_project && (
                             <div
                               data-testid={`cross-project-box-${item.id}`}
-                              className="min-w-0 rounded-md border border-border/80 bg-muted/45 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
+                              className="min-w-0 rounded-md border border-border/70 bg-muted/35 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
                             >
                               <div className="flex min-w-0 items-center justify-between gap-2">
                                 <span
@@ -635,82 +637,91 @@ export function BoardView() {
                             </div>
                           )}
 
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden pt-0.5">
-                            {targetPerson && (
-                              <span
-                                title={targetPerson.name}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/80"
-                              >
-                                <User className="size-3 shrink-0 text-muted-foreground" />
-                                <span className="min-w-0 truncate">{targetPerson.name}</span>
-                              </span>
-                            )}
-                            {item.deadline && (
-                              <span
-                                title={`DDL ${item.deadline}`}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums"
-                              >
-                                <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                                <span className="min-w-0 truncate">DDL {item.deadline}</span>
-                              </span>
-                            )}
-                            {item.resolved_by_user && (
-                              <span
-                                data-testid={`user-locked-${item.id}`}
-                                title="人工锁定"
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                              >
-                                <Lock className="size-3 shrink-0 text-emerald-600" />
-                                <span className="truncate">人工锁定</span>
-                              </span>
-                            )}
-                            {item.deliverable_path && (
-                              <button
-                                type="button"
-                                data-testid={`deliverable-pill-${item.id}`}
-                                title={pathBasename(item.deliverable_path)}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openSidePeek({
-                                    kind: 'deliverable',
-                                    path: item.deliverable_path!,
-                                  });
-                                }}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/85 transition-colors hover:border-foreground/30 hover:bg-accent cursor-pointer"
-                              >
-                                <FileCheck2 className="size-3 shrink-0 text-muted-foreground" />
-                                <span className="min-w-0 truncate">
+                          {item.deliverable_path && (
+                            <button
+                              type="button"
+                              data-testid={`deliverable-pill-${item.id}`}
+                              title={pathBasename(item.deliverable_path)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSidePeek({
+                                  kind: 'deliverable',
+                                  path: item.deliverable_path!,
+                                });
+                              }}
+                              className="flex w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border/65 bg-muted/30 px-2 py-1.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-foreground/25 hover:bg-muted/65 cursor-pointer"
+                            >
+                              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                                <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                                <span className="min-w-0 truncate font-medium">
                                   {pathBasename(item.deliverable_path)}
                                 </span>
-                                <FirewallShieldBadge
-                                  audit={audit}
-                                  compact
-                                  className="border-0 bg-transparent px-0 py-0"
-                                />
-                              </button>
-                            )}
-                            {firstEvidence && (
-                              <button
-                                type="button"
-                                data-testid="evidence-quote-trigger"
-                                title={`${pathBasename(firstEvidence.source_path)}：“${firstEvidence.quote}”`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openSidePeek({
-                                    kind: 'evidence',
-                                    sourcePath: firstEvidence.source_path,
-                                    quote: firstEvidence.quote,
-                                  });
-                                }}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer"
-                              >
-                                <Quote className="size-3 shrink-0 text-amber-600/80" />
-                                <span className="truncate">
-                                  {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
-                                </span>
-                              </button>
-                            )}
-                          </div>
+                              </span>
+                              <FirewallShieldBadge
+                                audit={audit}
+                                compact
+                                className="border-0 bg-transparent px-0 py-0"
+                              />
+                            </button>
+                          )}
+
+                          {item.deadline && (
+                            <span
+                              title={`DDL ${item.deadline}`}
+                              className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11px] text-amber-800/90 tabular-nums"
+                            >
+                              <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
+                              <span className="min-w-0 truncate">{item.deadline}</span>
+                            </span>
+                          )}
+
+                          {hasFooter && (
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border/50 pt-2">
+                              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                                {targetPerson && (
+                                  <span
+                                    title={targetPerson.name}
+                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] text-foreground/80"
+                                  >
+                                    <User className="size-3 shrink-0 text-muted-foreground/80" />
+                                    <span className="min-w-0 truncate">{targetPerson.name}</span>
+                                  </span>
+                                )}
+                                {item.resolved_by_user && (
+                                  <span
+                                    data-testid={`user-locked-${item.id}`}
+                                    title="人工锁定"
+                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-emerald-700"
+                                  >
+                                    <Lock className="size-2.5 shrink-0" />
+                                    <span>已锁定</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {firstEvidence && (
+                                <button
+                                  type="button"
+                                  data-testid="evidence-quote-trigger"
+                                  title={`${pathBasename(firstEvidence.source_path)}：“${firstEvidence.quote}”`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSidePeek({
+                                      kind: 'evidence',
+                                      sourcePath: firstEvidence.source_path,
+                                      quote: firstEvidence.quote,
+                                    });
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <Quote className="size-2.5 shrink-0 text-amber-600/75" />
+                                  <span>
+                                    {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </CardContent>
                       </Card>
                     );

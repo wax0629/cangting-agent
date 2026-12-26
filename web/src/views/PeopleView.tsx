@@ -467,18 +467,18 @@ export function PeopleView() {
             </Button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
             <button
               type="button"
               onClick={() => setRoleFilter('all')}
               className={cn(
-                'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
                 effectiveRoleFilter === 'all'
                   ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                  : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
               )}
             >
-              全部 ({people.length})
+              全部 {people.length}
             </button>
             {PERSON_ROLE_OPTIONS.map((role) => {
               const count = people.filter((p) => p.role === role).length;
@@ -489,13 +489,13 @@ export function PeopleView() {
                   type="button"
                   onClick={() => setRoleFilter(role)}
                   className={cn(
-                    'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                    'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
                     effectiveRoleFilter === role
                       ? 'bg-primary text-primary-foreground'
-                      : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                      : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
                   )}
                 >
-                  {PERSON_ROLE_META[role].label} ({count})
+                  {PERSON_ROLE_META[role].label}
                 </button>
               );
             })}
@@ -802,10 +802,10 @@ export function PeopleView() {
                     <div
                       key={rule.id}
                       className={cn(
-                        'rounded-lg border px-3.5 py-2.5 text-xs space-y-2',
+                        'rounded-md border px-3.5 py-2.5 text-xs space-y-1.5',
                         rule.level === 'redline'
-                          ? 'border-red-200/90 bg-red-50/35'
-                          : 'border-border/80 bg-muted/25'
+                          ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
+                          : 'border-border/80 bg-muted/20'
                       )}
                     >
                       <div className="flex min-w-0 items-start gap-2">
