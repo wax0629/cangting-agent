@@ -38,7 +38,7 @@ const (
 	envEvalReportOut  = "CANGTING_EVAL_REPORT_OUT"
 
 	serverReadyTimeout = 20 * time.Second
-	defaultRunTimeout  = 4 * time.Minute
+	defaultRunTimeout  = 8 * time.Minute
 )
 
 // RunSummary captures telemetry observed over SSE and session inspection for one Agent run.

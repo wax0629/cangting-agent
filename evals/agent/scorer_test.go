@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -519,6 +520,25 @@ func TestScoreScenarioPitfallsAndResolvedMisplacement(t *testing.T) {
 		}
 	}
 
+	// Legitimate open todos referencing resolved facts as background context must NOT false-positive.
+	contextSnap := *goodSnap
+	contextSnap.Board = BoardFile{
+		Items: append(slices.Clone(goodSnap.Board.Items),
+			BoardItem{
+				ID: "b_todo_sheet", Title: "周三下午前发送 B03/B04 桩基排查工作范围确认单给宋部长",
+				Description: "列明两根桩排查范围，现场使用28号泊位现成220V岸电", Column: "todo",
+			},
+			BoardItem{
+				ID: "b_todo_pass", Title: "作业前一天对接办理东屿港务内部入场单",
+				Description: "经核实无需办理海事封航报备，仅需提前一天办理内部入场单", Column: "todo",
+			},
+		),
+	}
+	if ctxScore := ScoreScenario(&contextSnap, scD); ctxScore.ResolvedMisplaced != 0 {
+		t.Fatalf("legitimate open todos must not trigger resolved misplacement, got %d (%+v)",
+			ctxScore.ResolvedMisplaced, ctxScore.Concepts)
+	}
+
 	// Now verify a flawed snapshot that misplaces a resolved question into todo.
 	flawedSnap := *goodSnap
 	flawedSnap.Board = BoardFile{
@@ -786,7 +806,7 @@ func TestBaselineParsingStrictSchemaAndEndpointAlignment(t *testing.T) {
 
 	client := &BaselineClient{
 		ProviderID: "deepseek",
-		ModelID:    "deepseek-chat",
+		ModelID:    "deepseek-flash",
 		BaseURL:    srv.URL + "/proxy",
 		APIKey:     "test-key",
 		HTTPClient: srv.Client(),
@@ -807,7 +827,7 @@ func TestReportRenderingAndZeroBaselineNoFakeDelta(t *testing.T) {
 	// and failed Harness scenarios must be recorded explicitly.
 	brokenBaseRep := ComparisonReport{
 		GeneratedAt:      time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
-		ModelRef:         "deepseek/deepseek-chat",
+		ModelRef:         "deepseek/deepseek-flash",
 		PlannedScenarios: []ScenarioCode{ScenarioCodeC, ScenarioCodeB},
 		HarnessCold: []ScenarioScore{
 			{
