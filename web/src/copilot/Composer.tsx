@@ -1,26 +1,6 @@
-import * as React from 'react';
-import {
-  ChevronDown,
-  Cpu,
-  Loader2,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  Square,
-} from 'lucide-react';
+import { Loader2, Send, Sparkles, Square } from 'lucide-react';
 import type { ModelInfo } from '../api/types';
-import {
-  Badge,
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Textarea,
-} from '../components/ui';
+import { Button, Textarea } from '../components/ui';
 import { cn } from '../lib/utils';
 
 export interface QuickPromptCapsule {
@@ -35,7 +15,7 @@ export const QUICK_PROMPT_CAPSULES: readonly QuickPromptCapsule[] = [
     id: 'sync-sources',
     label: '梳理最新资料并同步看板',
     prompt:
-      '请梳理本项目最新补充的原始资料，对照现有记录更新项目卡变更建议、人物档案与推进看板，并说明本次关键变化。',
+      '请按增量最小改动原则梳理本项目最新补充或更新的原始资料：对照当前简报仅读取变动资料及受影响的文件，用 edit 局部同步必要的项目卡变更、人物档案与推进看板（若涉及守则、人物边界或项目记忆更新，先确认台账落盘成功再更新相关交付草稿），并简要说明本次关键变化。',
   },
   {
     id: 'triage-priorities',
@@ -56,14 +36,13 @@ export interface ComposerProps {
   onInputChange: (value: string) => void;
   onSend: (prompt: string, options?: { clearInput?: boolean }) => Promise<void>;
   onAbort: () => Promise<void>;
-  onSelectModel: (modelRef: string) => Promise<void>;
   models: ModelInfo[];
   modelsLoading: boolean;
-  activeModelRef: string;
+  isModelUnavailable: boolean;
+  hasModelLoadError: boolean;
   isRunning: boolean;
   sending: boolean;
   aborting: boolean;
-  switchingModel: boolean;
   disabled: boolean;
 }
 
@@ -72,31 +51,28 @@ export function Composer({
   onInputChange,
   onSend,
   onAbort,
-  onSelectModel,
   models,
   modelsLoading,
-  activeModelRef,
+  isModelUnavailable,
+  hasModelLoadError,
   isRunning,
   sending,
   aborting,
-  switchingModel,
   disabled,
 }: ComposerProps) {
-  const activeModelInfo = React.useMemo(
-    () => models.find((m) => m.ref === activeModelRef) ?? null,
-    [models, activeModelRef]
-  );
-
-  const modelButtonLabel = modelsLoading
-    ? '加载模型…'
-    : activeModelInfo?.display_name ??
-      (activeModelRef || (models.length === 0 ? '模型未配置' : '选择模型'));
-
-  const isBusyMutating = sending || switchingModel || isRunning;
+  const isBusyMutating = sending || isRunning;
   const canSendInput = Boolean(input.trim()) && !disabled && !isBusyMutating;
-  const canUseCapsules = !disabled && !isBusyMutating && models.length > 0;
-  const canSwitchModel =
-    !disabled && !isBusyMutating && !modelsLoading && models.length > 0;
+  const canUseCapsules =
+    !disabled &&
+    !isBusyMutating &&
+    !modelsLoading &&
+    !isModelUnavailable &&
+    (models.length > 0 || hasModelLoadError);
+  const footerHint = modelsLoading
+    ? '正在加载模型状态…'
+    : isModelUnavailable
+      ? '服务暂未配置模型凭证'
+      : 'Enter 发送 · Shift+Enter 换行';
 
   return (
     <div className="shrink-0 border-t border-border/80 bg-white px-3 py-2.5 space-y-2">
@@ -143,122 +119,46 @@ export function Composer({
           }}
           rows={2}
           disabled={disabled}
-          placeholder="输入业务问题、粘贴客户最新微信，或让助手起草话术…（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入业务问题、粘贴客户最新微信，或让助手起草话术…"
           className="min-h-14 max-h-36 resize-none border-0 bg-transparent px-3 pt-2.5 text-xs shadow-none focus-visible:border-0 focus-visible:ring-0"
         />
 
-        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              data-testid="model-switcher-trigger"
-              aria-label="切换对话模型"
-              disabled={!canSwitchModel}
-              title={
-                isRunning
-                  ? '生成结束后可切换模型'
-                  : sending
-                    ? '指令发送中，暂不可切换模型'
-                    : switchingModel
-                      ? '正在切换模型…'
-                      : models.length === 0
-                        ? '当前无可选模型列表'
-                        : `当前模型：${activeModelRef || modelButtonLabel}`
-              }
-              className={cn(
-                'inline-flex h-7 max-w-48 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-[11px] font-medium text-foreground shadow-2xs transition-colors',
-                canSwitchModel
-                  ? 'hover:bg-accent cursor-pointer'
-                  : 'opacity-60 cursor-not-allowed'
-              )}
+        <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-1">
+          <span className="truncate text-[11px] text-muted-foreground select-none">
+            {footerHint}
+          </span>
+
+          {isRunning ? (
+            <Button
+              variant="destructive"
+              size="xs"
+              data-testid="copilot-abort-button"
+              disabled={aborting}
+              onClick={() => void onAbort()}
             >
-              {switchingModel ? (
-                <Loader2 className="size-3 shrink-0 animate-spin text-brand" />
+              {aborting ? (
+                <Loader2 className="size-3 animate-spin" />
               ) : (
-                <Cpu className="size-3 shrink-0 text-muted-foreground" />
+                <Square className="size-3 fill-current" />
               )}
-              <span className="truncate">{modelButtonLabel}</span>
-              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
-
-          <DropdownMenuContent align="start" side="top" className="w-64">
-            <DropdownMenuLabel>当前项目会话模型</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup
-              value={activeModelRef}
-              onValueChange={(nextRef) => {
-                if (canSwitchModel && nextRef && nextRef !== activeModelRef) {
-                  void onSelectModel(nextRef);
-                }
-              }}
+              <span>{aborting ? '停止中' : '停止'}</span>
+            </Button>
+          ) : (
+            <Button
+              variant="brand"
+              size="xs"
+              data-testid="copilot-send-button"
+              disabled={!canSendInput}
+              onClick={() => void onSend(input, { clearInput: true })}
             >
-              {models.map((m) => (
-                <DropdownMenuRadioItem
-                  key={m.ref}
-                  value={m.ref}
-                  data-testid={`model-option-${m.ref}`}
-                  className="items-start py-2"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate font-medium text-foreground">
-                        {m.display_name}
-                      </span>
-                      {m.is_default && (
-                        <Badge variant="info" className="px-1 py-0 text-[9.5px]">
-                          默认
-                        </Badge>
-                      )}
-                      {m.is_firewall && (
-                        <Badge variant="muted" className="px-1 py-0 text-[9.5px]">
-                          <ShieldCheck className="size-2.5" />
-                          防火墙
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {m.ref}
-                    </div>
-                  </div>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {isRunning ? (
-          <Button
-            variant="destructive"
-            size="xs"
-            data-testid="copilot-abort-button"
-            disabled={aborting}
-            onClick={() => void onAbort()}
-          >
-            {aborting ? (
-              <Loader2 className="size-3 animate-spin" />
-            ) : (
-              <Square className="size-3 fill-current" />
-            )}
-            <span>{aborting ? '停止中' : '停止'}</span>
-          </Button>
-        ) : (
-          <Button
-            variant="brand"
-            size="xs"
-            data-testid="copilot-send-button"
-            disabled={!canSendInput}
-            onClick={() => void onSend(input, { clearInput: true })}
-          >
-            {sending ? (
-              <Loader2 className="size-3 animate-spin" />
-            ) : (
-              <Send className="size-3" />
-            )}
-            <span>发送</span>
-          </Button>
-        )}
+              {sending ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <Send className="size-3" />
+              )}
+              <span>发送</span>
+            </Button>
+          )}
         </div>
       </div>
     </div>

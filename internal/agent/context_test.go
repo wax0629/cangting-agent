@@ -53,7 +53,11 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"ls",
 		"grep",
 		"rm",
-		"200 行",
+		"600 行",
+		"32 KiB",
+		"先规则台账、后交付草稿",
+		"增量最小改动",
+		"并行",
 		"truncated",
 		"offset",
 		"expected_version",
@@ -290,6 +294,12 @@ func TestWorkspaceContextHook_SeedCT26114(t *testing.T) {
 		want := "projects/CT-26114/" + src.RelPath
 		if !strings.Contains(briefSeg, want) {
 			t.Errorf("project brief missing source file %q", want)
+		}
+		if src.SizeBytes > 0 && !strings.Contains(briefSeg, fmt.Sprintf("%d B", src.SizeBytes)) {
+			t.Errorf("project brief missing byte size for source %q", want)
+		}
+		if src.UpdatedAt != "" && !strings.Contains(briefSeg, "updated "+src.UpdatedAt) {
+			t.Errorf("project brief missing updated timestamp for source %q", want)
 		}
 	}
 	for _, deliv := range bundle.Deliverables {

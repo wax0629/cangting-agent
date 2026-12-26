@@ -429,7 +429,6 @@ describe('CopilotPanel integration', () => {
   let detailPayload: ProjectDetailResponse;
   let modelsResponseFn: () => Response;
   let submitRequests: Array<{ url: string; body: Record<string, unknown> }>;
-  let modelSwitchRequests: Array<{ url: string; body: Record<string, unknown> }>;
   let abortRequests: string[];
   let submitResponseOverride: (() => Response) | null;
 
@@ -440,7 +439,6 @@ describe('CopilotPanel integration', () => {
     detailPayload = makeProjectDetail();
     modelsResponseFn = () => jsonResponse(TWO_MODELS);
     submitRequests = [];
-    modelSwitchRequests = [];
     abortRequests = [];
     submitResponseOverride = null;
 
@@ -494,15 +492,6 @@ describe('CopilotPanel integration', () => {
           },
           202
         );
-      }
-      if (url === '/api/projects/CT-26114/session/model' && method === 'PUT') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        modelSwitchRequests.push({ url, body });
-        return jsonResponse({
-          project_id: 'CT-26114',
-          session_id: 'sess-26114',
-          active_model: String(body.model ?? ''),
-        });
       }
       if (url === '/api/projects/CT-26114/runs/abort' && method === 'POST') {
         abortRequests.push(url);
@@ -891,7 +880,7 @@ describe('CopilotPanel integration', () => {
     expect(liveRowDone.innerHTML).not.toContain('animate-pulse');
   });
 
-  it('sends quick prompt capsules, supports Enter vs Shift+Enter, switches model via PUT, and aborts running session', async () => {
+  it('sends quick prompt capsules, supports Enter vs Shift+Enter, hides user-facing model picker, and aborts running session', async () => {
     await act(async () => {
       root.render(<App />);
     });
@@ -899,35 +888,8 @@ describe('CopilotPanel integration', () => {
 
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
 
-    // 1. Model switcher dropdown calls PUT /api/projects/CT-26114/session/model.
-    const modelTrigger = copilot.querySelector(
-      '[data-testid="model-switcher-trigger"]'
-    ) as HTMLButtonElement;
-    expect(modelTrigger.textContent).toContain('Gemini 4 Neon');
-
-    await act(async () => {
-      modelTrigger.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-      );
-    });
-    await flushUi(30);
-
-    const deepseekOption = document.querySelector(
-      '[data-testid="model-option-deepseek/deepseek-chat"]'
-    ) as HTMLElement | null;
-    expect(deepseekOption).not.toBeNull();
-    await act(async () => {
-      deepseekOption!.click();
-    });
-    await flushUi(30);
-
-    expect(modelSwitchRequests).toEqual([
-      {
-        url: '/api/projects/CT-26114/session/model',
-        body: { model: 'deepseek/deepseek-chat' },
-      },
-    ]);
-    expect(modelTrigger.textContent).toContain('DeepSeek Chat');
+    // 1. User-facing model switcher dropdown is intentionally hidden from end users.
+    expect(copilot.querySelector('[data-testid="model-switcher-trigger"]')).toBeNull();
 
     // 2. Shift+Enter does NOT submit; Enter submits typed prompt and clears input.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
@@ -953,7 +915,6 @@ describe('CopilotPanel integration', () => {
     ) as HTMLButtonElement;
     expect(abortBtn).not.toBeNull();
     expect(abortBtn.textContent).toContain('停止');
-    expect(modelTrigger.disabled).toBe(true);
 
     await act(async () => {
       abortBtn.click();
@@ -1032,6 +993,11 @@ describe('CopilotPanel integration', () => {
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).not.toBeNull();
     expect(copilot.textContent).toContain('503 model_unavailable');
+    expect(copilot.textContent).toContain('服务暂未配置模型凭证');
+    const capsuleOn503 = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(capsuleOn503.disabled).toBe(true);
 
     // Submitting while backend returns 503 displays readable error card and keeps unsent text.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
@@ -1506,7 +1472,7 @@ describe('CopilotPanel integration', () => {
     expect(copilot.textContent).toContain('准备调用 write');
   });
 
-  it('prevents concurrent model switch + prompt submission, survives A->B->A switch during slow PUT, preserves draft on SSE resync, and handles 502 /api/models neutrally', async () => {
+  it('prevents duplicate prompt submission while POST /runs is in flight, survives A->B->A switch, preserves draft on SSE resync, and handles 502 /api/models neutrally', async () => {
     const projectBDetail: ProjectDetailResponse = {
       ...makeProjectDetail(),
       project: {
@@ -1540,7 +1506,6 @@ describe('CopilotPanel integration', () => {
       ],
     };
 
-    let resolveModelPut: ((res: Response) => void) | null = null;
     let resolveRunPost: ((res: Response) => void) | null = null;
     let resolveDelayedProjectAGet: ((res: Response) => void) | null = null;
     let projectAGetCount = 0;
@@ -1559,7 +1524,6 @@ describe('CopilotPanel integration', () => {
       }
       if (url === '/api/projects/CT-26114' && method === 'GET') {
         projectAGetCount += 1;
-        // Delay the second GET (when returning from B -> A) so old PUT settles while initial GET is in flight.
         if (projectAGetCount === 2) {
           return new Promise<Response>((resolve, reject) => {
             init?.signal?.addEventListener('abort', () => {
@@ -1572,11 +1536,6 @@ describe('CopilotPanel integration', () => {
       }
       if (url === '/api/projects/CT-26110' && method === 'GET') {
         return jsonResponse(projectBDetail);
-      }
-      if (url === '/api/projects/CT-26114/session/model' && method === 'PUT') {
-        return new Promise<Response>((resolve) => {
-          resolveModelPut = resolve;
-        });
       }
       if (url === '/api/projects/CT-26114/runs' && method === 'POST') {
         runPosts.push(url);
@@ -1595,31 +1554,21 @@ describe('CopilotPanel integration', () => {
 
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
-    const modelTrigger = copilot.querySelector(
-      '[data-testid="model-switcher-trigger"]'
-    ) as HTMLButtonElement;
-
-    // 1. Trigger slow PUT /session/model, then try sending via Enter and capsule while PUT is in flight.
-    await act(async () => {
-      setTextareaValue(textarea, '未发送的客户微信纪要');
-      modelTrigger.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-      );
-    });
-    await flushUi(30);
-    const deepseekOption = document.querySelector(
-      '[data-testid="model-option-deepseek/deepseek-chat"]'
-    ) as HTMLElement;
-    await act(async () => {
-      deepseekOption.click();
-    });
-
     const sendBtn = copilot.querySelector(
       '[data-testid="copilot-send-button"]'
     ) as HTMLButtonElement;
     const capsuleBtn = copilot.querySelector(
       '[data-testid="quick-capsule-sync-sources"]'
     ) as HTMLButtonElement;
+
+    // 1. Trigger slow POST /runs, then try duplicate sending via Enter and capsule while POST is in flight.
+    await act(async () => {
+      setTextareaValue(textarea, '未发送的客户微信纪要');
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+    expect(runPosts).toHaveLength(1);
     expect(sendBtn.disabled).toBe(true);
     expect(capsuleBtn.disabled).toBe(true);
 
@@ -1627,9 +1576,9 @@ describe('CopilotPanel integration', () => {
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       capsuleBtn.click();
     });
-    expect(runPosts).toHaveLength(0);
+    expect(runPosts).toHaveLength(1);
 
-    // 2. While PUT is still pending, switch A -> B -> A so project A's foreground GET is in flight.
+    // 2. While POST is still pending, switch A -> B -> A so project A's foreground GET is in flight.
     await act(async () => {
       (container.querySelector('button[data-project-id="CT-26110"]') as HTMLButtonElement).click();
     });
@@ -1639,14 +1588,18 @@ describe('CopilotPanel integration', () => {
     });
     await flushUi(20);
 
-    // Release delayed PUT response before A's foreground GET resolves; it must NOT abort the foreground GET.
+    // Release delayed POST response before A's foreground GET resolves; it must NOT abort the foreground GET.
     await act(async () => {
-      resolveModelPut?.(
-        jsonResponse({
-          project_id: 'CT-26114',
-          session_id: 'sess-26114',
-          active_model: 'deepseek/deepseek-chat',
-        })
+      resolveRunPost?.(
+        jsonResponse(
+          {
+            project_id: 'CT-26114',
+            session_id: 'sess-26114',
+            event_id: 'ev-race',
+            deduplicated: false,
+          },
+          202
+        )
       );
     });
     await flushUi(20);
@@ -1656,15 +1609,26 @@ describe('CopilotPanel integration', () => {
     });
     await flushUi(40);
 
-    // Workbench recovered cleanly (not stuck loading) and preserves the updated model.
+    // Simulate run finishing back to idle so composer recovers cleanly.
+    const sse = MockEventSource.instances[0];
+    await act(async () => {
+      sse.emit({
+        project_id: 'CT-26114',
+        seq: 55,
+        type: 'run.finished',
+        timestamp: '2026-04-10T12:19:00Z',
+        session_id: 'sess-26114',
+        run_id: 'run-race',
+        data: { run_id: 'run-race', session_id: 'sess-26114', status: 'completed' },
+      });
+    });
+    await flushUi(40);
     expect(textarea.disabled).toBe(false);
-    expect(modelTrigger.textContent).toContain('DeepSeek Chat');
 
     // 3. Routine SSE resync_required (slow_consumer & cursor_evicted) must NOT wipe unsent draft.
     await act(async () => {
       setTextareaValue(textarea, '邱工最新补充：水深 25 米，周五前给方案');
     });
-    const sse = MockEventSource.instances[0];
     await act(async () => {
       sse.emit({
         seq: 0,
@@ -1699,34 +1663,6 @@ describe('CopilotPanel integration', () => {
     });
     await flushUi(220);
     expect(textarea.value).toBe('');
-
-    // 4. Reverse mutual exclusion: while POST /runs is in flight, model switcher is disabled.
-    await act(async () => {
-      setTextareaValue(textarea, '请梳理最新报价红线');
-    });
-    const sendBtnAfter = copilot.querySelector(
-      '[data-testid="copilot-send-button"]'
-    ) as HTMLButtonElement;
-    await act(async () => {
-      sendBtnAfter.click();
-    });
-    expect(runPosts).toHaveLength(1);
-    expect(modelTrigger.disabled).toBe(true);
-
-    await act(async () => {
-      resolveRunPost?.(
-        jsonResponse(
-          {
-            project_id: 'CT-26114',
-            session_id: 'sess-26114-reset-v2',
-            event_id: 'ev-race',
-            deduplicated: false,
-          },
-          202
-        )
-      );
-    });
-    await flushUi(20);
   });
 
   it('shows neutral warning instead of 503 model_unavailable when /api/models fails with 502', async () => {
@@ -1744,8 +1680,14 @@ describe('CopilotPanel integration', () => {
     expect(loadWarn).not.toBeNull();
     expect(copilot.textContent).not.toContain('503 model_unavailable');
     expect(copilot.textContent).not.toContain('未检测到可用模型凭证');
+    expect(copilot.textContent).not.toContain('服务暂未配置模型凭证');
 
-    // User can still submit directly and transition to running without contradictory 503 notice.
+    const capsuleOn502 = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(capsuleOn502.disabled).toBe(false);
+
+    // User can still submit directly and transition to running without contradictory 503 or unconfigured-key notice.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
     await act(async () => {
       setTextareaValue(textarea, '请整理下一步行动');
@@ -1759,5 +1701,6 @@ describe('CopilotPanel integration', () => {
     await flushUi(30);
     expect(submitRequests).toHaveLength(1);
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).toBeNull();
+    expect(copilot.textContent).not.toContain('服务暂未配置模型凭证');
   });
 });

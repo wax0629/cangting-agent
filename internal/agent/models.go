@@ -198,7 +198,7 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 		return nil, err
 	}
 
-	reviewer, err := mdlBuildFirewallReviewer(cfg, providers, firewallModel, fwSpec, hasFWSpec)
+	reviewer, err := mdlBuildFirewallReviewer(cfg, providers, firewallModel, fwSpec, hasFWSpec, geminiKey, effectiveGeminiBase)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +395,7 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 				SupportsTools:    mdlBoolPtr(true),
 				Inputs:           []string{"text"},
 				Reasoning:        mdlBoolPtr(true),
-				DefaultThinking:  model.ThinkingLevelHigh,
+				DefaultThinking:  model.ThinkingLevelMedium,
 				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
 			},
 			{
@@ -407,7 +407,7 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 				SupportsTools:    mdlBoolPtr(true),
 				Inputs:           []string{"text"},
 				Reasoning:        mdlBoolPtr(true),
-				DefaultThinking:  model.ThinkingLevelHigh,
+				DefaultThinking:  model.ThinkingLevelMedium,
 				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
 			},
 			{
@@ -419,7 +419,7 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 				SupportsTools:    mdlBoolPtr(true),
 				Inputs:           []string{"text"},
 				Reasoning:        mdlBoolPtr(true),
-				DefaultThinking:  model.ThinkingLevelHigh,
+				DefaultThinking:  model.ThinkingLevelMedium,
 				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
 			},
 		},
@@ -699,6 +699,8 @@ func mdlBuildFirewallReviewer(
 	firewallRef string,
 	fwSpec model.ModelSpec,
 	hasFWSpec bool,
+	geminiKey string,
+	geminiBaseURL string,
 ) (guard.Reviewer, error) {
 	if !mdlIsNilReviewer(cfg.FirewallReviewer) {
 		return cfg.FirewallReviewer, nil
@@ -722,6 +724,17 @@ func mdlBuildFirewallReviewer(
 	rev, err := guard.NewModelReviewer(wrapped, fwSpec)
 	if err != nil {
 		return nil, fmt.Errorf("agent: build firewall reviewer: %w", err)
+	}
+	if geminiKey != "" && cfg.Providers[ProviderIDGemini] == nil && fwSpec.Provider == ProviderIDGemini {
+		hybrid, err := guard.NewDecision2HybridReviewer(guard.Decision2Config{
+			APIKey:   geminiKey,
+			BaseURL:  geminiBaseURL,
+			Fallback: rev,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("agent: build decision2 hybrid firewall reviewer: %w", err)
+		}
+		return hybrid, nil
 	}
 	return rev, nil
 }

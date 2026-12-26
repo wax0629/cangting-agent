@@ -511,7 +511,7 @@ func ctxRenderFiles(
 		b.WriteString("  - （无）\n")
 	} else {
 		for _, fe := range sortedSources {
-			fmt.Fprintf(b, "  - %s (%d lines)\n", path.Join("projects", projectID, fe.RelPath), fe.Lines)
+			fmt.Fprintf(b, "  - %s %s\n", path.Join("projects", projectID, fe.RelPath), ctxFormatFileMeta(fe))
 		}
 	}
 
@@ -528,9 +528,21 @@ func ctxRenderFiles(
 					auditTag = " [audit: block]"
 				}
 			}
-			fmt.Fprintf(b, "  - %s (%d lines)%s\n", path.Join("projects", projectID, fe.RelPath), fe.Lines, auditTag)
+			fmt.Fprintf(b, "  - %s %s%s\n", path.Join("projects", projectID, fe.RelPath), ctxFormatFileMeta(fe), auditTag)
 		}
 	}
+}
+
+func ctxFormatFileMeta(fe workspace.FileEntry) string {
+	parts := make([]string, 0, 3)
+	parts = append(parts, fmt.Sprintf("%d lines", fe.Lines))
+	if fe.SizeBytes > 0 {
+		parts = append(parts, fmt.Sprintf("%d B", fe.SizeBytes))
+	}
+	if ts := strings.TrimSpace(fe.UpdatedAt); ts != "" {
+		parts = append(parts, "updated "+ctxOneLine(ts))
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
 }
 
 func ctxRenderPeers(b *strings.Builder, currentProjectID string, peers []workspace.Project) {

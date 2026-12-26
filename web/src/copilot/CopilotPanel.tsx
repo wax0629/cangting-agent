@@ -46,7 +46,7 @@ function renderSseStatus(status: SseConnectionStatus): {
 /**
  * Right-column persistent AI Sales Copilot panel:
  * streaming timeline, collapsible workspace tool trace with firewall interception highlights,
- * quick business prompt capsules, model switcher, and run abort control.
+ * quick business prompt capsules, and run abort control.
  */
 export function CopilotPanel() {
   const {
@@ -60,7 +60,6 @@ export function CopilotPanel() {
     sseStatus,
     streamingDrafts,
     mergedSessionActions,
-    setSessionModel,
     submitPrompt,
     abortRun,
     openSidePeek,
@@ -74,15 +73,11 @@ export function CopilotPanel() {
   const [abortingProjects, setAbortingProjects] = React.useState<ReadonlySet<string>>(
     () => new Set()
   );
-  const [switchingProjects, setSwitchingProjects] = React.useState<ReadonlySet<string>>(
-    () => new Set()
-  );
   const [panelError, setPanelError] = React.useState<PanelErrorState | null>(null);
   const [scrollToBottomSignal, setScrollToBottomSignal] = React.useState(0);
 
   const sendingProjectsRef = React.useRef<Set<string>>(new Set());
   const abortingProjectsRef = React.useRef<Set<string>>(new Set());
-  const switchingProjectsRef = React.useRef<Set<string>>(new Set());
 
   const activeProjectId = projectDetail?.project.id ?? selectedProjectId;
   const activeProjectIdRef = React.useRef(selectedProjectId);
@@ -93,7 +88,6 @@ export function CopilotPanel() {
   const isRunning = session?.status === 'running';
   const sending = Boolean(activeProjectId && sendingProjects.has(activeProjectId));
   const aborting = Boolean(activeProjectId && abortingProjects.has(activeProjectId));
-  const switchingModel = Boolean(activeProjectId && switchingProjects.has(activeProjectId));
   const activeModelRef = session?.active_model || defaultModel || '';
 
   const isConfirmedModelUnavailable =
@@ -155,10 +149,7 @@ export function CopilotPanel() {
       if (!trimmed || !projectDetail || projectDetail.session?.status === 'running') return;
 
       const originatingProjectId = projectDetail.project.id;
-      if (
-        sendingProjectsRef.current.has(originatingProjectId) ||
-        switchingProjectsRef.current.has(originatingProjectId)
-      ) {
+      if (sendingProjectsRef.current.has(originatingProjectId)) {
         return;
       }
 
@@ -228,50 +219,6 @@ export function CopilotPanel() {
     }
   }, [abortRun, projectDetail, pushToast]);
 
-  const handleSelectModel = React.useCallback(
-    async (nextRef: string) => {
-      if (!projectDetail || projectDetail.session?.status === 'running') return;
-      const originatingProjectId = projectDetail.project.id;
-      if (
-        switchingProjectsRef.current.has(originatingProjectId) ||
-        sendingProjectsRef.current.has(originatingProjectId)
-      ) {
-        return;
-      }
-
-      switchingProjectsRef.current.add(originatingProjectId);
-      setSwitchingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
-      setPanelError(null);
-      try {
-        const res = await setSessionModel(nextRef);
-        const info = models.find((m) => m.ref === res.active_model);
-        pushToast({
-          tone: 'success',
-          title: '已切换对话模型',
-          description: info?.display_name ?? res.active_model,
-        });
-      } catch (err) {
-        const code = isApiError(err) ? err.code : undefined;
-        const described = describeCopilotError(code, formatErrorMessage(err));
-        if (activeProjectIdRef.current === originatingProjectId) {
-          setPanelError({
-            title: described.title,
-            description: described.description,
-          });
-        }
-        pushToast({
-          tone: 'error',
-          title: '切换模型失败',
-          description: described.description,
-        });
-      } finally {
-        switchingProjectsRef.current.delete(originatingProjectId);
-        setSwitchingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, false));
-      }
-    },
-    [models, projectDetail, pushToast, setSessionModel]
-  );
-
   return (
     <div data-testid="copilot-panel" className="flex h-full flex-col bg-white">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-4">
@@ -320,11 +267,11 @@ export function CopilotPanel() {
             <Banner
               tone="warning"
               data-testid="copilot-models-load-error"
-              title="暂未能加载可选模型列表"
+              title="暂未能加载模型服务状态"
               description={
                 isRunning
-                  ? '模型列表请求暂未成功，不影响当前正在执行的对话任务。'
-                  : '获取模型列表失败，暂无法切换模型；仍可尝试直接发送或稍后刷新页面重试。'
+                  ? '模型状态请求暂未成功，不影响当前正在执行的对话任务。'
+                  : '获取模型状态失败，仍可尝试直接发送或稍后刷新页面重试。'
               }
             />
           )}
@@ -358,14 +305,13 @@ export function CopilotPanel() {
         onInputChange={setInput}
         onSend={handleSend}
         onAbort={handleAbort}
-        onSelectModel={handleSelectModel}
         models={models}
         modelsLoading={modelsLoading}
-        activeModelRef={activeModelRef}
+        isModelUnavailable={isConfirmedModelUnavailable}
+        hasModelLoadError={showModelsLoadWarning}
         isRunning={isRunning}
         sending={sending}
         aborting={aborting}
-        switchingModel={switchingModel}
         disabled={!projectDetail}
       />
     </div>
