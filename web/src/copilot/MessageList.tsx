@@ -197,6 +197,7 @@ function PendingToolCallsIndicator({
 }
 
 export interface MessageListProps {
+  showWelcome: boolean;
   projectId?: string | null;
   projectName?: string;
   messages: SessionMessageView[];
@@ -212,6 +213,7 @@ export interface MessageListProps {
 const BOTTOM_PIN_THRESHOLD_PX = 48;
 
 export function MessageList({
+  showWelcome,
   projectId,
   projectName,
   messages,
@@ -429,7 +431,7 @@ export function MessageList({
         className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 workbench-scroll"
       >
         <div ref={contentRef} className="space-y-3 pb-8">
-        {!hasTimelineContent ? (
+        {!hasTimelineContent ? showWelcome && (
           <div className="rounded-xl border border-dashed border-border bg-muted/25 p-4 text-xs text-muted-foreground space-y-2">
             <div className="flex items-center gap-2 font-medium text-foreground">
               <div className="flex size-6 items-center justify-center rounded-md bg-brand-soft text-brand">

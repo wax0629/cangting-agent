@@ -427,6 +427,9 @@ export function PeopleView() {
   };
 
   const activeRoleMeta = activePerson ? PERSON_ROLE_META[activePerson.role] : null;
+  const activeBoundaries = activePerson?.boundaries ?? [];
+  const redlines = activeBoundaries.filter((rule) => rule.level === 'redline');
+  const guidelines = activeBoundaries.filter((rule) => rule.level !== 'redline');
   const activeRoleTips = activePerson ? DEFAULT_ROLE_TIPS[activePerson.role] : [];
   const activeOwnedDeliverables = activePerson
     ? projectDetail.deliverables.filter((entry) =>
@@ -441,12 +444,12 @@ export function PeopleView() {
   return (
     <div
       data-testid="people-view"
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-white md:flex-row"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-white @xl:flex-row"
     >
       {/* Left Directory Pane */}
       <aside
         data-testid="people-directory"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-[252px] md:border-b-0 md:border-r"
+        className="flex max-h-[35%] w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 @xl:max-h-none @xl:w-[252px] @xl:border-b-0 @xl:border-r"
       >
         <div className="shrink-0 space-y-2 border-b border-border/70 px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -604,6 +607,7 @@ export function PeopleView() {
           </div>
         ) : (
           <div
+            key={activePerson.id}
             data-testid={`person-card-${activePerson.id}`}
             className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-6 workbench-scroll"
           >
@@ -691,38 +695,6 @@ export function PeopleView() {
                   </div>
                 </div>
               )}
-
-              {/* Role tips & concerns */}
-              <div className="grid grid-cols-1 gap-3 pt-1 @2xl:grid-cols-2">
-                <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1">
-                  <div className="text-[11px] font-medium text-muted-foreground">
-                    核心关注点 ({activePerson.concerns.length})
-                  </div>
-                  {activePerson.concerns.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">暂未记录核心关注点。</p>
-                  ) : (
-                    <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground/85 break-words">
-                      {activePerson.concerns.map((concern, idx) => (
-                        <li key={idx}>{concern}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                {activeRoleTips.length > 0 && (
-                  <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1">
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                      <Lightbulb className="size-3 text-amber-600/80" />
-                      角色通用沟通提示
-                    </div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-foreground/85 leading-relaxed">
-                      {activeRoleTips.map((tip, idx) => (
-                        <li key={idx}>{tip}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
             </header>
 
             {/* 2. Personal Communication Boundaries */}
@@ -731,7 +703,7 @@ export function PeopleView() {
                 <div className="flex items-center gap-1.5">
                   <ShieldAlert className="size-4 text-red-600/85" />
                   <h3 className="text-xs font-semibold text-foreground">
-                    个人沟通红线与建议 ({activePerson.boundaries.length})
+                    个人沟通边界 · 红线 {redlines.length} · 建议 {guidelines.length}
                   </h3>
                 </div>
                 <Button
@@ -798,7 +770,7 @@ export function PeopleView() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {activePerson.boundaries.map((rule) => (
+                  {[...redlines, ...guidelines].map((rule) => (
                     <div
                       key={rule.id}
                       className={cn(
@@ -824,6 +796,37 @@ export function PeopleView() {
                 </div>
               )}
             </section>
+
+            <div className="space-y-2">
+              <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  核心关注点 ({activePerson.concerns.length})
+                </div>
+                {activePerson.concerns.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">暂未记录核心关注点。</p>
+                ) : (
+                  <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground/85 break-words">
+                    {activePerson.concerns.map((concern, idx) => (
+                      <li key={idx}>{concern}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {activeRoleTips.length > 0 && (
+                <details className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5">
+                  <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                    <Lightbulb className="mr-1 inline size-3 text-amber-600/80" />
+                    角色通用沟通提示
+                  </summary>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs text-foreground/85 leading-relaxed">
+                    {activeRoleTips.map((tip, idx) => (
+                      <li key={idx}>{tip}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
 
             {/* 3. Linked Board Items & Outbound Deliverables */}
             <section className="grid grid-cols-1 gap-4 border-t border-border/80 pt-5 @2xl:grid-cols-2">
@@ -856,7 +859,7 @@ export function PeopleView() {
                         {item.deadline && (
                           <div className="flex min-w-0 items-center gap-1 pl-5 text-[11px] text-muted-foreground tabular-nums">
                             <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                            <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                            <span className="min-w-0 wrap-anywhere">截止 {item.deadline}</span>
                           </div>
                         )}
                       </button>

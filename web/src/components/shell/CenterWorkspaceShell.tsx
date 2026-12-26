@@ -52,46 +52,46 @@ export function CenterWorkspaceShell() {
       data-testid="center-workspace-shell"
       className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xs"
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5 @lg:px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          {project ? (
-            <>
-              <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground">
+      <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 border-b border-border/80 px-3.5 py-1.5 @lg:px-4">
+        {project ? (
+          <>
+            <h1
+              title={project.name}
+              className="line-clamp-2 wrap-anywhere text-balance text-[13px] font-semibold text-foreground"
+            >
+              {project.name}
+            </h1>
+            <div className="col-span-2 row-start-2 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="max-w-1/3 truncate font-mono font-medium" title={project.id}>
                 {project.id}
               </span>
-              <span className="shrink-0 text-border select-none">/</span>
-              <h1
-                title={project.name}
-                className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground"
-              >
-                {project.name}
-              </h1>
-              <span className="hidden min-w-0 max-w-[200px] shrink items-center gap-1 truncate text-xs text-muted-foreground @3xl:inline-flex">
+              <span className="inline-flex min-w-0 items-center gap-1">
                 <Building2 className="size-3.5 shrink-0 opacity-70" />
-                <span className="truncate">{project.client_org}</span>
+                <span className="truncate" title={project.client_org}>{project.client_org}</span>
                 {project.partner_org && (
-                  <span className="truncate text-muted-foreground/75">
+                  <span className="hidden truncate @lg:inline" title={project.partner_org}>
                     · {project.partner_org}
                   </span>
                 )}
               </span>
               <Badge
                 variant="muted"
-                className="hidden max-w-[190px] shrink-0 gap-1.5 @2xl:inline-flex"
+                className="max-w-[42%] gap-1.5"
                 title={`${statusLabel[project.status]} · ${project.stage}`}
               >
                 <ProjectStatusDot status={project.status} />
-                <span className="min-w-0 truncate">{statusLabel[project.status]} · {project.stage}</span>
+                <span className="min-w-0 truncate">
+                  {statusLabel[project.status]}{project.stage && ` · ${project.stage}`}
+                </span>
               </Badge>
-            </>
-          ) : (
-            <span className="truncate text-xs text-muted-foreground">
-              {isLoading ? '正在加载项目工作台…' : '请选择或新建跟进项目'}
-            </span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
+            </div>
+          </>
+        ) : (
+          <span className="truncate text-xs text-muted-foreground">
+            {isLoading ? '正在加载项目工作台…' : '请选择或新建跟进项目'}
+          </span>
+        )}
+        <div className="col-start-2 row-start-1 flex items-center gap-1.5">
           <Button
             variant="ghost"
             size="xs"

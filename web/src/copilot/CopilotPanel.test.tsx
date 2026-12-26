@@ -784,9 +784,16 @@ describe('CopilotPanel integration', () => {
     expect(copilot.textContent).toContain('起草交付件');
     expect(copilot.textContent).toContain('修订交付件');
     expect(copilot.textContent).toContain('清理交付件');
+    const reads = copilot.querySelector('[data-action-id="act-read"]')?.closest('details');
+    expect(reads?.open).toBe(false);
+    expect(reads?.querySelector('summary')?.textContent).toContain('查阅资料 · 3 次');
+    expect(copilot.querySelector('[data-action-id="act-board"]')?.closest('details')).toBeNull();
+    await act(async () => reads!.querySelector('summary')!.click());
+    expect(reads?.open).toBe(true);
 
     // Firewall-blocked row suppresses SidePeek link (never committed) and expands to reveal details + auto-recovery note.
     const blockedRow = copilot.querySelector('[data-action-id="act-fw-block"]')!;
+    expect(blockedRow.closest('details')).toBeNull();
     expect(blockedRow.querySelector('[data-testid="action-trace-path-link"]')).toBeNull();
     expect(
       blockedRow.querySelector('[data-testid="action-intercept-badge"]')?.textContent
@@ -1012,6 +1019,25 @@ describe('CopilotPanel integration', () => {
     expect(submitRequests[1].body.prompt).toBe(QUICK_PROMPT_CAPSULES[0].prompt);
   });
 
+  it('distinguishes an empty model list from an HTTP error and keeps the manual save path visible', async () => {
+    detailPayload = makeProjectDetail({ activeModel: '' });
+    modelsResponseFn = () => jsonResponse({ models: [], default_model: '', firewall_model: '' });
+    await act(async () => root.render(<App />));
+    await flushUi(40);
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+    expect(copilot.textContent).toContain('模型暂不可用');
+    expect(copilot.textContent).not.toContain('503');
+    expect(copilot.textContent).not.toContain('已就绪');
+    const add = Array.from(container.querySelectorAll('header button')).find(
+      (button) => button.textContent?.includes('添加资料')
+    ) as HTMLButtonElement;
+    await act(async () => add.click());
+    const modal = document.querySelector('[role="dialog"]')!;
+    expect(modal.textContent).toContain('建议先保存资料');
+    expect(modal.textContent).toContain('仅保存资料');
+    expect(modal.textContent).toContain('保存并让助手同步项目');
+  });
+
   it('displays readable error cards on 503 model_unavailable and SSE stream errors', async () => {
     modelsResponseFn = () =>
       jsonResponse(
@@ -1032,6 +1058,7 @@ describe('CopilotPanel integration', () => {
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).not.toBeNull();
     expect(copilot.textContent).toContain('503 model_unavailable');
+    expect(copilot.textContent).not.toContain('已就绪');
 
     // Submitting while backend returns 503 displays readable error card and keeps unsent text.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;

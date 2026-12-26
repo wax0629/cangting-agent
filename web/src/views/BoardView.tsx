@@ -6,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   ExternalLink,
-  FileCheck2,
   Loader2,
   Lock,
   Plus,
@@ -37,7 +36,7 @@ import {
 } from '../components/ui';
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
-import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
+import { BOARD_COLUMN_META, auditNotes, boardEvidenceTarget, createUniqueId } from './viewShared';
 
 const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
 
@@ -404,7 +403,7 @@ export function BoardView() {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 p-3 lg:grid-cols-3">
+      <div className="grid min-h-0 flex-1 grid-cols-[repeat(3,minmax(12rem,1fr))] gap-2.5 overflow-x-auto p-3 workbench-scroll">
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
@@ -455,6 +454,7 @@ export function BoardView() {
                     const audit = item.deliverable_path
                       ? projectDetail.audits.records[item.deliverable_path]
                       : undefined;
+                    const noteCount = auditNotes(audit).length;
                     const raisedCount = item.raised_evidence?.length ?? 0;
                     const resolvedCount = item.resolved_evidence?.length ?? 0;
                     const firstEvidence =
@@ -554,31 +554,68 @@ export function BoardView() {
                             </button>
                           </div>
 
-                          <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
-                            {item.description}
-                          </p>
+                          {(targetPerson || item.resolved_by_user) && (
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {targetPerson && (
+                                <span
+                                  title={targetPerson.name}
+                                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/80"
+                                >
+                                  <User className="size-3 shrink-0 text-muted-foreground" />
+                                  <span className="min-w-0 wrap-anywhere">{targetPerson.name}</span>
+                                </span>
+                              )}
+                              {item.resolved_by_user && (
+                                <span
+                                  data-testid={`user-locked-${item.id}`}
+                                  title="人工锁定"
+                                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                >
+                                  <Lock className="size-3 shrink-0 text-emerald-600" />
+                                  <span className="truncate">人工锁定</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {item.deadline && (
+                            <div className="flex min-w-0 max-w-full items-start gap-1 text-[11px] leading-relaxed text-muted-foreground tabular-nums">
+                              <CalendarClock className="mt-0.5 size-3 shrink-0 text-amber-600/80" />
+                              <span className="min-w-0 wrap-anywhere text-pretty">截止 {item.deadline}</span>
+                            </div>
+                          )}
 
                           {item.column === 'resolved' && item.resolution_note && (
                             <div className="rounded-md bg-muted/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                              <p className="line-clamp-2 break-words">
+                              <p className="wrap-anywhere">
                                 <span className="font-medium text-foreground/80">解决说明：</span>
                                 {item.resolution_note}
                               </p>
                             </div>
                           )}
 
+                          <p
+                            title={item.description}
+                            className={cn(
+                              'wrap-anywhere text-[11.5px] leading-relaxed text-muted-foreground',
+                              item.column === 'resolved' && item.resolution_note ? 'line-clamp-1' : 'line-clamp-2'
+                            )}
+                          >
+                            {item.description}
+                          </p>
+
                           {item.cross_project && (
                             <div
                               data-testid={`cross-project-box-${item.id}`}
                               className="min-w-0 rounded-md border border-border/80 bg-muted/45 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
                             >
-                              <div className="flex min-w-0 items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                                 <span
-                                  className="inline-flex min-w-0 flex-1 items-center gap-1 font-medium text-foreground/90"
+                                  className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground/90"
                                   title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
                                 >
                                   <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
-                                  <span className="truncate">
+                                  <span className="wrap-anywhere">
                                     跨项目：{item.cross_project.target_project_id}
                                     {crossTargetProject ? ` · ${crossTargetProject.name}` : ''}
                                   </span>
@@ -635,82 +672,50 @@ export function BoardView() {
                             </div>
                           )}
 
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden pt-0.5">
-                            {targetPerson && (
-                              <span
-                                title={targetPerson.name}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/80"
-                              >
-                                <User className="size-3 shrink-0 text-muted-foreground" />
-                                <span className="min-w-0 truncate">{targetPerson.name}</span>
-                              </span>
-                            )}
-                            {item.deadline && (
-                              <span
-                                title={`DDL ${item.deadline}`}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums"
-                              >
-                                <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                                <span className="min-w-0 truncate">DDL {item.deadline}</span>
-                              </span>
-                            )}
-                            {item.resolved_by_user && (
-                              <span
-                                data-testid={`user-locked-${item.id}`}
-                                title="人工锁定"
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                              >
-                                <Lock className="size-3 shrink-0 text-emerald-600" />
-                                <span className="truncate">人工锁定</span>
-                              </span>
-                            )}
-                            {item.deliverable_path && (
-                              <button
-                                type="button"
-                                data-testid={`deliverable-pill-${item.id}`}
-                                title={pathBasename(item.deliverable_path)}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openSidePeek({
-                                    kind: 'deliverable',
-                                    path: item.deliverable_path!,
-                                  });
-                                }}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-foreground/85 transition-colors hover:border-foreground/30 hover:bg-accent cursor-pointer"
-                              >
-                                <FileCheck2 className="size-3 shrink-0 text-muted-foreground" />
-                                <span className="min-w-0 truncate">
-                                  {pathBasename(item.deliverable_path)}
-                                </span>
-                                <FirewallShieldBadge
-                                  audit={audit}
-                                  compact
-                                  className="border-0 bg-transparent px-0 py-0"
-                                />
-                              </button>
-                            )}
-                            {firstEvidence && (
-                              <button
-                                type="button"
-                                data-testid="evidence-quote-trigger"
-                                title={`${pathBasename(firstEvidence.source_path)}：“${firstEvidence.quote}”`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openSidePeek({
-                                    kind: 'evidence',
-                                    sourcePath: firstEvidence.source_path,
-                                    quote: firstEvidence.quote,
-                                  });
-                                }}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer"
-                              >
-                                <Quote className="size-3 shrink-0 text-amber-600/80" />
-                                <span className="truncate">
-                                  {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
-                                </span>
-                              </button>
-                            )}
-                          </div>
+                          {(firstEvidence || item.deliverable_path) && (
+                            <div className="flex min-w-0 flex-wrap items-center gap-1">
+                              {firstEvidence && (
+                                <button
+                                  type="button"
+                                  data-testid="evidence-quote-trigger"
+                                  title={`${pathBasename(firstEvidence.source_path)}：“${firstEvidence.quote}”`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSidePeek(boardEvidenceTarget(item, 0));
+                                  }}
+                                  aria-label={`查看原话 (${totalEvidence})`}
+                                  className="inline-flex max-w-full min-w-0 items-center gap-0.5 rounded-md border border-border/70 bg-muted/50 px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <Quote className="size-3 shrink-0 text-amber-600/80" />
+                                  <span>{totalEvidence > 1 ? `原话 ${totalEvidence}` : '查看原话'}</span>
+                                </button>
+                              )}
+                              {item.deliverable_path && (
+                                <button
+                                  type="button"
+                                  data-testid={`deliverable-pill-${item.id}`}
+                                  title={pathBasename(item.deliverable_path)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSidePeek({
+                                      kind: 'deliverable',
+                                      path: item.deliverable_path!,
+                                    });
+                                  }}
+                                  className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-border/70 bg-muted/50 px-1 py-0.5 text-[11px] text-foreground/85 transition-colors hover:border-foreground/30 hover:bg-accent cursor-pointer"
+                                >
+                                  <span>打开草稿</span>
+                                  <FirewallShieldBadge
+                                    audit={audit}
+                                    className="gap-0.5 border-0 bg-transparent px-0 py-0"
+                                  />
+                                  {noteCount > 0 && (
+                                    <span className="text-amber-800">审校备注 {noteCount} 条</span>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </CardContent>
                       </Card>
                     );

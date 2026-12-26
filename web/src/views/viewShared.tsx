@@ -20,6 +20,7 @@ import {
 import { apiClient, isApiError } from '../api/client';
 import type {
   BoardColumn,
+  BoardItem,
   EvidenceRef,
   FirewallAuditRecord,
   PersonRole,
@@ -36,7 +37,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { cn, formatTimestamp, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbench, type SidePeekTarget } from '../store/WorkbenchContext';
 
 export const BOARD_COLUMN_META: Record<
   BoardColumn,
@@ -179,6 +180,18 @@ export function RuleLevelBadge({
   );
 }
 
+export function boardEvidenceTarget(item: BoardItem, index: number): SidePeekTarget {
+  const raised = item.raised_evidence ?? [];
+  const items = [...raised, ...(item.resolved_evidence ?? [])];
+  return {
+    kind: 'evidence',
+    title: item.title,
+    sourcePath: items[index].source_path,
+    quote: items[index].quote,
+    group: { items, index, raisedCount: raised.length },
+  };
+}
+
 /** Renders clickable subtle quote triggers that open the exact verbatim highlight in Side Peek. */
 export function EvidenceTriggerList({
   evidence,
@@ -210,6 +223,7 @@ export function EvidenceTriggerList({
               kind: 'evidence',
               sourcePath: ev.source_path,
               quote: ev.quote,
+              group: { items: evidence, index: idx },
             });
           }}
           className={cn(
@@ -226,6 +240,10 @@ export function EvidenceTriggerList({
       ))}
     </div>
   );
+}
+
+export function auditNotes(audit?: FirewallAuditRecord | null) {
+  return audit?.checks.filter((check) => check.note?.trim()) ?? [];
 }
 
 export interface DeliverableAuditEditorProps {
@@ -447,7 +465,7 @@ export function DeliverableAuditEditor({
       if (res.stale || !mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       setAudit(res.audit);
       setEditedPendingReview(false);
-      setChecksExpanded(!res.audit.passed || res.audit.checks.some((c) => Boolean(c.note)));
+      setChecksExpanded(!res.audit.passed);
       pushToast({
         tone: res.audit.passed ? 'success' : 'warning',
         title: res.audit.passed ? '防火墙审校已通过' : '防火墙审校拦截：发现合规风险',
@@ -520,16 +538,16 @@ export function DeliverableAuditEditor({
 
   const failedChecks = audit ? audit.checks.filter((c) => !c.passed) : [];
   const passedChecksCount = audit ? audit.checks.filter((c) => c.passed).length : 0;
+  const notes = auditNotes(audit);
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid={testId}>
       <div
         data-testid="deliverable-audit-header"
-        className="shrink-0 space-y-2.5 border-b border-border bg-muted/35 px-4 py-3"
+        className="max-h-[60%] shrink-0 space-y-2 overflow-y-auto border-b border-border bg-muted/35 px-4 py-3 workbench-scroll"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <FirewallShieldBadge audit={isDirty ? null : audit} />
             {recipientPerson ? (
               <Badge variant="outline" title={`接收人：${recipientPerson.name}`}>
                 接收人：{recipientPerson.name}
@@ -537,6 +555,7 @@ export function DeliverableAuditEditor({
             ) : recipientBucket === '_shared' ? (
               <Badge variant="outline" title="公共共享 (_shared)">公共共享 (_shared)</Badge>
             ) : null}
+            {!audit && !isDirty && <FirewallShieldBadge audit={null} />}
             {isDirty ? (
               <span className="text-[11px] text-amber-800">未保存修改 · 待审校</span>
             ) : audit?.checked_at ? (
@@ -551,7 +570,7 @@ export function DeliverableAuditEditor({
               variant="outline"
               size="xs"
               data-testid="copy-deliverable-btn"
-              title="复制纯净正文，可直接粘贴发送"
+              title="仅复制 Markdown 正文，不含审校信息"
               onClick={() => void handleCopyPureMarkdown()}
             >
               {copied ? (
@@ -600,6 +619,7 @@ export function DeliverableAuditEditor({
                 data-testid="edit-deliverable-btn"
                 onClick={() => {
                   setDraft(serverContent);
+                  setChecksExpanded(false);
                   setEditing(true);
                   setActionError(null);
                 }}
@@ -708,13 +728,11 @@ export function DeliverableAuditEditor({
                 ) : (
                   <XCircle className="size-3.5 shrink-0 text-red-600" />
                 )}
-                <span className="truncate">
+                <span className="wrap-anywhere">
                   {isDirty
-                    ? audit.passed
-                      ? `上一已保存版本审校记录（曾通过 ${passedChecksCount}/${audit.checks.length} 项）· 当前未保存正文尚未过审`
-                      : `上一已保存版本审校记录（曾拦截 ${failedChecks.length || 1} 项违规）· 当前未保存正文尚未过审`
+                    ? '上一已保存版本审校记录'
                     : audit.passed
-                      ? `防火墙审校通过（${passedChecksCount}/${audit.checks.length} 项合规检查通过）`
+                      ? `防火墙审校通过 · ${passedChecksCount}/${audit.checks.length} 项`
                       : `防火墙拦截：发现 ${failedChecks.length || 1} 项红线/合规违规`}
                 </span>
               </div>
@@ -722,6 +740,7 @@ export function DeliverableAuditEditor({
               {audit.checks.length > 0 && (
                 <button
                   type="button"
+                  aria-expanded={checksExpanded}
                   onClick={() => setChecksExpanded((prev) => !prev)}
                   className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium underline-offset-2 hover:underline cursor-pointer"
                 >
@@ -735,7 +754,7 @@ export function DeliverableAuditEditor({
               )}
             </div>
 
-            {audit.auto_revised_note && (
+            {audit.auto_revised_note && (!isDirty || checksExpanded) && (
               <p className="mt-1 text-[11px] opacity-85">
                 自愈说明：{audit.auto_revised_note}
               </p>
@@ -778,6 +797,23 @@ export function DeliverableAuditEditor({
                 ))}
               </ul>
             )}
+          </div>
+        )}
+
+        {!isDirty && !checksExpanded && notes.length > 0 && (
+          <div
+            data-testid="deliverable-audit-notes"
+            className="rounded-md border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-xs leading-relaxed text-amber-900"
+          >
+            <div className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="size-3.5" />
+              审校备注 · 仅供内部核对
+            </div>
+            {notes.map((check, idx) => (
+              <p key={`${check.rule_id}-${idx}`} className="mt-1 whitespace-pre-wrap wrap-anywhere">
+                {check.note}
+              </p>
+            ))}
           </div>
         )}
 

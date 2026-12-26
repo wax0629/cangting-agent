@@ -120,7 +120,7 @@ export function SourceQuoteViewer({
               </Badge>
             )}
           </div>
-          <p className="text-xs text-amber-950/90 leading-relaxed line-clamp-3">
+          <p className={`wrap-anywhere text-xs text-amber-950/90 leading-relaxed${matched ? ' line-clamp-3' : ''}`}>
             “{quote}”
           </p>
         </div>

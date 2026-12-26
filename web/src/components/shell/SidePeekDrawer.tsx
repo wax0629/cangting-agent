@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { BookOpen, Brain, CheckSquare, FileCheck2, Quote, X } from 'lucide-react';
+import { BookOpen, Brain, CheckSquare, ChevronLeft, ChevronRight, FileCheck2, Quote, X } from 'lucide-react';
 import { pathBasename } from '../../lib/utils';
 import { useWorkbench, type SidePeekTarget } from '../../store/WorkbenchContext';
 import { BoardItemPeekPanel, DeliverablePeekPanel } from '../../views';
@@ -54,6 +54,78 @@ function getPeekHeader(target: SidePeekTarget): {
   }
 }
 
+function EvidenceNavigation({ target }: { target: Extract<SidePeekTarget, { kind: 'evidence' }> }) {
+  const { openSidePeek } = useWorkbench();
+  const { group } = target;
+  if (!group || group.items.length < 2) return null;
+  const { items, index, raisedCount } = group;
+  const goTo = (next: number) => {
+    const ref = items[next];
+    if (!ref) return;
+    openSidePeek({
+      ...target,
+      sourcePath: ref.source_path,
+      quote: ref.quote,
+      group: { ...group, index: next },
+    });
+  };
+
+  return (
+    <nav
+      aria-label="原话核对"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border px-4 py-1.5 text-xs"
+    >
+      <div className="flex items-center gap-1">
+        {raisedCount !== undefined && raisedCount > 0 && raisedCount < items.length ? (
+          <>
+            <Button
+              size="xxs"
+              variant={index < raisedCount ? 'secondary' : 'ghost'}
+              aria-pressed={index < raisedCount}
+              onClick={() => goTo(0)}
+            >
+              提出依据 {raisedCount}
+            </Button>
+            <Button
+              size="xxs"
+              variant={index >= raisedCount ? 'secondary' : 'ghost'}
+              aria-pressed={index >= raisedCount}
+              onClick={() => goTo(raisedCount)}
+            >
+              解决依据 {items.length - raisedCount}
+            </Button>
+          </>
+        ) : (
+          <span className="text-muted-foreground">
+            {raisedCount === undefined ? '原文依据' : raisedCount ? '提出依据' : '解决依据'}
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-1">
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="上一条原话"
+          disabled={index === 0}
+          onClick={() => goTo(index - 1)}
+        >
+          <ChevronLeft />
+        </Button>
+        <span aria-live="polite" className="tabular-nums">{index + 1} / {items.length}</span>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="下一条原话"
+          disabled={index === items.length - 1}
+          onClick={() => goTo(index + 1)}
+        >
+          <ChevronRight />
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
 /**
  * Renders long-form standalone documents (`company_manual` / `agent_md`) in a spacious
  * centered modal dialog, while keeping contextual side-by-side panels (`evidence` /
@@ -74,10 +146,32 @@ export function SidePeekDrawer() {
   } = useWorkbench();
 
   const [docDirty, setDocDirty] = React.useState(false);
+  const drawerRef = React.useRef<HTMLElement>(null);
+  const bodyRef = React.useRef<HTMLDivElement>(null);
 
   const hasOpenModal = createProjectModalOpen || addSourceModalOpen || resetDialogOpen;
   const isDocModal = isModalDocPeek(sidePeek);
   const peekKind = sidePeek?.kind ?? null;
+
+  React.useLayoutEffect(() => {
+    if (peekKind !== 'evidence') return;
+    const drawer = drawerRef.current;
+    const trigger = document.activeElement;
+    drawer?.focus({ preventScroll: true });
+    return () => {
+      if (
+        trigger instanceof HTMLElement &&
+        trigger.isConnected &&
+        (document.activeElement === document.body || drawer?.contains(document.activeElement))
+      ) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [peekKind]);
+
+  React.useLayoutEffect(() => {
+    if (peekKind === 'evidence' && bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [peekKind, sidePeekSeq]);
 
   React.useEffect(() => {
     setDocDirty(false);
@@ -183,6 +277,8 @@ export function SidePeekDrawer() {
         className="absolute inset-0 z-10 bg-black/[0.03] transition-opacity"
       />
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         role="complementary"
         aria-label={header.title}
         data-testid="side-peek-drawer"
@@ -195,10 +291,10 @@ export function SidePeekDrawer() {
               {header.icon}
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-semibold text-foreground">
+              <div title={header.title} className="truncate text-xs font-semibold text-foreground">
                 {header.title}
               </div>
-              <div className="truncate font-mono text-[11px] text-muted-foreground">
+              <div title={header.subtitle} className="truncate font-mono text-[11px] text-muted-foreground">
                 {header.subtitle}
               </div>
             </div>
@@ -215,9 +311,12 @@ export function SidePeekDrawer() {
           </Button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-auto workbench-scroll">
+        {sidePeek.kind === 'evidence' && <EvidenceNavigation target={sidePeek} />}
+
+        <div ref={bodyRef} className="min-h-0 flex-1 overflow-auto workbench-scroll">
           {sidePeek.kind === 'evidence' && selectedProjectId && (
             <SourceQuoteViewer
+              key={`${selectedProjectId}::${sidePeek.sourcePath}`}
               projectId={selectedProjectId}
               sourcePath={sidePeek.sourcePath}
               quote={sidePeek.quote}

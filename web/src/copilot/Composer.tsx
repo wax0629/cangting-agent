@@ -90,7 +90,7 @@ export function Composer({
   const modelButtonLabel = modelsLoading
     ? '加载模型…'
     : activeModelInfo?.display_name ??
-      (activeModelRef || (models.length === 0 ? '模型未配置' : '选择模型'));
+      (activeModelRef || (models.length === 0 ? '暂无可选模型' : '选择模型'));
 
   const isBusyMutating = sending || switchingModel || isRunning;
   const canSendInput = Boolean(input.trim()) && !disabled && !isBusyMutating;

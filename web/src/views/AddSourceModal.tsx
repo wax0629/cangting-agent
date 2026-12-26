@@ -13,7 +13,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { cn } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useModelUnavailable, useWorkbench } from '../store/WorkbenchContext';
 import { describeApiConflict } from './viewShared';
 
 function toSourceRelPath(rawName: string): string {
@@ -81,6 +81,7 @@ export function AddSourceModal() {
   const hardResetVersionRef = React.useRef(workspaceHardResetVersion);
   hardResetVersionRef.current = workspaceHardResetVersion;
 
+  const modelUnavailable = useModelUnavailable();
   const activeDetail =
     projectDetail && projectDetail.project.id === selectedProjectId ? projectDetail : null;
   const relPath = toSourceRelPath(filename);
@@ -197,14 +198,14 @@ export function AddSourceModal() {
         );
         pushToast({
           tone: 'success',
-          title: '已保存资料并通知助手同步',
+          title: '资料已保存，已请求助手同步项目',
           description: `${targetProjectId} · ${submittedPath}`,
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '资料已保存，但自动触发 AI 同步失败',
-          description: `${targetProjectId} · ${submittedPath} · ${formatErrorMessage(err)}`,
+          title: '资料已保存，未能启动项目同步',
+          description: `${targetProjectId} · ${submittedPath}。稍后可在助手中同步，无需再次保存。\n${formatErrorMessage(err)}`,
         });
       }
     } else {
@@ -237,7 +238,7 @@ export function AddSourceModal() {
         <DialogHeader>
           <DialogTitle>添加新资料</DialogTitle>
           <DialogDescription>
-            为 {activeDetail?.project.id ?? '当前项目'} 添加新的拜访纪要、聊天记录或客户材料，支持直接粘贴文本或拖入本地 .md / .txt 文件。
+            {activeDetail ? `${activeDetail.project.name} · ${activeDetail.project.id}` : '当前项目'}
           </DialogDescription>
         </DialogHeader>
 
@@ -366,6 +367,11 @@ export function AddSourceModal() {
           </div>
         </div>
 
+        {modelUnavailable && (
+          <p className="text-xs text-muted-foreground">
+            助手暂不可用，建议先保存资料，稍后在助手中同步项目。
+          </p>
+        )}
         <DialogFooter>
           <Button
             variant="outline"

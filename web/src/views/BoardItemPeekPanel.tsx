@@ -27,7 +27,7 @@ import {
 } from '../components/ui';
 import { pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
-import { BOARD_COLUMN_META } from './viewShared';
+import { BOARD_COLUMN_META, boardEvidenceTarget } from './viewShared';
 
 export interface BoardItemPeekPanelProps {
   itemId: string;
@@ -720,9 +720,9 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   </Badge>
                 )}
                 {item.deadline && (
-                  <Badge variant="muted" className="tabular-nums" title={`DDL ${item.deadline}`}>
+                  <Badge variant="muted" className="whitespace-normal tabular-nums" title={item.deadline}>
                     <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                    <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                    <span className="min-w-0 wrap-anywhere">截止 {item.deadline}</span>
                   </Badge>
                 )}
               </div>
@@ -805,13 +805,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     <button
                       key={`raised-${ev.source_path}-${idx}`}
                       type="button"
-                      onClick={() =>
-                        openSidePeek({
-                          kind: 'evidence',
-                          sourcePath: ev.source_path,
-                          quote: ev.quote,
-                        })
-                      }
+                      onClick={() => openSidePeek(boardEvidenceTarget(item, idx))}
                       className="flex w-full flex-col gap-1 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 text-left text-xs text-amber-950 transition-colors hover:bg-amber-100/70 cursor-pointer"
                     >
                       <div className="flex items-start gap-1.5">
@@ -838,11 +832,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                       key={`resolved-${ev.source_path}-${idx}`}
                       type="button"
                       onClick={() =>
-                        openSidePeek({
-                          kind: 'evidence',
-                          sourcePath: ev.source_path,
-                          quote: ev.quote,
-                        })
+                        openSidePeek(boardEvidenceTarget(item, (item.raised_evidence?.length ?? 0) + idx))
                       }
                       className="flex w-full flex-col gap-1 rounded-md border border-emerald-200 bg-emerald-50/60 p-2.5 text-left text-xs text-emerald-950 transition-colors hover:bg-emerald-100/70 cursor-pointer"
                     >

@@ -16,6 +16,7 @@ import type {
   BoardItem,
   CreateProjectInput,
   DeleteProjectDocResponse,
+  EvidenceRef,
   ModelInfo,
   PatchProjectRequest,
   PeopleFile,
@@ -38,7 +39,13 @@ import type { FeedbackTone, ToastMessage } from '../components/ui/toast';
 export type WorkbenchView = 'board' | 'card' | 'people' | 'docs';
 
 export type SidePeekTarget =
-  | { kind: 'evidence'; sourcePath: string; quote?: string; title?: string }
+  | {
+      kind: 'evidence';
+      sourcePath: string;
+      quote?: string;
+      title?: string;
+      group?: { items: EvidenceRef[]; index: number; raisedCount?: number };
+    }
   | { kind: 'deliverable'; path: string }
   | { kind: 'company_manual' }
   | { kind: 'agent_md' }
@@ -1909,6 +1916,17 @@ export function useWorkbench(): WorkbenchContextValue {
     throw new Error('useWorkbench must be used inside <WorkbenchProvider>');
   }
   return ctx;
+}
+
+export function useModelUnavailable() {
+  const { modelsLoading, models, modelsError, projectDetail, defaultModel } = useWorkbench();
+  const session = projectDetail?.session;
+  return (
+    !modelsLoading &&
+    models.length === 0 &&
+    ((isApiError(modelsError) && modelsError.code === 'model_unavailable') ||
+      (modelsError === null && !session?.active_model && !defaultModel && session?.status !== 'running'))
+  );
 }
 
 export function formatErrorMessage(err: unknown): string {

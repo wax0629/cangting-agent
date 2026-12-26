@@ -364,29 +364,60 @@ export function ActionTrace({
 }: ActionTraceProps) {
   if (actions.length === 0) return null;
 
+  const rows: React.ReactNode[] = [];
+  let reads: React.ReactElement[] = [];
+  const flushReads = () => {
+    if (reads.length < 2) {
+      rows.push(...reads);
+    } else {
+      rows.push(
+        <details key={`reads-${reads[0].key}`}>
+          <summary className="cursor-pointer px-1.5 py-1 text-[11px] text-muted-foreground">
+            查阅资料 · {reads.length} 次
+          </summary>
+          {reads}
+        </details>
+      );
+    }
+    reads = [];
+  };
+  for (const [index, action] of actions.entries()) {
+    const summary = summarizeSessionAction(
+      action,
+      projectId,
+      getToolContext(toolContextMap, action),
+      existingDocPaths
+    );
+    const row = (
+      <ActionDisclosureRow
+        key={action.id}
+        action={action}
+        summary={summary}
+        isSelfHealed={Boolean(healedByActionId?.has(action.id))}
+        wasRecoveredLater={Boolean(recoveredBlockedIds?.has(action.id))}
+        onOpenSidePeek={onOpenSidePeek}
+      />
+    );
+    if (action.run_id !== actions[index - 1]?.run_id) flushReads();
+    if (
+      summary.tone === 'success' &&
+      !action.side_effect &&
+      ['ls', 'grep', 'read'].includes(action.tool_name)
+    ) {
+      reads.push(row);
+    } else {
+      flushReads();
+      rows.push(row);
+    }
+  }
+  flushReads();
+
   return (
     <div
       data-testid="action-trace-list"
       className="my-1.5 space-y-0.5 rounded-lg border border-border/80 bg-muted/25 px-1.5 py-1.5"
     >
-      {actions.map((action) => {
-        const summary = summarizeSessionAction(
-          action,
-          projectId,
-          getToolContext(toolContextMap, action),
-          existingDocPaths
-        );
-        return (
-          <ActionDisclosureRow
-            key={action.id}
-            action={action}
-            summary={summary}
-            isSelfHealed={Boolean(healedByActionId?.has(action.id))}
-            wasRecoveredLater={Boolean(recoveredBlockedIds?.has(action.id))}
-            onOpenSidePeek={onOpenSidePeek}
-          />
-        );
-      })}
+      {rows}
     </div>
   );
 }

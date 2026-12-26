@@ -658,6 +658,51 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     );
   });
 
+  it('navigates both phases of a board item across documents, including unmatched quotes', async () => {
+    const item = state.board.items.find((entry) => entry.id === 'bi-resolved')!;
+    const source = 'sources/2026-12-22_现场录音转写.md';
+    const reply = 'sources/微信.md';
+    docs[reply] = '周四交接班碰一下，你不用\n专门跑过来。';
+    item.raised_evidence = [
+      { source_path: source, quote: '检查是检查，清是清' },
+      { source_path: source, quote: '周四是现场会吗' },
+    ];
+    item.resolved_evidence = [{ source_path: reply, quote: '你不用专门跑过来' }];
+    await act(async () => root.render(<App />));
+    await flushUi(40);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-card-bi-resolved"] [data-testid="evidence-quote-trigger"]'
+    )!;
+    expect(trigger.getAttribute('aria-label')).toBe('查看原话 (3)');
+    trigger.focus();
+    await act(async () => trigger.click());
+    await flushUi();
+    const drawer = container.querySelector('[data-testid="side-peek-drawer"]')!;
+    const previous = drawer.querySelector<HTMLButtonElement>('[aria-label="上一条原话"]')!;
+    const next = drawer.querySelector<HTMLButtonElement>('[aria-label="下一条原话"]')!;
+    expect(previous.disabled).toBe(true);
+    expect(drawer.querySelector('mark')?.textContent).toBe('检查是检查，清是清');
+    await act(async () => next.click());
+    expect(drawer.textContent).toContain('2 / 3');
+    expect(drawer.textContent).toContain('未在当前原文匹配');
+    expect(drawer.textContent).toContain('周四是现场会吗');
+    expect(drawer.querySelector('mark')).toBeNull();
+    await act(async () => next.click());
+    await flushUi();
+    expect(drawer.querySelector('[aria-pressed="true"]')?.textContent).toContain('解决依据');
+    expect(drawer.querySelector('mark')?.textContent).toBe('你不用\n专门跑过来');
+    expect(next.disabled).toBe(true);
+    await act(async () => previous.click());
+    await flushUi();
+    expect(drawer.textContent).toContain('2 / 3');
+    expect(drawer.textContent).not.toContain('微信.md');
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('decides project card updates, validates stage/summary rune limits, and adds a new REDLINE guardrail', async () => {
     await act(async () => {
       root.render(<App />);
@@ -666,6 +711,9 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
 
     await clickNavTab(container, '项目卡');
     expect(container.querySelector('[data-testid="project-card-view"]')).not.toBeNull();
+    const pending = container.querySelector('[data-testid="card-update-cu-budget"]')!;
+    expect(pending.textContent).toContain('建议更新');
+    expect(pending.querySelector('.line-through')).toBeNull();
 
     const confirmBtn = container.querySelector(
       '[data-testid="confirm-update-cu-budget"]'
@@ -677,6 +725,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     const cuBudget = container.querySelector('[data-testid="card-update-cu-budget"]');
     expect(cuBudget?.getAttribute('data-update-status')).toBe('confirmed');
     expect(cuBudget?.textContent).toContain('已采纳 · 人工已锁定');
+    expect(cuBudget?.querySelector('.line-through')?.textContent).toContain('预估 16 万元');
     expect(container.querySelector('[data-testid="confirm-update-cu-budget"]')).toBeNull();
 
     const dismissBtn = container.querySelector(
@@ -689,6 +738,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     const cuScope = container.querySelector('[data-testid="card-update-cu-scope"]');
     expect(cuScope?.getAttribute('data-update-status')).toBe('dismissed');
     expect(cuScope?.textContent).toContain('已忽略 · 人工已锁定');
+    expect(cuScope?.querySelector('.line-through')).toBeNull();
 
     const editMetaBtn = container.querySelector(
       '[data-testid="edit-project-basics-btn"]'
@@ -832,7 +882,42 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(state.people.people.find((p) => p.name === '吕师傅')?.id).toBe('lv-shifu');
   });
 
+  it('surfaces current audit notes in both views and keeps the original filenames selectable', async () => {
+    const path = 'deliverables/person-qiu/复查配合清单.md';
+    const note = '发送前再确认到场名单';
+    state.audits.records[path].checks[0].note = note;
+    state.audits.records[path].checks.push({ rule_id: 'other', rule_summary: '说明', passed: true, note: '  ' });
+    for (const filename of ['2026-12-22_1709_微信_追加.md', '补充_资料.md', '2026-02-30_原文.md']) {
+      state.sources.push({ ...state.sources[0], rel_path: `sources/${filename}` });
+    }
+    await act(async () => root.render(<App />));
+    await flushUi(40);
+    const pill = container.querySelector<HTMLButtonElement>('[data-testid="deliverable-pill-bi-todo-early"]')!;
+    expect(pill.textContent).toContain('审校备注 1 条');
+    expect(pill.textContent).not.toContain(note);
+    await act(async () => pill.click());
+    await flushUi();
+    const peek = container.querySelector('[data-testid="deliverable-peek-panel"]')!;
+    expect(peek.querySelector('[data-testid="deliverable-audit-notes"]')?.textContent).toContain(note);
+    expect(peek.querySelector('[data-testid="deliverable-audit-checks"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="关闭侧边抽屉"]')!.click());
+    await clickNavTab(container, '资料');
+    const docsView = container.querySelector('[data-testid="docs-view"]')!;
+    expect(docsView.querySelector('[data-testid="deliverable-audit-notes"]')?.textContent).toContain(note);
+    const dated = docsView.querySelector('[title="2026-12-22_1709_微信_追加.md"]')!;
+    expect(dated.textContent).toMatch(/^微信_追加.*2026-12-22 17:09/);
+    expect(docsView.textContent).toContain('补充_资料.md');
+    expect(docsView.textContent).toContain('2026-02-30_原文.md');
+    const otherDraft = docsView.querySelector<HTMLButtonElement>(
+      '[data-testid="doc-tree-item-deliverables/person-he/分项粗估回复.md"]'
+    )!;
+    await act(async () => otherDraft.click());
+    await flushUi();
+    expect(docsView.querySelector('[data-testid="deliverable-audit-notes"]')).toBeNull();
+  });
+
   it('copies pure Markdown, edits & re-reviews deliverable with violation breakdown, and surfaces 409 errors on deleting referenced docs', async () => {
+    state.audits.records['deliverables/person-qiu/复查配合清单.md'].checks[0].note = '内部核对提醒';
     const writeTextMock = vi.fn(async () => {});
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
@@ -869,6 +954,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       await act(async () => {
         setInputValue(editor, '# 复查配合清单\n\n预算约 16 万。');
       });
+      expect(container.querySelector('[data-testid="deliverable-audit-header"]')?.textContent).not.toContain('内部核对提醒');
       const saveBtn = container.querySelector(
         '[data-testid="save-deliverable-btn"]'
       ) as HTMLButtonElement;
@@ -1992,7 +2078,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
   });
 
-  it('truncates long deadline badges safely on board cards and supports switching people in master-detail split view', async () => {
+  it('wraps full deadlines and places personal boundaries before general role tips', async () => {
     state.board.items[0].deadline =
       '2026-12-25 12:00 前向客户与代理同步最终水深测量基准和初步排期判断';
 
@@ -2002,13 +2088,13 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     await flushUi(40);
 
     const blockedCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
-    const ddlEl = Array.from(blockedCard.querySelectorAll('span')).find((el) =>
-      el.getAttribute('title')?.startsWith('DDL 2026-12-25')
-    ) as HTMLSpanElement | undefined;
-    expect(ddlEl).toBeDefined();
-    expect(ddlEl?.className).toContain('max-w-full');
-    expect(ddlEl?.className).toContain('min-w-0');
-    expect(ddlEl?.querySelector('.truncate')).not.toBeNull();
+    const ddlEl = Array.from(blockedCard.querySelectorAll('span')).find(
+      (el) => el.textContent === `截止 ${state.board.items[0].deadline}`
+    )!;
+    expect(ddlEl.parentElement?.className).toContain('max-w-full');
+    expect(ddlEl.className).toContain('min-w-0');
+    expect(ddlEl.className).toContain('wrap-anywhere');
+    expect(ddlEl.closest('.truncate')).toBeNull();
 
     // Switch to PeopleView and verify Master-Detail split layout & selection
     await clickNavTab(container, '人物');
@@ -2025,6 +2111,9 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     ).find((el) => el.textContent?.includes('REDLINE'));
     expect(personRedlineBadge).toBeDefined();
     expect(personRedlineBadge?.className).toContain('shrink-0');
+    const profile = container.querySelector('[data-testid="people-detail-pane"]')!;
+    expect(profile.textContent!.indexOf('REDLINE')).toBeLessThan(profile.textContent!.indexOf('核心关注点'));
+    expect(profile.querySelector('details')?.open).toBe(false);
 
     // Selecting second person switches right detail pane
     const heItem = container.querySelector(
@@ -2064,7 +2153,9 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     const noteParagraph = Array.from(resolvedCard.querySelectorAll('p')).find((p) =>
       p.textContent?.includes('解决说明：')
     );
-    expect(noteParagraph?.className).toContain('line-clamp-2');
+    expect(noteParagraph?.textContent).toContain('只需周三下午前直发资料清单即可。');
+    expect(noteParagraph?.className).toContain('wrap-anywhere');
+    expect(noteParagraph?.className).not.toContain('line-clamp');
     expect(noteParagraph?.parentElement?.className).not.toContain('line-clamp-2');
 
     // Clicking card description body opens BoardItemPeekPanel

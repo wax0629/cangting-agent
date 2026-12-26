@@ -3,7 +3,7 @@ import { Bot, Loader2, Wifi, WifiOff } from 'lucide-react';
 import { isApiError } from '../api/client';
 import type { SseConnectionStatus } from '../api/sse';
 import { Badge, Banner } from '../components/ui';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useModelUnavailable, useWorkbench } from '../store/WorkbenchContext';
 import { Composer } from './Composer';
 import { MessageList, describeCopilotError } from './MessageList';
 import { buildExistingDocPaths, buildToolContextMap } from './actionUtils';
@@ -33,7 +33,7 @@ function renderSseStatus(status: SseConnectionStatus): {
 } {
   switch (status) {
     case 'open':
-      return { label: '实时同步', connected: true };
+      return { label: '工作区已连接', connected: true };
     case 'reconnecting':
       return { label: '重连中', connected: false };
     case 'closed':
@@ -96,11 +96,7 @@ export function CopilotPanel() {
   const switchingModel = Boolean(activeProjectId && switchingProjects.has(activeProjectId));
   const activeModelRef = session?.active_model || defaultModel || '';
 
-  const isConfirmedModelUnavailable =
-    !modelsLoading &&
-    models.length === 0 &&
-    ((isApiError(modelsError) && modelsError.code === 'model_unavailable') ||
-      (modelsError === null && !activeModelRef && !isRunning));
+  const isConfirmedModelUnavailable = useModelUnavailable();
   const showModelsLoadWarning =
     !modelsLoading &&
     models.length === 0 &&
@@ -309,8 +305,8 @@ export function CopilotPanel() {
             <Banner
               tone="warning"
               data-testid="copilot-model-unavailable"
-              title="模型服务暂不可用（503 model_unavailable）"
-              description="服务端未检测到可用模型凭证，仍可查阅项目工作区与历史记录，配置 API Key 后即可发起对话。"
+              title={isApiError(modelsError) ? `模型暂不可用（${modelsError.status} ${modelsError.code}）` : '模型暂不可用'}
+              description="仍可查看历史记录、手动编辑项目和保存资料。助手恢复后可再同步项目。"
             />
           )}
           {showModelsLoadWarning && (
@@ -338,6 +334,7 @@ export function CopilotPanel() {
       )}
 
       <MessageList
+        showWelcome={Boolean(projectDetail) && !modelsLoading && !isConfirmedModelUnavailable && !showModelsLoadWarning}
         projectId={activeProjectId}
         projectName={projectDetail?.project.name}
         messages={session?.messages ?? []}

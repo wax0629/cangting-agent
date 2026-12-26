@@ -540,56 +540,38 @@ export function ProjectCardView() {
                         </Badge>
                       )}
                     </div>
-
-                    {cu.status === 'pending' && (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          data-testid={`dismiss-update-${cu.id}`}
-                          disabled={decidingId !== null}
-                          onClick={() => void handleDecision(cu, 'dismissed')}
-                        >
-                          <X className="size-3.5" />
-                          忽略
-                        </Button>
-                        <Button
-                          variant="brand"
-                          size="xs"
-                          data-testid={`confirm-update-${cu.id}`}
-                          disabled={decidingId !== null}
-                          onClick={() => void handleDecision(cu, 'confirmed')}
-                        >
-                          {isDeciding ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Check className="size-3.5" />
-                          )}
-                          采纳确认
-                        </Button>
-                      </div>
-                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
+                  <div className="grid grid-cols-1 gap-2 @lg:grid-cols-[1fr_auto_1fr]">
                     <div className="rounded-md border border-slate-200 bg-slate-50/90 px-3 py-2 text-xs">
                       <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                         原项目卡记录
                       </div>
-                      <p className="text-slate-600 line-through decoration-slate-400/80 leading-relaxed">
+                      <p className={cn(
+                        'wrap-anywhere text-slate-600 leading-relaxed',
+                        cu.status === 'confirmed' && 'line-through decoration-slate-400/80'
+                      )}>
                         {cu.old_value || '（原记录空白）'}
                       </p>
                     </div>
 
-                    <div className="hidden items-center justify-center md:flex">
+                    <div className="hidden items-center justify-center @lg:flex">
                       <ArrowRight className="size-4 text-muted-foreground" />
                     </div>
 
-                    <div className="rounded-md border border-emerald-200/90 bg-emerald-50/50 px-3 py-2 text-xs">
-                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
-                        最新核实事实
+                    <div className={cn(
+                      'min-w-0 rounded-md border px-3 py-2 text-xs',
+                      cu.status === 'confirmed'
+                        ? 'border-emerald-200/90 bg-emerald-50/50'
+                        : 'border-border bg-white'
+                    )}>
+                      <div className={cn(
+                        'mb-1 text-[10px] font-semibold tracking-wide',
+                        cu.status === 'confirmed' ? 'text-emerald-700' : 'text-muted-foreground'
+                      )}>
+                        {cu.status === 'pending' ? '建议更新' : cu.status === 'confirmed' ? '已采纳内容' : '已忽略的建议'}
                       </div>
-                      <p className="font-medium text-foreground leading-relaxed">
+                      <p className="wrap-anywhere font-medium text-foreground leading-relaxed">
                         {cu.new_value || '（清空）'}
                       </p>
                     </div>
@@ -603,6 +585,34 @@ export function ProjectCardView() {
                   )}
 
                   <EvidenceTriggerList evidence={cu.evidence} label="查看原话" />
+                  {cu.status === 'pending' && (
+                    <div className="flex justify-end gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        data-testid={`dismiss-update-${cu.id}`}
+                        disabled={decidingId !== null}
+                        onClick={() => void handleDecision(cu, 'dismissed')}
+                      >
+                        <X className="size-3.5" />
+                        忽略
+                      </Button>
+                      <Button
+                        variant="brand"
+                        size="xs"
+                        data-testid={`confirm-update-${cu.id}`}
+                        disabled={decidingId !== null}
+                        onClick={() => void handleDecision(cu, 'confirmed')}
+                      >
+                        {isDeciding ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Check className="size-3.5" />
+                        )}
+                        采纳确认
+                      </Button>
+                    </div>
+                  )}
                 </div>
               );
             })

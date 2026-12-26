@@ -45,6 +45,21 @@ function deliverableBucket(relPath: string): string {
   return parts.length >= 3 ? parts[1] : '_shared';
 }
 
+function sourceLabel(filename: string) {
+  const match = /^(\d{4}-\d{2}-\d{2})_(?:(\d{2})(\d{2})_)?(.+)\.md$/i.exec(filename);
+  if (!match) return { name: filename };
+  const [, date, hour, minute, name] = match;
+  const parsed = new Date(date);
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.toISOString().slice(0, 10) !== date ||
+    (hour && (Number(hour) > 23 || Number(minute) > 59))
+  ) {
+    return { name: filename };
+  }
+  return { name, timestamp: hour ? `${date} ${hour}:${minute}` : date };
+}
+
 function AuditStatusDot({ audit }: { audit?: FirewallAuditRecord | null }) {
   const state = getFirewallBadgeState(audit);
   const color =
@@ -544,12 +559,12 @@ export function DocsView() {
   return (
     <div
       data-testid="docs-view"
-      className="flex h-full min-h-0 flex-col md:flex-row overflow-hidden"
+      className="flex h-full min-h-0 flex-col overflow-hidden @xl:flex-row"
     >
       {/* Left Document Tree */}
       <aside
         data-testid="docs-tree"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-64 md:border-b-0 md:border-r"
+        className="flex max-h-[30%] w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 @xl:max-h-none @xl:w-64 @xl:border-b-0 @xl:border-r"
       >
         <div className="flex-1 space-y-4 overflow-y-auto p-3 workbench-scroll">
           {/* Sources group */}
@@ -576,10 +591,13 @@ export function DocsView() {
                 {projectDetail.sources.map((entry) => {
                   const active =
                     selected?.kind === 'source' && selected.path === entry.rel_path;
+                  const filename = pathBasename(entry.rel_path);
+                  const { name, timestamp } = sourceLabel(filename);
                   return (
                     <button
                       key={entry.rel_path}
                       type="button"
+                      title={filename}
                       data-testid={`doc-tree-item-${entry.rel_path}`}
                       onClick={() => setSelected({ kind: 'source', path: entry.rel_path })}
                       className={cn(
@@ -589,12 +607,14 @@ export function DocsView() {
                           : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
                       )}
                     >
-                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span className="flex min-w-0 items-start gap-1.5">
                         <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{pathBasename(entry.rel_path)}</span>
-                      </span>
-                      <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                        {entry.lines}行
+                        <span className="min-w-0">
+                          <span className="block truncate">{name}</span>
+                          <span className="block text-[11px] font-normal text-muted-foreground tabular-nums">
+                            {timestamp && `${timestamp} · `}{entry.lines} 行
+                          </span>
+                        </span>
                       </span>
                     </button>
                   );
@@ -656,6 +676,7 @@ export function DocsView() {
                             <button
                               key={entry.rel_path}
                               type="button"
+                              title={pathBasename(entry.rel_path)}
                               data-testid={`doc-tree-item-${entry.rel_path}`}
                               onClick={() =>
                                 setSelected({ kind: 'deliverable', path: entry.rel_path })
@@ -669,7 +690,7 @@ export function DocsView() {
                             >
                               <span className="inline-flex min-w-0 items-center gap-1.5">
                                 <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate">{pathBasename(entry.rel_path)}</span>
+                                <span className="min-w-0 wrap-anywhere">{pathBasename(entry.rel_path)}</span>
                               </span>
                               <AuditStatusDot audit={audit} />
                             </button>
