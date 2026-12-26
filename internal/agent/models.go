@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/wax0629/cangting-agent/internal/guard"
 	"github.com/wax0629/eri/pkg/core"
@@ -26,14 +27,16 @@ const (
 
 	DefaultDeepSeekBaseURL = "https://api.deepseek.com"
 
+	ModelIDGeminiHelium     = "gemini-helium"
 	ModelIDGemini4Neon      = "gemini-4-neon"
 	ModelIDGemini4Carbon    = "gemini-4-carbon"
-	ModelIDGeminiHelium     = "gemini-helium"
+	ModelIDDeepSeekFlash    = "deepseek-flash"
+	ModelIDDeepSeekV4Pro    = "deepseek-v4-pro"
 	ModelIDDeepSeekChat     = "deepseek-chat"
 	ModelIDDeepSeekReasoner = "deepseek-reasoner"
 
-	DefaultGeminiModelRef   = ProviderIDGemini + "/" + ModelIDGemini4Neon
-	DefaultDeepSeekModelRef = ProviderIDDeepSeek + "/" + ModelIDDeepSeekChat
+	DefaultGeminiModelRef   = ProviderIDGemini + "/" + ModelIDGeminiHelium
+	DefaultDeepSeekModelRef = ProviderIDDeepSeek + "/" + ModelIDDeepSeekFlash
 
 	//nolint:gosec // Environment variable name, not a credential value.
 	EnvGeminiAPIKey  = "GEMINI_API_KEY"
@@ -47,15 +50,19 @@ const (
 
 const (
 	//nolint:gosec // HTTP header name constant, not a credential value.
-	mdlHeaderGoogAPIKey    = "x-goog-api-key"
-	mdlModelsFileName      = "models.json"
-	mdlMaxModelsFileBytes  = 4 << 20
-	mdlFallbackFirewallID  = "firewall/reviewer"
-	mdlGeminiContextWindow = 1048576
-	mdlGeminiMaxOutput     = 65536
-	mdlDeepSeekContext     = 131072
-	mdlDeepSeekChatOutput  = 8192
-	mdlDeepSeekReasOutput  = 65536
+	mdlHeaderGoogAPIKey            = "x-goog-api-key"
+	mdlModelsFileName              = "models.json"
+	mdlMaxModelsFileBytes          = 4 << 20
+	mdlFallbackFirewallID          = "firewall/reviewer"
+	mdlGeminiContextWindow         = 1048576
+	mdlGeminiMaxOutput             = 65536
+	mdlDeepSeekV4ContextWindow     = 1048576
+	mdlDeepSeekV4MaxOutput         = 65536
+	mdlDeepSeekLegacyContext       = 131072
+	mdlDeepSeekLegacyChatOutput    = 8192
+	mdlDeepSeekLegacyReasOutput    = 65536
+	mdlStreamResponseHeaderTimeout = 3 * time.Minute
+	mdlStreamIdleTimeout           = 3 * time.Minute
 )
 
 var (
@@ -129,12 +136,18 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 		return nil, err
 	}
 
+	streamCfg := model.StreamClientConfig{
+		ResponseHeaderTimeout: mdlStreamResponseHeaderTimeout,
+		IdleTimeout:           mdlStreamIdleTimeout,
+	}
+
 	effectiveGeminiBase := cmp.Or(geminiBaseURL, mdlFileProviderBaseURL(fileCfg, ProviderIDGemini), model.DefaultGeminiBaseURL)
 	if geminiKey != "" && providers[ProviderIDGemini] == nil {
 		base := model.NewGeminiProvider(
 			model.WithGeminiName(ProviderIDGemini),
 			model.WithGeminiBaseURL(effectiveGeminiBase),
 			model.WithGeminiAuth(model.NewAPIKeyAuthProvider(mdlHeaderGoogAPIKey, geminiKey)),
+			model.WithGeminiStreamClient(streamCfg),
 		)
 		providers[ProviderIDGemini] = model.NewRetryProvider(base)
 	}
@@ -142,10 +155,11 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 	effectiveDeepSeekBase := cmp.Or(deepSeekBaseURL, mdlFileProviderBaseURL(fileCfg, ProviderIDDeepSeek), DefaultDeepSeekBaseURL)
 	if deepSeekKey != "" && providers[ProviderIDDeepSeek] == nil {
 		base := model.NewOpenAICompletionsProvider(model.OpenAICompletionsConfig{
-			Name:    ProviderIDDeepSeek,
-			BaseURL: effectiveDeepSeekBase,
-			Auth:    model.NewBearerAuthProvider(deepSeekKey),
-			Compat:  mdlDeepSeekCompat(),
+			Name:         ProviderIDDeepSeek,
+			BaseURL:      effectiveDeepSeekBase,
+			Auth:         model.NewBearerAuthProvider(deepSeekKey),
+			Compat:       mdlDeepSeekCompat(),
+			StreamConfig: streamCfg,
 		})
 		providers[ProviderIDDeepSeek] = model.NewRetryProvider(base)
 	}
@@ -160,7 +174,8 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 		assembled.Providers[ProviderIDGemini] = mdlBuiltInGeminiProvider(effectiveGeminiBase)
 	}
 	if deepSeekKey != "" || providers[ProviderIDDeepSeek] != nil {
-		assembled.Providers[ProviderIDDeepSeek] = mdlBuiltInDeepSeekProvider(effectiveDeepSeekBase)
+		includeLegacy := mdlUsesLegacyDeepSeekAlias(explicitDefault) || mdlUsesLegacyDeepSeekAlias(explicitFirewall)
+		assembled.Providers[ProviderIDDeepSeek] = mdlBuiltInDeepSeekProvider(effectiveDeepSeekBase, includeLegacy)
 	}
 
 	if hasFileCfg {
@@ -372,6 +387,18 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 		BaseURL: baseURL,
 		Models: []model.ModelConfig{
 			{
+				ID:               ModelIDGeminiHelium,
+				DisplayName:      "Gemini Helium",
+				WireAPI:          model.WireAPIGoogleGemini,
+				ContextWindow:    mdlGeminiContextWindow,
+				MaxOutput:        mdlGeminiMaxOutput,
+				SupportsTools:    mdlBoolPtr(true),
+				Inputs:           []string{"text"},
+				Reasoning:        mdlBoolPtr(true),
+				DefaultThinking:  model.ThinkingLevelHigh,
+				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
+			},
+			{
 				ID:               ModelIDGemini4Neon,
 				DisplayName:      "Gemini 4 Neon",
 				WireAPI:          model.WireAPIGoogleGemini,
@@ -380,6 +407,7 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 				SupportsTools:    mdlBoolPtr(true),
 				Inputs:           []string{"text"},
 				Reasoning:        mdlBoolPtr(true),
+				DefaultThinking:  model.ThinkingLevelHigh,
 				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
 			},
 			{
@@ -391,52 +419,86 @@ func mdlBuiltInGeminiProvider(baseURL string) model.ProviderConfig {
 				SupportsTools:    mdlBoolPtr(true),
 				Inputs:           []string{"text"},
 				Reasoning:        mdlBoolPtr(true),
-				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
-			},
-			{
-				ID:               ModelIDGeminiHelium,
-				DisplayName:      "Gemini Helium",
-				WireAPI:          model.WireAPIGoogleGemini,
-				ContextWindow:    mdlGeminiContextWindow,
-				MaxOutput:        mdlGeminiMaxOutput,
-				SupportsTools:    mdlBoolPtr(true),
-				Inputs:           []string{"text"},
-				Reasoning:        mdlBoolPtr(true),
+				DefaultThinking:  model.ThinkingLevelHigh,
 				ThinkingLevelMap: mdlCloneThinkingMap(thinkingMap),
 			},
 		},
 	}
 }
 
-func mdlBuiltInDeepSeekProvider(baseURL string) model.ProviderConfig {
+func mdlBuiltInDeepSeekProvider(baseURL string, includeLegacyAliases bool) model.ProviderConfig {
+	v4ThinkingMap := mdlDeepSeekV4ThinkingMap()
+	models := []model.ModelConfig{
+		{
+			ID:               ModelIDDeepSeekFlash,
+			DisplayName:      "DeepSeek V4.1 Flash",
+			WireAPI:          model.WireAPIOpenAICompletions,
+			ContextWindow:    mdlDeepSeekV4ContextWindow,
+			MaxOutput:        mdlDeepSeekV4MaxOutput,
+			SupportsTools:    mdlBoolPtr(true),
+			Inputs:           []string{"text"},
+			Reasoning:        mdlBoolPtr(true),
+			DefaultThinking:  model.ThinkingLevelHigh,
+			ThinkingLevelMap: mdlCloneThinkingMap(v4ThinkingMap),
+		},
+		{
+			ID:               ModelIDDeepSeekV4Pro,
+			DisplayName:      "DeepSeek V4 Pro",
+			WireAPI:          model.WireAPIOpenAICompletions,
+			ContextWindow:    mdlDeepSeekV4ContextWindow,
+			MaxOutput:        mdlDeepSeekV4MaxOutput,
+			SupportsTools:    mdlBoolPtr(true),
+			Inputs:           []string{"text"},
+			Reasoning:        mdlBoolPtr(true),
+			DefaultThinking:  model.ThinkingLevelHigh,
+			ThinkingLevelMap: mdlCloneThinkingMap(v4ThinkingMap),
+		},
+	}
+	if includeLegacyAliases {
+		legacyCompat := &model.CompatConfig{SupportsReasoningEffort: mdlBoolPtr(false)}
+		models = append(models,
+			model.ModelConfig{
+				ID:            ModelIDDeepSeekChat,
+				DisplayName:   "DeepSeek Chat",
+				WireAPI:       model.WireAPIOpenAICompletions,
+				ContextWindow: mdlDeepSeekLegacyContext,
+				MaxOutput:     mdlDeepSeekLegacyChatOutput,
+				SupportsTools: mdlBoolPtr(true),
+				Inputs:        []string{"text"},
+				Reasoning:     mdlBoolPtr(false),
+				Compat:        legacyCompat.Clone(),
+			},
+			model.ModelConfig{
+				ID:            ModelIDDeepSeekReasoner,
+				DisplayName:   "DeepSeek Reasoner",
+				WireAPI:       model.WireAPIOpenAICompletions,
+				ContextWindow: mdlDeepSeekLegacyContext,
+				MaxOutput:     mdlDeepSeekLegacyReasOutput,
+				SupportsTools: mdlBoolPtr(true),
+				Inputs:        []string{"text"},
+				Reasoning:     mdlBoolPtr(true),
+				Compat:        legacyCompat.Clone(),
+			},
+		)
+	}
 	return model.ProviderConfig{
 		Name:    "DeepSeek",
 		WireAPI: model.WireAPIOpenAICompletions,
 		BaseURL: baseURL,
 		Compat:  mdlDeepSeekCompat(),
-		Models: []model.ModelConfig{
-			{
-				ID:            ModelIDDeepSeekChat,
-				DisplayName:   "DeepSeek Chat",
-				WireAPI:       model.WireAPIOpenAICompletions,
-				ContextWindow: mdlDeepSeekContext,
-				MaxOutput:     mdlDeepSeekChatOutput,
-				SupportsTools: mdlBoolPtr(true),
-				Inputs:        []string{"text"},
-				Reasoning:     mdlBoolPtr(false),
-			},
-			{
-				ID:            ModelIDDeepSeekReasoner,
-				DisplayName:   "DeepSeek Reasoner",
-				WireAPI:       model.WireAPIOpenAICompletions,
-				ContextWindow: mdlDeepSeekContext,
-				MaxOutput:     mdlDeepSeekReasOutput,
-				SupportsTools: mdlBoolPtr(true),
-				Inputs:        []string{"text"},
-				Reasoning:     mdlBoolPtr(true),
-			},
-		},
+		Models:  models,
 	}
+}
+
+func mdlUsesLegacyDeepSeekAlias(rawRef string) bool {
+	ref := strings.TrimSpace(rawRef)
+	if ref == "" {
+		return false
+	}
+	if provID, modID, hasSlash := strings.Cut(ref, "/"); hasSlash {
+		return provID == ProviderIDDeepSeek && (modID == ModelIDDeepSeekChat || modID == ModelIDDeepSeekReasoner)
+	}
+	return ref == ModelIDDeepSeekChat || ref == ModelIDDeepSeekReasoner
 }
 
 func mdlOverlayFileConfig(
@@ -767,7 +829,17 @@ func mdlLookupSpec(cfg model.ModelsConfig, rawRef string) (model.ModelSpec, bool
 
 func mdlDeepSeekCompat() *model.CompatConfig {
 	return &model.CompatConfig{
-		SupportsReasoningEffort: mdlBoolPtr(false),
+		SupportsReasoningEffort: mdlBoolPtr(true),
+	}
+}
+
+func mdlDeepSeekV4ThinkingMap() map[model.ThinkingLevel]*string {
+	low := "low"
+	high := "high"
+	return map[model.ThinkingLevel]*string{
+		model.ThinkingLevelLow:    &low,
+		model.ThinkingLevelMedium: &high,
+		model.ThinkingLevelHigh:   &high,
 	}
 }
 

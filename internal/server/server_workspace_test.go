@@ -324,7 +324,7 @@ func TestProjectsListCreateAndBundle(t *testing.T) {
 			fn: func(_ context.Context, projectID string) (any, error) {
 				return map[string]any{
 					"session_id":   "sess-" + projectID,
-					"active_model": "gemini-2.5-pro",
+					"active_model": "gemini/gemini-helium",
 					"state":        "idle",
 				}, nil
 			},
@@ -1109,7 +1109,7 @@ func TestManualReviewWithModelReviewerPreservesViolationDetailsAndFailClosed(t *
 	provider := model.NewReplayProvider([]model.ReplayTurn{turnText(blockJSON), turnText(guidelinePassJSON)})
 	reviewer, err := guard.NewModelReviewer(provider, model.ModelSpec{
 		Provider: "replay",
-		Model:    "gemini-2.5-pro",
+		Model:    "gemini-helium",
 		WireAPI:  model.WireAPIGoogleGemini,
 	})
 	if err != nil {
