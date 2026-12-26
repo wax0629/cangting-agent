@@ -238,7 +238,7 @@ export function CopilotPanel() {
         </div>
 
         <span
-          title={`实时事件流状态：${sseStatus}`}
+          title={`实时连接状态：${sseIndicator.label}`}
           className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground"
         >
           <span

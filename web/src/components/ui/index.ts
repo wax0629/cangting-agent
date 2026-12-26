@@ -35,6 +35,7 @@ export {
 export { Input } from './input';
 export { MarkdownContent, type MarkdownContentProps } from './markdown';
 export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './popover';
+export { Select, type SelectProps } from './select';
 export {
   FirewallShieldBadge,
   ProjectStatusDot,

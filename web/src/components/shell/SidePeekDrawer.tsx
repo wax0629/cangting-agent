@@ -17,7 +17,7 @@ function isModalDocPeek(target: SidePeekTarget | null): target is { kind: 'compa
 
 function getPeekHeader(target: SidePeekTarget): {
   title: string;
-  subtitle: string;
+  subtitle?: string;
   icon: React.ReactNode;
 } {
   switch (target.kind) {
@@ -30,25 +30,24 @@ function getPeekHeader(target: SidePeekTarget): {
     case 'deliverable':
       return {
         title: '交付草稿审校',
-        subtitle: target.path,
+        subtitle: pathBasename(target.path),
         icon: <FileCheck2 className="size-3.5 text-foreground/80" />,
       };
     case 'company_manual':
       return {
         title: '沧汀产品与业务手册',
-        subtitle: 'company/product-manual.md',
+        subtitle: '公司标准口径与服务边界',
         icon: <BookOpen className="size-3.5 text-foreground/80" />,
       };
     case 'agent_md':
       return {
         title: '项目记忆与守则',
-        subtitle: 'AGENT.md',
+        subtitle: '项目长期记忆与跟进纪要',
         icon: <Brain className="size-3.5 text-foreground/80" />,
       };
     case 'board_item':
       return {
         title: '看板事项详情',
-        subtitle: target.itemId,
         icon: <CheckSquare className="size-3.5 text-emerald-600" />,
       };
   }
@@ -163,7 +162,7 @@ export function SidePeekDrawer() {
               onDirtyChange={setDocDirty}
               modalHeader={{
                 title: header.title,
-                subtitle: header.subtitle,
+                subtitle: header.subtitle ?? '',
                 icon: header.icon,
                 onClose: handleRequestDocClose,
               }}
@@ -198,9 +197,11 @@ export function SidePeekDrawer() {
               <div className="truncate text-xs font-semibold text-foreground">
                 {header.title}
               </div>
-              <div className="truncate font-mono text-[11px] text-muted-foreground">
-                {header.subtitle}
-              </div>
+              {header.subtitle && (
+                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                  {header.subtitle}
+                </div>
+              )}
             </div>
           </div>
 

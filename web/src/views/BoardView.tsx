@@ -28,7 +28,9 @@ import {
   DialogHeader,
   DialogTitle,
   FirewallShieldBadge,
+  getFirewallBadgeState,
   Input,
+  Select,
   StatusIcon,
   Textarea,
   Tooltip,
@@ -255,13 +257,13 @@ export function BoardView() {
     setBoardError(null);
     try {
       const res = await transferBoardItem(item.id, targetId, { projectId: targetProjectId });
-      const targetName = projectsById.get(targetId)?.name;
+      const targetName = projectsById.get(targetId)?.name ?? '目标项目';
       pushToast({
         tone: 'success',
         title: res.already_applied
-          ? `事项此前已转入 ${targetId}`
-          : `已一键转入项目 ${targetId}`,
-        description: targetName ? `${targetName} · ${item.title}` : item.title,
+          ? `事项此前已转入「${targetName}」`
+          : `已一键转入「${targetName}」`,
+        description: item.title,
       });
     } catch (err) {
       const message = formatErrorMessage(err);
@@ -408,21 +410,42 @@ export function BoardView() {
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
+          const headerTintClass =
+            colKey === 'blocked'
+              ? 'border-amber-500/15 bg-amber-500/[0.045]'
+              : colKey === 'todo'
+                ? 'border-blue-500/12 bg-blue-500/[0.035]'
+                : 'border-border/45 bg-transparent';
           return (
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
-              className="flex min-h-0 min-w-0 flex-col rounded-xl bg-muted/40 overflow-hidden"
+              className={cn(
+                'flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden',
+                colKey === 'resolved'
+                  ? 'border-border/40 bg-muted/25'
+                  : 'border-border/55 bg-muted/50'
+              )}
             >
-              <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3.5">
+              <header
+                className={cn(
+                  'flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3',
+                  headerTintClass
+                )}
+              >
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <div className="flex min-w-0 items-center gap-2 cursor-default">
                       <StatusIcon column={colKey} />
-                      <span className="truncate text-[12.5px] font-semibold text-foreground">
+                      <span
+                        className={cn(
+                          'truncate text-[12.5px] font-semibold',
+                          colKey === 'resolved' ? 'text-foreground/75' : 'text-foreground'
+                        )}
+                      >
                         {meta.label}
                       </span>
-                      <span className="text-xs text-muted-foreground tabular-nums">
+                      <span className="text-xs font-normal text-muted-foreground tabular-nums">
                         {items.length}
                       </span>
                     </div>
@@ -442,9 +465,9 @@ export function BoardView() {
                 </Button>
               </header>
 
-              <div className="flex-1 space-y-2.5 overflow-auto px-2.5 pb-3 workbench-scroll">
+              <div className="flex-1 space-y-2 overflow-auto p-2.5 workbench-scroll">
                 {items.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border/70 py-8 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
                     暂无事项
                   </div>
                 ) : (
@@ -455,6 +478,9 @@ export function BoardView() {
                     const audit = item.deliverable_path
                       ? projectDetail.audits.records[item.deliverable_path]
                       : undefined;
+                    const firewallState = item.deliverable_path
+                      ? getFirewallBadgeState(audit)
+                      : null;
                     const raisedCount = item.raised_evidence?.length ?? 0;
                     const resolvedCount = item.resolved_evidence?.length ?? 0;
                     const firstEvidence =
@@ -466,9 +492,21 @@ export function BoardView() {
                     const crossTargetProject = item.cross_project
                       ? projectsById.get(item.cross_project.target_project_id)
                       : undefined;
+                    const crossTargetLabel = crossTargetProject?.name ?? '其他项目';
+                    const isPendingCrossProject = Boolean(
+                      item.cross_project && !item.cross_project.transferred
+                    );
+                    const isResolved = item.column === 'resolved';
                     const hasFooter = Boolean(
                       targetPerson || item.resolved_by_user || firstEvidence
                     );
+
+                    const deliverableToneClass =
+                      firewallState === 'block'
+                        ? 'border-red-200/90 bg-red-50/60 text-red-950 hover:border-red-300 hover:bg-red-50'
+                        : 'border-border/80 bg-muted/35 text-foreground/85 hover:border-foreground/25 hover:bg-muted/65';
+                    const deliverableIconTone =
+                      firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
 
                     return (
                       <Card
@@ -480,160 +518,200 @@ export function BoardView() {
                           if (window.getSelection()?.toString()) return;
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
-                        className="group relative min-w-0 cursor-pointer overflow-hidden rounded-lg border-border/70 bg-white shadow-2xs transition-all hover:border-foreground/20 hover:shadow-xs"
+                        className={cn(
+                          'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg transition-all',
+                          isPendingCrossProject
+                            ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
+                            : isResolved
+                              ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
+                              : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
+                        )}
                       >
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-                        >
-                          {item.column === 'blocked' && (
-                            <button
-                              type="button"
-                              disabled={itemActionBusy}
-                              title="移入待推进"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'todo');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
-                            >
-                              <ArrowRight className="size-2.5" />
-                              <span>待推进</span>
-                            </button>
-                          )}
-                          {item.column !== 'resolved' ? (
-                            <button
-                              type="button"
-                              data-testid={`resolve-item-${item.id}`}
-                              disabled={itemActionBusy}
-                              title="标记为已解决（自动挂人工锁定）"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'resolved');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
-                            >
-                              {isBusy ? (
-                                <Loader2 className="size-2.5 animate-spin" />
-                              ) : (
-                                <Check className="size-2.5 text-emerald-600" />
-                              )}
-                              <span>已解决</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-testid={`reopen-item-${item.id}`}
-                              disabled={itemActionBusy}
-                              title="移回待推进（解除人工锁定）"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'todo');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
-                            >
-                              {isBusy ? (
-                                <Loader2 className="size-2.5 animate-spin" />
-                              ) : (
-                                <RotateCcw className="size-2.5" />
-                              )}
-                              <span>移回待推进</span>
-                            </button>
-                          )}
-                        </div>
-
-                        <CardContent className="min-w-0 space-y-2 p-3">
-                          <div className="space-y-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openSidePeek({ kind: 'board_item', itemId: item.id });
-                              }}
-                              className="block w-full text-left text-[13px] font-semibold leading-snug text-foreground break-words focus:outline-none focus-visible:underline cursor-pointer"
-                            >
-                              {item.title}
-                            </button>
-
-                            <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
-                              {item.description}
-                            </p>
-                          </div>
-
-                          {item.column === 'resolved' && item.resolution_note && (
-                            <div className="rounded-r-md border-l-2 border-emerald-500/50 bg-emerald-50/35 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
-                              <p className="line-clamp-2 break-words">
-                                <span className="font-medium text-emerald-900/80">解决说明：</span>
-                                {item.resolution_note}
-                              </p>
-                            </div>
-                          )}
-
-                          {item.cross_project && (
-                            <div
-                              data-testid={`cross-project-box-${item.id}`}
-                              className="min-w-0 rounded-md border border-border/70 bg-muted/35 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
-                            >
-                              <div className="flex min-w-0 items-center justify-between gap-2">
+                        {item.cross_project && (
+                          <div
+                            data-testid={`cross-project-box-${item.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className={cn(
+                              'flex min-w-0 items-center justify-between gap-2.5 border-b px-3 py-2',
+                              item.cross_project.transferred
+                                ? 'border-border/60 bg-muted/30'
+                                : 'border-red-500/12 bg-red-500/[0.04]'
+                            )}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex min-w-0 items-center gap-1.5">
                                 <span
-                                  className="inline-flex min-w-0 flex-1 items-center gap-1 font-medium text-foreground/90"
-                                  title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
+                                  className={cn(
+                                    'inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium leading-none',
+                                    item.cross_project.transferred
+                                      ? 'text-muted-foreground'
+                                      : 'text-red-600'
+                                  )}
+                                  title={`归属其他项目：${crossTargetLabel}`}
                                 >
-                                  <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
-                                  <span className="truncate">
-                                    跨项目：{item.cross_project.target_project_id}
-                                    {crossTargetProject ? ` · ${crossTargetProject.name}` : ''}
+                                  <ArrowRightLeft className="size-3 shrink-0" />
+                                  <span>
+                                    {item.cross_project.transferred ? '已转出至' : '归属其他项目'}
                                   </span>
                                 </span>
                                 {item.cross_project.transferred && (
-                                  <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                  <Badge
+                                    variant="success"
+                                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                                  >
                                     <CheckCircle2 className="size-2.5" />
                                     <span>已转入</span>
                                   </Badge>
                                 )}
                               </div>
-                              <p className="text-[11px] text-muted-foreground line-clamp-2 break-words">
-                                {item.cross_project.reason}
-                              </p>
-                              <div className="flex items-center gap-1.5 pt-0.5">
-                                {!item.cross_project.transferred ? (
-                                  <Button
-                                    variant="outline"
-                                    size="xxs"
-                                    data-testid={`transfer-item-${item.id}`}
-                                    disabled={isTransferring}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleTransfer(item);
-                                    }}
-                                  >
-                                    {isTransferring ? (
-                                      <Loader2 className="size-3 animate-spin" />
-                                    ) : (
-                                      <ArrowRightLeft className="size-3" />
-                                    )}
-                                    <span>
-                                      转入 {item.cross_project.target_project_id}
-                                    </span>
-                                  </Button>
+
+                              {(crossTargetProject || item.cross_project.reason) && (
+                                <p
+                                  title={item.cross_project.reason || crossTargetProject?.name}
+                                  className={cn(
+                                    'truncate text-[11.5px] leading-snug',
+                                    item.cross_project.transferred
+                                      ? 'text-muted-foreground'
+                                      : 'font-medium text-foreground/85'
+                                  )}
+                                >
+                                  {crossTargetProject
+                                    ? crossTargetProject.name
+                                    : item.cross_project.reason}
+                                </p>
+                              )}
+                            </div>
+
+                            {!item.cross_project.transferred ? (
+                              <button
+                                type="button"
+                                data-testid={`transfer-item-${item.id}`}
+                                disabled={isTransferring}
+                                title={`移入「${crossTargetLabel}」`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleTransfer(item);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-700 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                {isTransferring ? (
+                                  <Loader2 className="size-3 animate-spin" />
                                 ) : (
-                                  crossTargetProject && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        selectProject(item.cross_project!.target_project_id);
-                                      }}
-                                      className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-foreground/80 hover:text-foreground hover:underline cursor-pointer"
-                                    >
-                                      <ExternalLink className="size-3 shrink-0" />
-                                      <span className="truncate">
-                                        前往 {item.cross_project.target_project_id} 查看
-                                      </span>
-                                    </button>
-                                  )
+                                  <>
+                                    <span>转入</span>
+                                    <ArrowRight className="size-3 shrink-0" />
+                                  </>
                                 )}
-                              </div>
+                              </button>
+                            ) : (
+                              crossTargetProject && (
+                                <button
+                                  type="button"
+                                  title={`前往「${crossTargetProject.name}」查看`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectProject(item.cross_project!.target_project_id);
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <span>查看</span>
+                                  <ExternalLink className="size-3 shrink-0" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
+
+                        <CardContent
+                          data-testid={`card-body-${item.id}`}
+                          className="relative min-w-0 space-y-2 p-3"
+                        >
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                          >
+                            {item.column === 'blocked' && (
+                              <button
+                                type="button"
+                                disabled={itemActionBusy}
+                                title="移入待推进"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'todo');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+                              >
+                                <ArrowRight className="size-2.5" />
+                                <span>待推进</span>
+                              </button>
+                            )}
+                            {item.column !== 'resolved' ? (
+                              <button
+                                type="button"
+                                data-testid={`resolve-item-${item.id}`}
+                                disabled={itemActionBusy}
+                                title="标记为已解决（自动挂人工锁定）"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'resolved');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="size-2.5 animate-spin" />
+                                ) : (
+                                  <Check className="size-2.5 text-emerald-600" />
+                                )}
+                                <span>已解决</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`reopen-item-${item.id}`}
+                                disabled={itemActionBusy}
+                                title="移回待推进（解除人工锁定）"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'todo');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="size-2.5 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="size-2.5" />
+                                )}
+                                <span>移回待推进</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            title={item.description || item.title}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSidePeek({ kind: 'board_item', itemId: item.id });
+                            }}
+                            className={cn(
+                              'block w-full text-left text-[13px] leading-[1.45] tracking-[-0.005em] break-words focus:outline-none focus-visible:underline cursor-pointer',
+                              isResolved
+                                ? 'font-normal text-foreground/60'
+                                : 'font-medium text-foreground'
+                            )}
+                          >
+                            {item.title}
+                          </button>
+
+                          {item.deadline && (
+                            <div className="min-w-0">
+                              <span
+                                title={`DDL ${item.deadline}`}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11.5px] leading-snug font-medium text-foreground/75 tabular-nums"
+                              >
+                                <CalendarClock className="size-3 shrink-0 text-amber-600" />
+                                <span className="min-w-0 truncate">{item.deadline}</span>
+                              </span>
                             </div>
                           )}
 
@@ -649,49 +727,59 @@ export function BoardView() {
                                   path: item.deliverable_path!,
                                 });
                               }}
-                              className="flex w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border/65 bg-muted/30 px-2 py-1.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-foreground/25 hover:bg-muted/65 cursor-pointer"
+                              className={cn(
+                                'flex w-full min-w-0 items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer',
+                                deliverableToneClass
+                              )}
                             >
                               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-                                <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                                <FileCheck2
+                                  className={cn('size-3.5 shrink-0', deliverableIconTone)}
+                                />
                                 <span className="min-w-0 truncate font-medium">
                                   {pathBasename(item.deliverable_path)}
                                 </span>
                               </span>
                               <FirewallShieldBadge
                                 audit={audit}
-                                compact
-                                className="border-0 bg-transparent px-0 py-0"
+                                compact={firewallState !== 'block'}
+                                className={cn(
+                                  firewallState === 'block'
+                                    ? 'px-1.5 py-0 text-[10px]'
+                                    : 'border-0 bg-transparent px-0 py-0'
+                                )}
                               />
                             </button>
                           )}
 
-                          {item.deadline && (
-                            <span
-                              title={`DDL ${item.deadline}`}
-                              className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11px] text-amber-800/90 tabular-nums"
-                            >
-                              <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
-                              <span className="min-w-0 truncate">{item.deadline}</span>
-                            </span>
+                          {isResolved && item.resolution_note && (
+                            <div className="rounded-md bg-muted/55 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                              <p className="line-clamp-2 break-words">
+                                <span className="font-medium text-foreground/70">解决说明：</span>
+                                {item.resolution_note}
+                              </p>
+                            </div>
                           )}
 
                           {hasFooter && (
-                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border/50 pt-2">
+                            <div className="flex min-w-0 items-center justify-between gap-1.5 pt-1">
                               <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                                 {targetPerson && (
                                   <span
                                     title={targetPerson.name}
-                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] text-foreground/80"
+                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
                                   >
-                                    <User className="size-3 shrink-0 text-muted-foreground/80" />
-                                    <span className="min-w-0 truncate">{targetPerson.name}</span>
+                                    <User className="size-3 shrink-0 text-muted-foreground/75" />
+                                    <span className="min-w-0 truncate font-medium text-foreground/70">
+                                      {targetPerson.name}
+                                    </span>
                                   </span>
                                 )}
                                 {item.resolved_by_user && (
                                   <span
                                     data-testid={`user-locked-${item.id}`}
                                     title="人工锁定"
-                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-emerald-700"
+                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-700"
                                   >
                                     <Lock className="size-2.5 shrink-0" />
                                     <span>已锁定</span>
@@ -714,7 +802,7 @@ export function BoardView() {
                                   }}
                                   className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                                 >
-                                  <Quote className="size-2.5 shrink-0 text-amber-600/75" />
+                                  <Quote className="size-2.5 shrink-0 text-muted-foreground/75" />
                                   <span>
                                     {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
                                   </span>
@@ -777,33 +865,31 @@ export function BoardView() {
                 <label htmlFor="new-board-col" className="text-xs font-medium text-foreground">
                   所在列
                 </label>
-                <select
+                <Select
                   id="new-board-col"
                   value={newDraft.column}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, column: e.target.value as BoardColumn }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   {COLUMNS.map((col) => (
                     <option key={col} value={col}>
                       {BOARD_COLUMN_META[col].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1">
                 <label htmlFor="new-board-person" className="text-xs font-medium text-foreground">
                   关联人物（选填）
                 </label>
-                <select
+                <Select
                   id="new-board-person"
                   value={newDraft.targetPersonId}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, targetPersonId: e.target.value }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   <option value="">不指定人物</option>
                   {projectDetail.people.people.map((p) => (
@@ -811,14 +897,14 @@ export function BoardView() {
                       {p.name}（{p.org}）
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label htmlFor="new-board-ddl" className="text-xs font-medium text-foreground">
-                  截止时间 DDL（选填）
+                  截止时间（选填）
                 </label>
                 <Input
                   id="new-board-ddl"
@@ -832,13 +918,12 @@ export function BoardView() {
                 <label htmlFor="new-board-deliv" className="text-xs font-medium text-foreground">
                   关联交付草稿（选填）
                 </label>
-                <select
+                <Select
                   id="new-board-deliv"
                   value={newDraft.deliverablePath}
                   onChange={(e) =>
                     setNewDraft((d) => ({ ...d, deliverablePath: e.target.value }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   <option value="">无关联草稿</option>
                   {projectDetail.deliverables.map((entry) => (
@@ -846,7 +931,7 @@ export function BoardView() {
                       {entry.rel_path}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -873,20 +958,19 @@ export function BoardView() {
 
                 {newDraft.isCrossProject && (
                   <div className="grid grid-cols-1 gap-2 pt-1">
-                    <select
+                    <Select
                       aria-label="跨项目目标项目"
                       value={newDraft.crossTargetProjectId}
                       onChange={(e) =>
                         setNewDraft((d) => ({ ...d, crossTargetProjectId: e.target.value }))
                       }
-                      className="flex h-8 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                     >
                       {otherProjects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.id} · {p.name}
+                          {p.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <Input
                       value={newDraft.crossReason}
                       onChange={(e) =>

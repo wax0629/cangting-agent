@@ -59,10 +59,6 @@ export function CenterWorkspaceShell() {
                 status={project.status}
                 className="shrink-0"
               />
-              <span className="hidden shrink-0 font-mono text-[11px] font-medium text-muted-foreground @md:inline">
-                {project.id}
-              </span>
-              <span className="hidden shrink-0 text-border select-none @md:inline">/</span>
               <h1
                 title={`${project.name}（${project.client_org}${project.partner_org ? ` · ${project.partner_org}` : ''}）`}
                 className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-foreground"
@@ -94,7 +90,7 @@ export function CenterWorkspaceShell() {
                 size="xs"
                 disabled={!project}
                 onClick={() => openSidePeek({ kind: 'agent_md' })}
-                title="项目记忆 AGENT.md"
+                title="项目记忆与跟进纪要"
                 aria-label="项目记忆"
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -102,7 +98,7 @@ export function CenterWorkspaceShell() {
                 <span className="hidden @xl:inline">项目记忆</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">项目记忆 AGENT.md</TooltipContent>
+            <TooltipContent side="bottom">项目记忆与跟进纪要</TooltipContent>
           </Tooltip>
 
           <Button

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Eye, Loader2, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
+import { humanizeBusinessText } from '../../views/viewShared';
 import { Button } from '../ui/button';
 import { DialogDescription, DialogTitle } from '../ui/dialog';
 import { MarkdownContent } from '../ui/markdown';
@@ -209,7 +210,7 @@ export function MarkdownDocPeek({
       pushToast({
         tone: 'success',
         title:
-          targetMode === 'company_manual' ? '已保存公司产品手册' : '已保存项目记忆 AGENT.md',
+          targetMode === 'company_manual' ? '已保存公司产品手册' : '已保存项目记忆',
       });
     } catch (err) {
       if (
@@ -339,16 +340,18 @@ export function MarkdownDocPeek({
           </div>
         ) : editing ? (
           <Textarea
-            aria-label={mode === 'company_manual' ? '公司产品手册内容' : '项目记忆 AGENT.md 内容'}
+            aria-label={mode === 'company_manual' ? '公司产品手册内容' : '项目记忆内容'}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             disabled={saving}
             readOnly={saving}
             className="min-h-[420px] h-full font-mono text-xs leading-relaxed resize-none"
-            placeholder="请输入 Markdown 正文…"
+            placeholder="请输入文档正文…"
           />
         ) : serverContent.trim().length > 0 ? (
-          <MarkdownContent content={serverContent} />
+          <MarkdownContent
+            content={mode === 'agent_md' ? humanizeBusinessText(serverContent) : serverContent}
+          />
         ) : (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             当前暂无内容，点击右上角「编辑」即可补充。

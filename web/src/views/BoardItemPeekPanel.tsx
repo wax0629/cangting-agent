@@ -22,10 +22,11 @@ import {
   Button,
   FirewallShieldBadge,
   Input,
+  Select,
   StatusIcon,
   Textarea,
 } from '../components/ui';
-import { pathBasename } from '../lib/utils';
+import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META } from './viewShared';
 
@@ -118,6 +119,10 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     ? projectDetail.audits.records[item.deliverable_path]
     : undefined;
   const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
+  const crossTargetProject = item.cross_project
+    ? projects.find((p) => p.id === item.cross_project?.target_project_id)
+    : undefined;
+  const crossTargetLabel = crossTargetProject?.name ?? '目标项目';
 
   const startEdit = () => {
     const initial = toEditState(item);
@@ -340,8 +345,8 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
       pushToast({
         tone: 'success',
         title: res.already_applied
-          ? `事项此前已转入 ${item.cross_project.target_project_id}`
-          : `已一键转入 ${item.cross_project.target_project_id}`,
+          ? `事项此前已转入「${crossTargetLabel}」`
+          : `已一键转入「${crossTargetLabel}」`,
         description: item.title,
       });
     } catch (err) {
@@ -520,7 +525,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 <label htmlFor="edit-board-col" className="text-xs font-medium text-foreground">
                   所属列
                 </label>
-                <select
+                <Select
                   id="edit-board-col"
                   value={form.column}
                   onChange={(e) =>
@@ -529,14 +534,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     )
                   }
                   disabled={saving}
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                 >
                   {COLUMNS.map((col) => (
                     <option key={col} value={col}>
                       {BOARD_COLUMN_META[col].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1">
@@ -546,14 +550,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 >
                   关联人物
                 </label>
-                <select
+                <Select
                   id="edit-board-person"
                   value={form.targetPersonId}
                   onChange={(e) =>
                     setForm((prev) => prev && { ...prev, targetPersonId: e.target.value })
                   }
                   disabled={saving}
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                 >
                   <option value="">不指定人物</option>
                   {projectDetail.people.people.map((p) => (
@@ -561,7 +564,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -573,7 +576,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
 
             <div className="space-y-1">
               <label htmlFor="edit-board-ddl" className="text-xs font-medium text-foreground">
-                截止时间 DDL
+                截止时间
               </label>
               <Input
                 id="edit-board-ddl"
@@ -588,14 +591,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
               <label htmlFor="edit-board-deliv" className="text-xs font-medium text-foreground">
                 关联交付草稿
               </label>
-              <select
+              <Select
                 id="edit-board-deliv"
                 value={form.deliverablePath}
                 onChange={(e) =>
                   setForm((prev) => prev && { ...prev, deliverablePath: e.target.value })
                 }
                 disabled={saving}
-                className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
               >
                 <option value="">无关联草稿</option>
                 {projectDetail.deliverables.map((entry) => (
@@ -603,7 +605,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                     {entry.rel_path}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1">
@@ -648,7 +650,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 </label>
                 {form.isCrossProject && (
                   <div className="space-y-2 pt-1">
-                    <select
+                    <Select
                       aria-label="跨项目目标项目"
                       value={form.crossTargetProjectId}
                       onChange={(e) =>
@@ -657,14 +659,13 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                         )
                       }
                       disabled={saving}
-                      className="flex h-8 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                     >
                       {otherProjects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.id} · {p.name}
+                          {p.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <Input
                       value={form.crossReason}
                       onChange={(e) =>
@@ -720,9 +721,9 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   </Badge>
                 )}
                 {item.deadline && (
-                  <Badge variant="muted" className="tabular-nums" title={`DDL ${item.deadline}`}>
-                    <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                    <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                  <Badge variant="muted" className="tabular-nums" title={`截止时间 ${item.deadline}`}>
+                    <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
+                    <span className="min-w-0 truncate">截止 {item.deadline}</span>
                   </Badge>
                 )}
               </div>
@@ -732,44 +733,62 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
             </div>
 
             {item.resolution_note && (
-              <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground space-y-1">
+              <div className="rounded-md bg-muted/55 p-3 text-xs text-foreground space-y-1">
                 <div className="text-[11px] font-medium text-muted-foreground">解决说明</div>
                 <p className="leading-relaxed whitespace-pre-wrap">{item.resolution_note}</p>
               </div>
             )}
 
             {item.cross_project && (
-              <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground space-y-2">
+              <div
+                className={cn(
+                  'rounded-lg border p-3 text-xs text-foreground space-y-2',
+                  item.cross_project.transferred
+                    ? 'border-border/75 bg-muted/30'
+                    : 'border-red-500/25 bg-red-500/[0.04]'
+                )}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-                    <ArrowRightLeft className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">
-                      跨项目事项 → {item.cross_project.target_project_id}
+                  <div className="min-w-0 space-y-0.5">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 text-[11px] font-medium',
+                        item.cross_project.transferred ? 'text-muted-foreground' : 'text-red-600'
+                      )}
+                    >
+                      <ArrowRightLeft className="size-3 shrink-0" />
+                      <span>
+                        {item.cross_project.transferred ? '已转出至其他项目' : '归属其他项目'}
+                      </span>
                     </span>
-                  </span>
-                  {item.cross_project.transferred && (
-                    <Badge variant="success">
+                    <div className="truncate text-xs font-semibold text-foreground">
+                      {crossTargetLabel}
+                    </div>
+                  </div>
+                  {item.cross_project.transferred ? (
+                    <Badge variant="success" className="shrink-0">
                       <CheckCircle2 className="size-3" />
                       <span>已转入</span>
                     </Badge>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={transferring}
+                      onClick={() => void handleTransfer()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {transferring ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <ArrowRightLeft className="size-3" />
+                      )}
+                      <span>转入该项目</span>
+                    </button>
                   )}
                 </div>
-                <p className="leading-relaxed text-muted-foreground">{item.cross_project.reason}</p>
-                {!item.cross_project.transferred && (
-                  <Button
-                    variant="default"
-                    size="xs"
-                    disabled={transferring}
-                    onClick={() => void handleTransfer()}
-                  >
-                    {transferring ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <ArrowRightLeft className="size-3.5" />
-                    )}
-                    一键转入 {item.cross_project.target_project_id}
-                  </Button>
-                )}
+                <p className="leading-relaxed text-muted-foreground">
+                  {item.cross_project.reason}
+                </p>
               </div>
             )}
 
@@ -782,11 +801,11 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   onClick={() =>
                     openSidePeek({ kind: 'deliverable', path: item.deliverable_path! })
                   }
-                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-brand hover:text-brand cursor-pointer"
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/70 cursor-pointer"
                 >
                   <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <FileCheck2 className="size-3.5 shrink-0 text-brand" />
-                    <span className="truncate font-mono">
+                    <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium">
                       {pathBasename(item.deliverable_path)}
                     </span>
                   </span>
@@ -812,10 +831,10 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                           quote: ev.quote,
                         })
                       }
-                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 border-l-2 border-l-amber-500/80 bg-muted/20 p-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/45 cursor-pointer"
+                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 bg-muted/25 p-2.5 text-left text-xs text-foreground transition-colors hover:border-foreground/25 hover:bg-muted/50 cursor-pointer"
                     >
                       <div className="flex items-start gap-1.5">
-                        <Quote className="mt-0.5 size-3.5 shrink-0 text-amber-600/80" />
+                        <Quote className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/75" />
                         <span className="leading-relaxed">“{ev.quote}”</span>
                       </div>
                       <span className="pl-5 font-mono text-[10px] text-muted-foreground">
@@ -844,7 +863,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                           quote: ev.quote,
                         })
                       }
-                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 border-l-2 border-l-emerald-500/80 bg-muted/20 p-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/45 cursor-pointer"
+                      className="flex w-full flex-col gap-1 rounded-md border border-border/80 bg-muted/25 p-2.5 text-left text-xs text-foreground transition-colors hover:border-foreground/25 hover:bg-muted/50 cursor-pointer"
                     >
                       <div className="flex items-start gap-1.5">
                         <Quote className="mt-0.5 size-3.5 shrink-0 text-emerald-600/80" />

@@ -34,6 +34,7 @@ import {
   CardTitle,
   Input,
   ProjectStatusDot,
+  Select,
   Textarea,
 } from '../components/ui';
 import { cn } from '../lib/utils';
@@ -47,6 +48,7 @@ import {
   WORKSTREAM_STATUS_META,
   WORKSTREAM_STATUS_OPTIONS,
   createUniqueId,
+  humanizeBusinessText,
 } from './viewShared';
 
 function sortCardUpdates(updates: CardUpdate[]): CardUpdate[] {
@@ -508,8 +510,8 @@ export function ProjectCardView() {
                   className={cn(
                     'rounded-lg border p-3.5 space-y-2.5 transition-colors',
                     cu.status === 'pending'
-                      ? 'border-border/85 border-l-[3px] border-l-amber-500/80 bg-white'
-                      : 'border-border/75 bg-muted/20'
+                      ? 'border-amber-500/30 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)]'
+                      : 'border-border/70 bg-muted/25'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -570,7 +572,7 @@ export function ProjectCardView() {
                         原项目卡记录
                       </div>
                       <p className="text-muted-foreground line-through decoration-muted-foreground/60 leading-relaxed">
-                        {cu.old_value || '（原记录空白）'}
+                        {cu.old_value ? humanizeBusinessText(cu.old_value) : '（原记录空白）'}
                       </p>
                     </div>
 
@@ -583,7 +585,7 @@ export function ProjectCardView() {
                         最新核实事实
                       </div>
                       <p className="font-medium text-foreground leading-relaxed">
-                        {cu.new_value || '（清空）'}
+                        {cu.new_value ? humanizeBusinessText(cu.new_value) : '（清空）'}
                       </p>
                     </div>
                   </div>
@@ -591,7 +593,7 @@ export function ProjectCardView() {
                   {cu.reason && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       <span className="font-medium text-foreground/80">变更原因：</span>
-                      {cu.reason}
+                      {humanizeBusinessText(cu.reason)}
                     </p>
                   )}
 
@@ -642,21 +644,20 @@ export function ProjectCardView() {
                   <label htmlFor="proj-edit-status" className="text-xs font-medium">
                     跟进状态
                   </label>
-                  <select
+                  <Select
                     id="proj-edit-status"
                     value={metaDraft.status}
                     onChange={(e) =>
                       setMetaDraft((d) => ({ ...d, status: e.target.value as ProjectStatus }))
                     }
                     disabled={savingMeta}
-                    className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs text-foreground outline-none"
                   >
                     {PROJECT_STATUS_OPTIONS.map((st) => (
                       <option key={st} value={st}>
                         {PROJECT_STATUS_LABEL[st]}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
 
@@ -769,7 +770,7 @@ export function ProjectCardView() {
                 </div>
               </div>
               <div className="rounded-md bg-muted/40 px-3 py-2 leading-relaxed text-foreground">
-                {project.summary}
+                {humanizeBusinessText(project.summary)}
               </div>
             </div>
           )}
@@ -809,20 +810,19 @@ export function ProjectCardView() {
                   onChange={(e) => setWsDraft((d) => ({ ...d, title: e.target.value }))}
                   placeholder="工作线标题"
                 />
-                <select
+                <Select
                   aria-label="工作线状态"
                   value={wsDraft.status}
                   onChange={(e) =>
                     setWsDraft((d) => ({ ...d, status: e.target.value as WorkstreamStatus }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                 >
                   {WORKSTREAM_STATUS_OPTIONS.map((st) => (
                     <option key={st} value={st}>
                       {WORKSTREAM_STATUS_META[st].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <Textarea
                 value={wsDraft.summary}
@@ -870,7 +870,7 @@ export function ProjectCardView() {
                           value={wsDraft.title}
                           onChange={(e) => setWsDraft((d) => ({ ...d, title: e.target.value }))}
                         />
-                        <select
+                        <Select
                           aria-label="工作线状态"
                           value={wsDraft.status}
                           onChange={(e) =>
@@ -879,14 +879,13 @@ export function ProjectCardView() {
                               status: e.target.value as WorkstreamStatus,
                             }))
                           }
-                          className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                         >
                           {WORKSTREAM_STATUS_OPTIONS.map((st) => (
                             <option key={st} value={st}>
                               {WORKSTREAM_STATUS_META[st].label}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                       <Textarea
                         value={wsDraft.summary}
@@ -951,7 +950,7 @@ export function ProjectCardView() {
                       </div>
                       {ws.summary && (
                         <p className="text-xs leading-relaxed text-muted-foreground">
-                          {ws.summary}
+                          {humanizeBusinessText(ws.summary)}
                         </p>
                       )}
                     </>
@@ -993,7 +992,7 @@ export function ProjectCardView() {
                 {conflictDraft.sides.map((side, idx) => (
                   <div key={idx} className="space-y-1">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto] items-start">
-                      <select
+                      <Select
                         aria-label={`立场 ${idx + 1} 干系人`}
                         value={side.person_id}
                         onChange={(e) => {
@@ -1016,14 +1015,13 @@ export function ProjectCardView() {
                             }),
                           }));
                         }}
-                        className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2 text-xs outline-none"
                       >
                         {projectDetail.people.people.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                       <Input
                         value={side.stance}
                         onChange={(e) =>
@@ -1212,7 +1210,7 @@ export function ProjectCardView() {
                       : 'border-border bg-surface text-muted-foreground'
                   )}
                 >
-                  REDLINE（硬红线）
+                  硬红线
                 </button>
                 <button
                   type="button"
@@ -1220,11 +1218,11 @@ export function ProjectCardView() {
                   className={cn(
                     'rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer',
                     ruleDraft.level === 'guideline'
-                      ? 'border-slate-400 bg-slate-200 text-slate-900'
+                      ? 'border-foreground/30 bg-accent text-foreground'
                       : 'border-border bg-surface text-muted-foreground'
                   )}
                 >
-                  GUIDELINE（沟通准则）
+                  沟通准则
                 </button>
               </div>
               <Textarea
@@ -1267,26 +1265,26 @@ export function ProjectCardView() {
                   key={rule.id}
                   data-testid={`guardrail-${rule.id}`}
                   className={cn(
-                    'rounded-md border px-3.5 py-2.5 text-xs space-y-2',
+                    'rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
                     rule.level === 'redline'
-                      ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
-                      : 'border-border/80 bg-muted/20'
+                      ? 'border-border/80 bg-card hover:border-red-300/70'
+                      : 'border-border/70 bg-muted/25'
                   )}
                 >
                   {isEditing ? (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
-                        <select
+                        <Select
                           aria-label="守则级别"
+                          containerClassName="w-auto"
                           value={ruleDraft.level}
                           onChange={(e) =>
                             setRuleDraft((d) => ({ ...d, level: e.target.value as RuleLevel }))
                           }
-                          className="h-8 rounded-md border border-input bg-surface px-2 text-xs outline-none"
                         >
-                          <option value="redline">REDLINE（硬红线）</option>
-                          <option value="guideline">GUIDELINE（沟通准则）</option>
-                        </select>
+                          <option value="redline">硬红线</option>
+                          <option value="guideline">沟通准则</option>
+                        </Select>
                       </div>
                       <Textarea
                         value={ruleDraft.content}
@@ -1347,7 +1345,12 @@ export function ProjectCardView() {
                           </Button>
                         </div>
                       </div>
-                      <EvidenceTriggerList evidence={rule.evidence} label="出处原话" compact />
+                      <EvidenceTriggerList
+                        evidence={rule.evidence}
+                        label="出处原话"
+                        compact
+                        className="pl-7"
+                      />
                     </>
                   )}
                 </div>

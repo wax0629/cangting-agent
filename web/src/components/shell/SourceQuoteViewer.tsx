@@ -2,6 +2,7 @@ import * as React from 'react';
 import { AlertCircle, CheckCircle2, FileText, Loader2, Quote } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import { splitHighlightedSegments } from '../../lib/quoteMatch';
+import { pathBasename } from '../../lib/utils';
 import { formatErrorMessage } from '../../store/WorkbenchContext';
 import { Badge } from '../ui/badge';
 import { Banner } from '../ui/toast';
@@ -129,7 +130,9 @@ export function SourceQuoteViewer({
 
         <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/35 px-4 py-1.5 text-[11px] text-muted-foreground">
           <FileText className="size-3.5 shrink-0" />
-          <span className="truncate font-mono">{sourcePath}</span>
+          <span title={sourcePath} className="truncate font-mono">
+            {pathBasename(sourcePath)}
+          </span>
         </div>
       </div>
 

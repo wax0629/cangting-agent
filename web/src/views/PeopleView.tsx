@@ -5,6 +5,8 @@ import {
   FileCheck2,
   Lightbulb,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Save,
@@ -31,8 +33,12 @@ import {
   DialogTitle,
   FirewallShieldBadge,
   Input,
+  Select,
   StatusIcon,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '../components/ui';
 import { cn, pathBasename } from '../lib/utils';
 import { useWorkbench } from '../store/WorkbenchContext';
@@ -123,15 +129,37 @@ function mergePersonBoundaries(
   return merged;
 }
 
+const PEOPLE_DIR_COLLAPSED_KEY = 'cangting.peopleDirectoryCollapsed';
+
+function readStoredCollapse(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * PeopleView: full-height Master-Detail split workspace with left stakeholder directory
+ * PeopleView: full-height Master-Detail split workspace with collapsible left stakeholder directory
  * and right full dossier (profile header, communication tips & concerns, personal boundaries,
  * linked board items, and outbound deliverables) with 409-safe CRUD.
  */
 export function PeopleView() {
   const { projectDetail, openSidePeek, mutatePeople, pushToast } = useWorkbench();
 
+  const [directoryCollapsed, setDirectoryCollapsed] = React.useState<boolean>(() =>
+    readStoredCollapse(PEOPLE_DIR_COLLAPSED_KEY)
+  );
   const [roleFilter, setRoleFilter] = React.useState<'all' | PersonRole>('all');
+
+  const toggleDirectory = React.useCallback((next: boolean) => {
+    setDirectoryCollapsed(next);
+    try {
+      window.localStorage.setItem(PEOPLE_DIR_COLLAPSED_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage failures in restricted environments.
+    }
+  }, []);
   const [selectedPersonId, setSelectedPersonId] = React.useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
@@ -443,145 +471,248 @@ export function PeopleView() {
       data-testid="people-view"
       className="flex h-full min-h-0 flex-col overflow-hidden bg-white md:flex-row"
     >
-      {/* Left Directory Pane */}
-      <aside
-        data-testid="people-directory"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-[252px] md:border-b-0 md:border-r"
-      >
-        <div className="shrink-0 space-y-2 border-b border-border/70 px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">
-              干系人名录
-              <span className="ml-1 text-[11px] font-normal text-muted-foreground tabular-nums">
-                ({people.length})
+      {/* Left Directory Pane (collapsible) */}
+      {!directoryCollapsed && (
+        <aside
+          data-testid="people-directory"
+          className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/70 bg-muted/20 md:max-h-none md:w-[232px] md:border-b-0 md:border-r"
+        >
+          <div className="shrink-0 space-y-2 border-b border-border/70 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="truncate text-xs font-semibold text-foreground">
+                干系人名录
+                <span className="ml-1 text-[11px] font-normal text-muted-foreground tabular-nums">
+                  ({people.length})
+                </span>
               </span>
-            </span>
-            <Button
-              variant="outline"
-              size="xxs"
-              data-testid="add-person-btn"
-              onClick={openCreateDialog}
-            >
-              <UserPlus className="size-3" />
-              新增人物
-            </Button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setRoleFilter('all')}
-              className={cn(
-                'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
-                effectiveRoleFilter === 'all'
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
-              )}
-            >
-              全部 {people.length}
-            </button>
-            {PERSON_ROLE_OPTIONS.map((role) => {
-              const count = people.filter((p) => p.role === role).length;
-              if (count === 0) return null;
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  onClick={() => setRoleFilter(role)}
-                  className={cn(
-                    'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
-                    effectiveRoleFilter === role
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
-                  )}
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="xxs"
+                  data-testid="add-person-btn"
+                  onClick={openCreateDialog}
                 >
-                  {PERSON_ROLE_META[role].label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-0.5 workbench-scroll">
-          {visiblePeople.length === 0 ? (
-            <div className="rounded-md border border-dashed border-border/80 px-3 py-6 text-center text-[11px] text-muted-foreground">
-              当前筛选下暂无干系人
+                  <UserPlus className="size-3" />
+                  新增
+                </Button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      data-testid="collapse-people-directory-btn"
+                      aria-label="收起干系人名录"
+                      onClick={() => toggleDirectory(true)}
+                    >
+                      <PanelLeftClose className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">收起人物名录</TooltipContent>
+                </Tooltip>
+              </div>
             </div>
-          ) : (
-            visiblePeople.map((person) => {
-              const active = activePerson?.id === person.id;
-              const roleMeta = PERSON_ROLE_META[person.role];
-              const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
-              return (
-                <button
-                  key={person.id}
-                  type="button"
-                  data-testid={`person-list-item-${person.id}`}
-                  aria-current={active ? 'true' : undefined}
-                  onClick={() => {
-                    setSelectedPersonId(person.id);
-                    setConfirmDeleteId(null);
-                    setQuickRulePersonId(null);
-                    setPageError(null);
-                  }}
-                  className={cn(
-                    'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
-                    active
-                      ? 'bg-accent text-foreground'
-                      : 'text-foreground/85 hover:bg-accent/60'
-                  )}
-                >
-                  <div
+
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setRoleFilter('all')}
+                className={cn(
+                  'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+                  effectiveRoleFilter === 'all'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
+                )}
+              >
+                全部 {people.length}
+              </button>
+              {PERSON_ROLE_OPTIONS.map((role) => {
+                const count = people.filter((p) => p.role === role).length;
+                if (count === 0) return null;
+                return (
+                  <button
+                    key={role}
+                    type="button"
+                    onClick={() => setRoleFilter(role)}
                     className={cn(
-                      'flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
-                      active
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+                      effectiveRoleFilter === role
                         ? 'bg-primary text-primary-foreground'
-                        : 'bg-white border border-border text-foreground/80'
+                        : 'bg-white/70 text-muted-foreground hover:bg-accent hover:text-foreground'
                     )}
                   >
-                    {person.name.slice(0, 1)}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span
-                        title={person.name}
-                        className="truncate text-xs font-medium text-foreground"
-                      >
-                        {person.name}
-                      </span>
-                      {redlineCount > 0 && (
-                        <span
-                          title={`${redlineCount} 条沟通硬红线`}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-red-50 px-1 py-0 text-[10px] font-medium text-red-700 tabular-nums"
-                        >
-                          <span className="size-1.5 rounded-full bg-red-500" />
-                          {redlineCount}
-                        </span>
+                    {PERSON_ROLE_META[role].label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-0.5 workbench-scroll">
+            {visiblePeople.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border/80 px-3 py-6 text-center text-[11px] text-muted-foreground">
+                当前筛选下暂无干系人
+              </div>
+            ) : (
+              visiblePeople.map((person) => {
+                const active = activePerson?.id === person.id;
+                const roleMeta = PERSON_ROLE_META[person.role];
+                const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
+                return (
+                  <button
+                    key={person.id}
+                    type="button"
+                    data-testid={`person-list-item-${person.id}`}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => {
+                      setSelectedPersonId(person.id);
+                      setConfirmDeleteId(null);
+                      setQuickRulePersonId(null);
+                      setPageError(null);
+                    }}
+                    className={cn(
+                      'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
+                      active
+                        ? 'bg-accent text-foreground'
+                        : 'text-foreground/85 hover:bg-accent/60'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
+                        active
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-white border border-border text-foreground/80'
                       )}
+                    >
+                      {person.name.slice(0, 1)}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <span className="shrink-0">{roleMeta.label}</span>
-                      <span className="opacity-50">·</span>
-                      <span
-                        title={person.title || person.org}
-                        className="truncate"
-                      >
-                        {person.title || person.org}
-                      </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span
+                          title={person.name}
+                          className="truncate text-xs font-medium text-foreground"
+                        >
+                          {person.name}
+                        </span>
+                        {redlineCount > 0 && (
+                          <span
+                            title={`${redlineCount} 条沟通硬红线`}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-red-50 px-1 py-0 text-[10px] font-medium text-red-700 tabular-nums"
+                          >
+                            <span className="size-1.5 rounded-full bg-red-500" />
+                            {redlineCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <span className="shrink-0">{roleMeta.label}</span>
+                        <span className="opacity-50">·</span>
+                        <span
+                          title={person.title || person.org}
+                          className="truncate"
+                        >
+                          {person.title || person.org}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
 
       {/* Right Full Dossier Workspace */}
       <section
         data-testid="people-detail-pane"
         className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
       >
+        {directoryCollapsed && (
+          <div
+            data-testid="people-collapsed-bar"
+            className="flex shrink-0 items-center gap-2 border-b border-border/70 bg-muted/15 px-4 py-1.5"
+          >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-testid="expand-people-directory-btn"
+                  aria-label="展开干系人名录"
+                  onClick={() => toggleDirectory(false)}
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <PanelLeftOpen className="size-3.5" />
+                  <span>名录</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">展开左侧人物名录</TooltipContent>
+            </Tooltip>
+
+            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/70" />
+
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 workbench-scroll">
+              {people.map((person) => {
+                const active = activePerson?.id === person.id;
+                const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
+                return (
+                  <button
+                    key={person.id}
+                    type="button"
+                    data-testid={`person-pill-${person.id}`}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => {
+                      setSelectedPersonId(person.id);
+                      setRoleFilter('all');
+                      setConfirmDeleteId(null);
+                      setQuickRulePersonId(null);
+                      setPageError(null);
+                    }}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer',
+                      active
+                        ? 'bg-primary font-medium text-primary-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                    )}
+                  >
+                    <span>{person.name}</span>
+                    {redlineCount > 0 && (
+                      <span
+                        title={`${redlineCount} 条沟通硬红线`}
+                        className={cn(
+                          'inline-flex items-center gap-0.5 rounded px-1 text-[10px] font-medium tabular-nums',
+                          active
+                            ? 'bg-white/20 text-primary-foreground'
+                            : 'bg-red-500/10 text-red-600'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'size-1 rounded-full',
+                            active ? 'bg-red-300' : 'bg-red-500'
+                          )}
+                        />
+                        {redlineCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <Button
+              variant="outline"
+              size="xxs"
+              data-testid="add-person-btn"
+              onClick={openCreateDialog}
+              className="shrink-0"
+            >
+              <UserPlus className="size-3" />
+              新增人物
+            </Button>
+          </div>
+        )}
         {pageError && (
           <div className="shrink-0 border-b border-border/70 px-6 py-3">
             <Banner
@@ -605,8 +736,9 @@ export function PeopleView() {
         ) : (
           <div
             data-testid={`person-card-${activePerson.id}`}
-            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-6 workbench-scroll"
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-5 workbench-scroll"
           >
+            <div className="mx-auto w-full max-w-4xl space-y-6">
             {/* 1. Profile Header */}
             <header className="space-y-3 border-b border-border/80 pb-5">
               <div className="flex items-start justify-between gap-3">
@@ -620,9 +752,6 @@ export function PeopleView() {
                         {activePerson.name}
                       </h2>
                       <Badge variant={activeRoleMeta.badgeVariant}>{activeRoleMeta.label}</Badge>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {activePerson.id}
-                      </span>
                     </div>
                     <p
                       title={`${activePerson.org}${activePerson.title ? ` · ${activePerson.title}` : ''}`}
@@ -753,15 +882,16 @@ export function PeopleView() {
               {quickRulePersonId === activePerson.id && (
                 <div className="space-y-2 rounded-lg border border-border bg-muted/35 p-3">
                   <div className="flex items-center gap-2">
-                    <select
+                    <Select
                       aria-label="新边界级别"
+                      size="xs"
+                      containerClassName="w-auto"
                       value={quickRuleLevel}
                       onChange={(e) => setQuickRuleLevel(e.target.value as RuleLevel)}
-                      className="h-7 rounded-md border border-input bg-white px-2 text-[11px] outline-none"
                     >
-                      <option value="redline">REDLINE（硬红线）</option>
-                      <option value="guideline">GUIDELINE（沟通准则）</option>
-                    </select>
+                      <option value="redline">硬红线</option>
+                      <option value="guideline">沟通准则</option>
+                    </Select>
                   </div>
                   <Textarea
                     aria-label="新个人沟通边界内容"
@@ -802,10 +932,10 @@ export function PeopleView() {
                     <div
                       key={rule.id}
                       className={cn(
-                        'rounded-md border px-3.5 py-2.5 text-xs space-y-1.5',
+                        'rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
                         rule.level === 'redline'
-                          ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
-                          : 'border-border/80 bg-muted/20'
+                          ? 'border-border/80 bg-card hover:border-red-300/70'
+                          : 'border-border/70 bg-muted/25'
                       )}
                     >
                       <div className="flex min-w-0 items-start gap-2">
@@ -818,6 +948,7 @@ export function PeopleView() {
                         evidence={rule.evidence}
                         label="出处原话"
                         compact
+                        className="pl-7"
                       />
                     </div>
                   ))}
@@ -856,7 +987,7 @@ export function PeopleView() {
                         {item.deadline && (
                           <div className="flex min-w-0 items-center gap-1 pl-5 text-[11px] text-muted-foreground tabular-nums">
                             <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
-                            <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                            <span className="min-w-0 truncate">截止 {item.deadline}</span>
                           </div>
                         )}
                       </button>
@@ -901,6 +1032,7 @@ export function PeopleView() {
                 )}
               </div>
             </section>
+            </div>
           </div>
         )}
       </section>
@@ -964,20 +1096,19 @@ export function PeopleView() {
                 <label htmlFor="person-form-role" className="text-xs font-medium">
                   角色分类
                 </label>
-                <select
+                <Select
                   id="person-form-role"
                   value={form.role}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, role: e.target.value as PersonRole }))
                   }
-                  className="flex h-8.5 w-full rounded-md border border-input bg-surface px-2.5 text-xs outline-none"
                 >
                   {PERSON_ROLE_OPTIONS.map((role) => (
                     <option key={role} value={role}>
                       {PERSON_ROLE_META[role].label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div className="space-y-1">
                 <label htmlFor="person-form-title" className="text-xs font-medium">
@@ -1046,8 +1177,10 @@ export function PeopleView() {
                       key={rule.id || idx}
                       className="flex items-start gap-2 rounded-md border border-border bg-muted/25 p-2"
                     >
-                      <select
+                      <Select
                         aria-label={`边界 ${idx + 1} 级别`}
+                        containerClassName="w-auto shrink-0"
+                        className="text-[11px]"
                         value={rule.level}
                         onChange={(e) =>
                           setForm((f) => ({
@@ -1057,11 +1190,10 @@ export function PeopleView() {
                             ),
                           }))
                         }
-                        className="h-8 shrink-0 rounded border border-input bg-surface px-1.5 text-[11px] outline-none"
                       >
-                        <option value="redline">REDLINE</option>
-                        <option value="guideline">GUIDELINE</option>
-                      </select>
+                        <option value="redline">硬红线</option>
+                        <option value="guideline">沟通准则</option>
+                      </Select>
                       <Input
                         aria-label={`边界 ${idx + 1} 内容`}
                         value={rule.content}
