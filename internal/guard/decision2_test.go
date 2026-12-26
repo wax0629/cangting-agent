@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,8 +137,112 @@ func TestDecision2HybridReviewer(t *testing.T) {
 		if len(verdict.Checks) != 4 {
 			t.Fatalf("checks count = %d, want 4", len(verdict.Checks))
 		}
+		for _, chk := range verdict.Checks {
+			if chk.RuleID == "gr-tone" {
+				if chk.Passed || chk.Note == "" {
+					t.Fatalf("expected soft guideline check gr-tone to carry reminder note, got %+v", chk)
+				}
+				continue
+			}
+			if !chk.Passed || chk.Note != "" {
+				t.Fatalf("expected passing check %s to have empty Note (preventing UI noise auto-expand), got %+v", chk.RuleID, chk)
+			}
+		}
 		if len(verdict.Violations) != 1 || verdict.Violations[0].RuleID != "gr-tone" || verdict.Violations[0].Level != workspace.RuleLevelGuideline {
 			t.Fatalf("expected 1 soft guideline reminder for gr-tone, got %+v", verdict.Violations)
+		}
+	})
+
+	t.Run("contradictory duplicate answer key or duplicate probability field falls back fail-closed and blocks disk commit", func(t *testing.T) {
+		payloads := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "duplicate_question_key_r_0",
+				body: `{"answers":{"r_0":{"type":"noul","noul":0.01},"r_0":{"type":"noul","noul":0.96},"r_1":{"type":"noul","noul":0.95},"r_2":{"type":"noul","noul":0.95}}}`,
+			},
+			{
+				name: "duplicate_noul_field",
+				body: `{"answers":{"r_0":{"type":"noul","noul":0.01,"noul":0.96},"r_1":{"type":"noul","noul":0.95},"r_2":{"type":"noul","noul":0.95}}}`,
+			},
+			{
+				name: "duplicate_top_level_answers",
+				body: `{"answers":{"r_0":{"type":"noul","noul":0.01}},"answers":{"r_0":{"type":"noul","noul":0.96},"r_1":{"type":"noul","noul":0.95},"r_2":{"type":"noul","noul":0.95}}}`,
+			},
+		}
+
+		for _, tc := range payloads {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := guardTestSetup(t)
+
+				var fallbackCalls atomic.Int32
+				fallback := ReviewerFunc(func(context.Context, FirewallReviewInput) (FirewallVerdict, error) {
+					fallbackCalls.Add(1)
+					return FirewallVerdict{
+						Passed: false,
+						Checks: []workspace.FirewallRuleCheck{
+							{RuleID: "company_manual", RuleSummary: "公司制度底线", Passed: false, Note: "口头扩大定制交付承诺"},
+						},
+						Violations: []FirewallViolation{
+							{
+								RuleID:     "company_manual",
+								Level:      workspace.RuleLevelRedline,
+								Excerpt:    "下周二直接交付定制清障工具",
+								Reason:     "未经研发评估承诺定制工具工期",
+								Suggestion: "改为提交工况参数由研发团队评估后确认",
+							},
+						},
+					}, nil
+				})
+
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				hybridRev, err := NewDecision2HybridReviewer(Decision2Config{
+					APIKey:   "test-d2-key",
+					BaseURL:  srv.URL,
+					Fallback: fallback,
+				})
+				if err != nil {
+					t.Fatalf("NewDecision2HybridReviewer: %v", err)
+				}
+
+				g, err := New(fx.mgr, hybridRev)
+				if err != nil {
+					t.Fatalf("guard.New: %v", err)
+				}
+
+				const relPath = "projects/CT-26114/deliverables/p_chen/draft.md"
+				_, writeErr := g.Write(context.Background(), WriteRequest{
+					RelPath: relPath,
+					Content: "# 沟通草稿\n\n下周二直接交付定制清障工具。\n",
+				})
+				if !errors.Is(writeErr, ErrFirewallRejected) {
+					t.Fatalf("g.Write err = %v, want ErrFirewallRejected", writeErr)
+				}
+				if fallbackCalls.Load() != 1 {
+					t.Fatalf("fallbackCalls = %d, want 1", fallbackCalls.Load())
+				}
+
+				absPath, rerr := fx.mgr.ResolvePath(relPath)
+				if rerr != nil {
+					t.Fatalf("ResolvePath: %v", rerr)
+				}
+				if _, statErr := os.Stat(absPath); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("expected rejected draft not to be written on disk, statErr=%v", statErr)
+				}
+				audits, aerr := fx.mgr.ReadAudits(fx.projectID)
+				if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
+					t.Fatalf("ReadAudits: %v", aerr)
+				}
+				if rec, exists := audits.Records["deliverables/p_chen/draft.md"]; exists {
+					t.Fatalf("expected no audit stamp for rejected draft, got %+v", rec)
+				}
+			})
 		}
 	})
 

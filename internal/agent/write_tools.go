@@ -38,10 +38,147 @@ func NewMutatingTools(mgr *workspace.Manager, g MutationGuard) ([]core.Tool, err
 		guard: g,
 		locks: make(map[string]*sync.Mutex),
 	}
-	writeTool := tools.NewWriteToolWithDeps(tools.WriteDeps{Files: adapter})
-	editTool := tools.NewEditToolWithDeps(tools.EditDeps{Files: adapter})
+	barrier := newStepRuleBarrier()
+	writeTool := &stepRuleBarrierTool{
+		inner:   tools.NewWriteToolWithDeps(tools.WriteDeps{Files: adapter}),
+		barrier: barrier,
+	}
+	editTool := &stepRuleBarrierTool{
+		inner:   tools.NewEditToolWithDeps(tools.EditDeps{Files: adapter}),
+		barrier: barrier,
+	}
 	deleteTool := &rmTool{guard: g, lockPath: adapter.writePathLock}
 	return []core.Tool{writeTool, editTool, deleteTool}, nil
+}
+
+type classifierTool interface {
+	core.Tool
+	ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error)
+}
+
+type failedStepRules struct {
+	stepNo    int
+	byProject map[string]string
+}
+
+const maxTrackedRunStepBarriers = 64
+
+type stepRuleBarrier struct {
+	mu    sync.Mutex
+	byRun map[string]failedStepRules
+	order []string
+}
+
+func newStepRuleBarrier() *stepRuleBarrier {
+	return &stepRuleBarrier{
+		byRun: make(map[string]failedStepRules),
+	}
+}
+
+func (b *stepRuleBarrier) recordFailure(runID string, stepNo int, projectID, relPath string) {
+	if runID == "" || stepNo <= 0 || projectID == "" || relPath == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry, exists := b.byRun[runID]
+	if !exists {
+		if len(b.order) >= maxTrackedRunStepBarriers {
+			evict := b.order[0]
+			b.order = b.order[1:]
+			delete(b.byRun, evict)
+		}
+		b.order = append(b.order, runID)
+	}
+	if !exists || entry.stepNo != stepNo {
+		entry = failedStepRules{
+			stepNo:    stepNo,
+			byProject: make(map[string]string),
+		}
+	}
+	if _, already := entry.byProject[projectID]; !already {
+		entry.byProject[projectID] = relPath
+	}
+	b.byRun[runID] = entry
+}
+
+func (b *stepRuleBarrier) failedRule(runID string, stepNo int, projectID string) string {
+	if runID == "" || stepNo <= 0 || projectID == "" {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry, ok := b.byRun[runID]
+	if !ok || entry.stepNo != stepNo {
+		return ""
+	}
+	return entry.byProject[projectID]
+}
+
+type stepRuleBarrierTool struct {
+	inner   classifierTool
+	barrier *stepRuleBarrier
+}
+
+func (t *stepRuleBarrierTool) Name() string                { return t.inner.Name() }
+func (t *stepRuleBarrierTool) Description() string         { return t.inner.Description() }
+func (t *stepRuleBarrierTool) Schema() json.RawMessage     { return t.inner.Schema() }
+func (t *stepRuleBarrierTool) SideEffect() core.SideEffect { return t.inner.SideEffect() }
+
+func (t *stepRuleBarrierTool) ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error) {
+	return t.inner.ClassifyCall(ctx, call)
+}
+
+func (t *stepRuleBarrierTool) Execute(ctx context.Context, call core.Call) (core.Result, error) {
+	relPath, projectID, isRule, isDeliverable := extractProjectMutationRole(call.Input)
+	if isDeliverable && call.RunID != "" && call.StepNo > 0 {
+		if failedPath := t.barrier.failedRule(call.RunID, call.StepNo, projectID); failedPath != "" {
+			resolvedTarget := tools.TargetPrefixWorkspace + relPath
+			msg := fmt.Sprintf(
+				"%v: deliverable %s deferred because prerequisite rule/ledger update %s failed validation in the same step; fix and commit %s first, then submit the deliverable draft in the next step",
+				guard.ErrValidationFailed,
+				relPath,
+				failedPath,
+				failedPath,
+			)
+			return rmErrorResult("validation_failed", resolvedTarget, relPath, msg), nil
+		}
+	}
+
+	res, err := t.inner.Execute(ctx, call)
+	if (err != nil || res.IsError) && isRule && call.RunID != "" && call.StepNo > 0 {
+		t.barrier.recordFailure(call.RunID, call.StepNo, projectID, relPath)
+	}
+	return res, err
+}
+
+func extractProjectMutationRole(rawInput json.RawMessage) (relPath, projectID string, isRule, isDeliverable bool) {
+	trimmed := bytes.TrimSpace(rawInput)
+	if len(trimmed) == 0 {
+		return "", "", false, false
+	}
+	var in policyPathInput
+	if err := json.Unmarshal(trimmed, &in); err != nil || in.Path == nil {
+		return "", "", false, false
+	}
+	norm, err := NormalizeVisibleRelPath(*in.Path, false)
+	if err != nil {
+		return "", "", false, false
+	}
+	parts := strings.Split(norm, "/")
+	if len(parts) < 3 || parts[0] != "projects" || parts[1] == "" {
+		return norm, "", false, false
+	}
+	pid := parts[1]
+	if len(parts) == 3 && (parts[2] == "project.json" || parts[2] == "people.json" || parts[2] == "AGENT.md") {
+		return norm, pid, true, false
+	}
+	if len(parts) >= 4 && parts[2] == "deliverables" {
+		return norm, pid, false, true
+	}
+	return norm, pid, false, false
 }
 
 // NewGuardPolicyHook constructs a pre-execution PolicyHook that blocks unauthorized tools,

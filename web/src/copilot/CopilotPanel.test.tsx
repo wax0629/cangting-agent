@@ -993,6 +993,11 @@ describe('CopilotPanel integration', () => {
     const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).not.toBeNull();
     expect(copilot.textContent).toContain('503 model_unavailable');
+    expect(copilot.textContent).toContain('服务暂未配置模型凭证');
+    const capsuleOn503 = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(capsuleOn503.disabled).toBe(true);
 
     // Submitting while backend returns 503 displays readable error card and keeps unsent text.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
@@ -1675,8 +1680,14 @@ describe('CopilotPanel integration', () => {
     expect(loadWarn).not.toBeNull();
     expect(copilot.textContent).not.toContain('503 model_unavailable');
     expect(copilot.textContent).not.toContain('未检测到可用模型凭证');
+    expect(copilot.textContent).not.toContain('服务暂未配置模型凭证');
 
-    // User can still submit directly and transition to running without contradictory 503 notice.
+    const capsuleOn502 = copilot.querySelector(
+      '[data-testid="quick-capsule-sync-sources"]'
+    ) as HTMLButtonElement;
+    expect(capsuleOn502.disabled).toBe(false);
+
+    // User can still submit directly and transition to running without contradictory 503 or unconfigured-key notice.
     const textarea = copilot.querySelector('textarea') as HTMLTextAreaElement;
     await act(async () => {
       setTextareaValue(textarea, '请整理下一步行动');
@@ -1690,5 +1701,6 @@ describe('CopilotPanel integration', () => {
     await flushUi(30);
     expect(submitRequests).toHaveLength(1);
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).toBeNull();
+    expect(copilot.textContent).not.toContain('服务暂未配置模型凭证');
   });
 });

@@ -1396,3 +1396,116 @@ func svcTestMustMarshalJSON(t *testing.T, v any) string {
 	}
 	return string(raw)
 }
+
+func TestServiceSameStepFailedRuleDefersDeliverable(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	mgr, err := workspace.New(dir)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+
+	people, err := mgr.ReadPeople("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadPeople: %v", err)
+	}
+	badPeople := people
+	badPeople.People = slices.Clone(people.People)
+	badQiu := badPeople.People[0]
+	badQiu.Boundaries = append(slices.Clone(badQiu.Boundaries), workspace.RuleItem{
+		ID:      "rule-qiu-new-redline",
+		Level:   workspace.RuleLevelRedline,
+		Content: "严禁承诺本周五前直发初版清单",
+		Evidence: []workspace.EvidenceRef{
+			{SourcePath: "sources/01-visit-notes.md", Quote: "这段原话在原始资料里根本不存在"},
+		},
+	})
+	badPeople.People[0] = badQiu
+	badPeopleJSON, err := json.MarshalIndent(badPeople, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent badPeople: %v", err)
+	}
+
+	const draftRelPath = "projects/CT-26114/deliverables/person-qiu/premature-draft.md"
+	rawBadPeopleArg, _ := json.Marshal(map[string]any{
+		"path":    "projects/CT-26114/people.json",
+		"content": string(badPeopleJSON),
+	})
+	rawDraftArg, _ := json.Marshal(map[string]any{
+		"path":    draftRelPath,
+		"content": "# 待发草稿\n\n本周五前直发初版清单。\n",
+	})
+
+	mainReplay := model.NewReplayProvider([]model.ReplayTurn{
+		{
+			Events: []model.StreamEvent{
+				{Type: model.StreamEventToolUseStart, ToolUseID: "tc_bad_people", ToolName: "write"},
+				{Type: model.StreamEventToolUseDelta, ToolUseID: "tc_bad_people", Delta: string(rawBadPeopleArg)},
+				{Type: model.StreamEventToolUseEnd, ToolUseID: "tc_bad_people", ToolName: "write", ToolInput: rawBadPeopleArg},
+				{Type: model.StreamEventToolUseStart, ToolUseID: "tc_premature_draft", ToolName: "write"},
+				{Type: model.StreamEventToolUseDelta, ToolUseID: "tc_premature_draft", Delta: string(rawDraftArg)},
+				{Type: model.StreamEventToolUseEnd, ToolUseID: "tc_premature_draft", ToolName: "write", ToolInput: rawDraftArg},
+				{Type: model.StreamEventDone, StopReason: model.StopReasonToolUse},
+			},
+		},
+		svcTestTextTurn("检测到人物边界原话核对失败，草稿已自动延后提交。"),
+	}, model.WithReplayName("gemini"))
+
+	var firewallCalls int
+	reviewer := guard.ReviewerFunc(func(context.Context, guard.FirewallReviewInput) (guard.FirewallVerdict, error) {
+		firewallCalls++
+		return guard.FirewallVerdict{Passed: true}, nil
+	})
+
+	ctx := context.Background()
+	svc, err := NewService(ctx, Config{
+		DataDir:          dir,
+		DisableEnv:       true,
+		DefaultModel:     DefaultGeminiModelRef,
+		Providers:        map[string]model.Provider{ProviderIDGemini: mainReplay},
+		FirewallReviewer: reviewer,
+		PollInterval:     10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	sub, err := svc.Events().Subscribe(ctx, core.SubscribeOptions{BufferSize: 128})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	submitted, err := svc.SubmitPrompt(ctx, PromptRequest{
+		ProjectID:      "CT-26114",
+		Prompt:         "追加红线并起草回复",
+		IdempotencyKey: "same-step-rule-barrier",
+	})
+	if err != nil {
+		t.Fatalf("SubmitPrompt: %v", err)
+	}
+	svcTestWaitEvent(t, sub, func(ev core.Event) bool {
+		return ev.Type == core.EventRunFinished && ev.SessionID == submitted.SessionID
+	})
+
+	if firewallCalls != 0 {
+		t.Fatalf("firewallCalls = %d, want 0 when same-step prerequisite rule mutation failed", firewallCalls)
+	}
+	absDraft, err := mgr.ResolvePath(draftRelPath)
+	if err != nil {
+		t.Fatalf("ResolvePath: %v", err)
+	}
+	if _, statErr := os.Stat(absDraft); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected deferred draft not to exist on disk, statErr=%v", statErr)
+	}
+	audits, err := mgr.ReadAudits("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadAudits: %v", err)
+	}
+	if _, stamped := audits.Records["deliverables/person-qiu/premature-draft.md"]; stamped {
+		t.Fatal("expected no audit stamp for deferred premature draft")
+	}
+}

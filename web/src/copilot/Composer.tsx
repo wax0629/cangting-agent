@@ -15,7 +15,7 @@ export const QUICK_PROMPT_CAPSULES: readonly QuickPromptCapsule[] = [
     id: 'sync-sources',
     label: '梳理最新资料并同步看板',
     prompt:
-      '请按增量最小改动原则梳理本项目最新补充的原始资料：对照当前简报仅读取新资料及受影响的文件，用 edit 局部同步必要的项目卡变更、人物档案、推进看板与相关交付草稿，并简要说明本次关键变化。',
+      '请按增量最小改动原则梳理本项目最新补充或更新的原始资料：对照当前简报仅读取变动资料及受影响的文件，用 edit 局部同步必要的项目卡变更、人物档案与推进看板（若涉及守则、人物边界或项目记忆更新，先确认台账落盘成功再更新相关交付草稿），并简要说明本次关键变化。',
   },
   {
     id: 'triage-priorities',
@@ -38,6 +38,8 @@ export interface ComposerProps {
   onAbort: () => Promise<void>;
   models: ModelInfo[];
   modelsLoading: boolean;
+  isModelUnavailable: boolean;
+  hasModelLoadError: boolean;
   isRunning: boolean;
   sending: boolean;
   aborting: boolean;
@@ -51,6 +53,8 @@ export function Composer({
   onAbort,
   models,
   modelsLoading,
+  isModelUnavailable,
+  hasModelLoadError,
   isRunning,
   sending,
   aborting,
@@ -58,9 +62,15 @@ export function Composer({
 }: ComposerProps) {
   const isBusyMutating = sending || isRunning;
   const canSendInput = Boolean(input.trim()) && !disabled && !isBusyMutating;
-  const canUseCapsules = !disabled && !isBusyMutating && models.length > 0;
-  const footerHint =
-    !modelsLoading && models.length === 0
+  const canUseCapsules =
+    !disabled &&
+    !isBusyMutating &&
+    !modelsLoading &&
+    !isModelUnavailable &&
+    (models.length > 0 || hasModelLoadError);
+  const footerHint = modelsLoading
+    ? '正在加载模型状态…'
+    : isModelUnavailable
       ? '服务暂未配置模型凭证'
       : 'Enter 发送 · Shift+Enter 换行';
 

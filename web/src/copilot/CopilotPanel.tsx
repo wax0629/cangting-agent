@@ -304,6 +304,8 @@ export function CopilotPanel() {
         onAbort={handleAbort}
         models={models}
         modelsLoading={modelsLoading}
+        isModelUnavailable={isConfirmedModelUnavailable}
+        hasModelLoadError={showModelsLoadWarning}
         isRunning={isRunning}
         sending={sending}
         aborting={aborting}

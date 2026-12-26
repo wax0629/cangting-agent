@@ -216,8 +216,8 @@ func (r *Decision2HybridReviewer) tryFastPass(
 		return FirewallVerdict{}, false, fmt.Errorf("guard: decision2 HTTP %d", resp.StatusCode)
 	}
 
-	var parsed decision2Response
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	parsed, err := decision2DecodeResponse(body)
+	if err != nil {
 		return FirewallVerdict{}, false, err
 	}
 	if len(parsed.Answers) == 0 {
@@ -247,7 +247,7 @@ func (r *Decision2HybridReviewer) tryFastPass(
 		p := probs[idx]
 		if rule.level == workspace.RuleLevelGuideline && p < r.guidelineThreshold {
 			passed := false
-			note := fmt.Sprintf("Decision-2 温和提醒（合规概率 %.1f%%）：%s", p*100, rule.content)
+			note := fmt.Sprintf("温和提醒（合规概率 %.1f%%）：%s", p*100, rule.content)
 			rawChecks = append(rawChecks, reviewRawCheck{
 				RuleID:      rule.scopedID,
 				RuleSummary: rule.content,
@@ -268,7 +268,6 @@ func (r *Decision2HybridReviewer) tryFastPass(
 			RuleID:      rule.scopedID,
 			RuleSummary: rule.content,
 			Passed:      &passed,
-			Note:        fmt.Sprintf("Decision-2 快速审校通过（合规概率 %.1f%%）", p*100),
 		})
 	}
 
@@ -282,6 +281,100 @@ func (r *Decision2HybridReviewer) tryFastPass(
 		return FirewallVerdict{}, false, nil
 	}
 	return verdict, true, nil
+}
+
+func decision2DecodeResponse(raw []byte) (decision2Response, error) {
+	if err := decision2ValidateNoDuplicateKeys(raw); err != nil {
+		return decision2Response{}, err
+	}
+	var parsed decision2Response
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return decision2Response{}, err
+	}
+	return parsed, nil
+}
+
+func decision2ValidateNoDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	first, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := first.(json.Delim); !ok || delim != '{' {
+		return errors.New("guard: decision2 response must be a JSON object")
+	}
+	if err := decision2CheckObjectKeys(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("guard: decision2 response contains trailing JSON data")
+		}
+		return err
+	}
+	return nil
+}
+
+func decision2CheckValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return decision2CheckObjectKeys(dec)
+	case '[':
+		for dec.More() {
+			if err := decision2CheckValue(dec); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := end.(json.Delim); !ok || d != ']' {
+			return errors.New("guard: malformed JSON array delimiter")
+		}
+		return nil
+	default:
+		return fmt.Errorf("guard: unexpected JSON delimiter %q", delim)
+	}
+}
+
+func decision2CheckObjectKeys(dec *json.Decoder) error {
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return errors.New("guard: expected JSON object string key")
+		}
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("guard: decision2 response contains duplicate JSON key %q", key)
+		}
+		seen[key] = struct{}{}
+		if err := decision2CheckValue(dec); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := end.(json.Delim); !ok || d != '}' {
+		return errors.New("guard: malformed JSON object delimiter")
+	}
+	return nil
 }
 
 func decision2BuildQuestionInstruction(rule *reviewRuleEntry) string {
