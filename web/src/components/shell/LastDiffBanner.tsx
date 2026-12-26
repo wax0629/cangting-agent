@@ -74,20 +74,20 @@ export function LastDiffBanner() {
   return (
     <section
       data-testid="last-diff-banner"
-      className="shrink-0 border-b border-blue-200/80 bg-blue-50/60 px-4 py-2 text-xs"
+      className="shrink-0 border-b border-border/80 bg-muted/45 px-4 py-2 text-xs"
     >
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-blue-950 hover:text-blue-700 cursor-pointer"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-foreground hover:text-foreground/80 cursor-pointer"
         >
-          <Sparkles className="size-3.5 shrink-0 text-blue-600" />
-          <span className="font-semibold shrink-0">最近同步变更</span>
-          <span className="truncate text-blue-800/90">{summaryParts.join(' · ')}</span>
+          <Sparkles className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-medium shrink-0">最近同步变更</span>
+          <span className="truncate text-muted-foreground">{summaryParts.join(' · ')}</span>
           {diff.computed_at && (
-            <span className="hidden sm:inline text-[11px] text-blue-700/70 tabular-nums shrink-0">
+            <span className="hidden sm:inline text-[11px] text-muted-foreground/75 tabular-nums shrink-0">
               {formatTimestamp(diff.computed_at)}
             </span>
           )}
@@ -97,7 +97,7 @@ export function LastDiffBanner() {
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-label={expanded ? '收起变更明细' : '展开变更明细'}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100/80 cursor-pointer"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
         >
           <span>{expanded ? '收起' : '明细'}</span>
           {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
@@ -107,25 +107,25 @@ export function LastDiffBanner() {
       {expanded && (
         <div
           data-testid="last-diff-details"
-          className="mt-2.5 grid max-h-[34vh] gap-2 overflow-y-auto border-t border-blue-200/70 pt-2.5 pr-1 sm:grid-cols-2 workbench-scroll"
+          className="mt-2.5 grid max-h-[34vh] gap-2 overflow-y-auto border-t border-border/70 pt-2.5 pr-1 sm:grid-cols-2 workbench-scroll"
         >
           {diff.board_transitions.length > 0 && (
-            <div className="rounded-md border border-blue-200/70 bg-white/90 p-2.5 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700">看板事项变化</div>
+            <div className="rounded-md border border-border/80 bg-white p-2.5 space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">看板事项变化</div>
               <ul className="space-y-1">
                 {diff.board_transitions.map((tr) => (
                   <li key={`${tr.item_id}-${tr.to_column}`} className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => openSidePeek({ kind: 'board_item', itemId: tr.item_id })}
-                      className="truncate text-left text-xs text-slate-800 hover:text-brand hover:underline cursor-pointer"
+                      className="min-w-0 truncate text-left text-xs text-foreground hover:underline cursor-pointer"
                     >
                       {tr.title}
                     </button>
                     <span className="inline-flex items-center gap-1 shrink-0 text-[11px] text-muted-foreground">
                       <span>{columnLabel[tr.from_column]}</span>
                       <ArrowRight className="size-3" />
-                      <Badge variant="info" className="px-1.5 py-0 text-[10px]">
+                      <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
                         {columnLabel[tr.to_column]}
                       </Badge>
                     </span>
@@ -136,17 +136,17 @@ export function LastDiffBanner() {
           )}
 
           {diff.deliverables_updated.length > 0 && (
-            <div className="rounded-md border border-blue-200/70 bg-white/90 p-2.5 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700">更新的交付草稿</div>
+            <div className="rounded-md border border-border/80 bg-white p-2.5 space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">更新的交付草稿</div>
               <ul className="space-y-1">
                 {diff.deliverables_updated.map((relPath) => (
                   <li key={relPath}>
                     <button
                       type="button"
                       onClick={() => openSidePeek({ kind: 'deliverable', path: relPath })}
-                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-brand hover:underline cursor-pointer"
+                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-foreground hover:underline cursor-pointer"
                     >
-                      <FileCheck2 className="size-3.5 shrink-0" />
+                      <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="truncate font-mono">{pathBasename(relPath)}</span>
                     </button>
                   </li>
@@ -156,17 +156,17 @@ export function LastDiffBanner() {
           )}
 
           {diff.sources_changed.length > 0 && (
-            <div className="rounded-md border border-blue-200/70 bg-white/90 p-2.5 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700">资料库新增/变更</div>
+            <div className="rounded-md border border-border/80 bg-white p-2.5 space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">资料库新增/变更</div>
               <ul className="space-y-1">
                 {diff.sources_changed.map((relPath) => (
                   <li key={relPath}>
                     <button
                       type="button"
                       onClick={() => openSidePeek({ kind: 'evidence', sourcePath: relPath })}
-                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-slate-700 hover:text-brand hover:underline cursor-pointer"
+                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-foreground hover:underline cursor-pointer"
                     >
-                      <FilePlus2 className="size-3.5 shrink-0" />
+                      <FilePlus2 className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="truncate font-mono">{pathBasename(relPath)}</span>
                     </button>
                   </li>
@@ -178,14 +178,14 @@ export function LastDiffBanner() {
           {(diff.card_updates_added.length > 0 ||
             diff.people_changed.length > 0 ||
             diff.agent_md_changed) && (
-            <div className="rounded-md border border-blue-200/70 bg-white/90 p-2.5 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700">结构化档案更新</div>
+            <div className="rounded-md border border-border/80 bg-white p-2.5 space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">结构化档案更新</div>
               <div className="flex flex-wrap gap-1.5">
                 {diff.card_updates_added.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveView('card')}
-                    className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
                   >
                     查看 {diff.card_updates_added.length} 项项目卡更新
                   </button>
@@ -194,7 +194,7 @@ export function LastDiffBanner() {
                   <button
                     type="button"
                     onClick={() => setActiveView('people')}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
                   >
                     <Users className="size-3" />
                     {diff.people_changed.length} 位人物档案更新
@@ -204,7 +204,7 @@ export function LastDiffBanner() {
                   <button
                     type="button"
                     onClick={() => openSidePeek({ kind: 'agent_md' })}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
                   >
                     查看 AGENT.md
                   </button>

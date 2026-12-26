@@ -307,7 +307,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
                 disabled={deleting}
               >
                 <Pencil className="size-3.5" />
-                编辑源码
+                编辑
               </Button>
             )}
 
@@ -333,7 +333,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         {confirmDelete && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-900">
             <span>
-              确认删除原始资料「{pathBasename(path)}」？若仍有项目卡/人物/看板引用原话，将被后端防断链拦截。
+              确认删除原始资料「{pathBasename(path)}」？若仍有项目卡、人物或看板引用其中的原话，将保留该资料以防记录失效。
             </span>
             <div className="flex items-center gap-1.5">
               <Button
@@ -549,20 +549,20 @@ export function DocsView() {
       {/* Left Document Tree */}
       <aside
         data-testid="docs-tree"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border bg-surface md:max-h-none md:w-68 md:border-b-0 md:border-r"
+        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border/80 bg-muted/25 md:max-h-none md:w-64 md:border-b-0 md:border-r"
       >
         <div className="flex-1 space-y-4 overflow-y-auto p-3 workbench-scroll">
           {/* Sources group */}
           <section className="space-y-1.5">
             <div className="flex items-center justify-between gap-1 px-1">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
                 <FolderOpen className="size-3.5" />
                 原始资料 ({projectDetail.sources.length})
               </span>
               <button
                 type="button"
                 onClick={() => setAddSourceModalOpen(true)}
-                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-soft cursor-pointer"
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
               >
                 <Plus className="size-3" />
                 添加资料
@@ -585,12 +585,12 @@ export function DocsView() {
                       className={cn(
                         'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
                         active
-                          ? 'bg-brand-soft font-medium text-brand'
-                          : 'text-foreground hover:bg-accent'
+                          ? 'bg-accent font-medium text-foreground'
+                          : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
                       )}
                     >
                       <span className="inline-flex min-w-0 items-center gap-1.5">
-                        <FileText className="size-3.5 shrink-0 opacity-75" />
+                        <FileText className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="truncate">{pathBasename(entry.rel_path)}</span>
                       </span>
                       <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
@@ -604,9 +604,9 @@ export function DocsView() {
           </section>
 
           {/* Deliverables grouped by person */}
-          <section className="space-y-2 border-t border-border/80 pt-3">
+          <section className="space-y-2 border-t border-border/70 pt-3">
             <div className="flex items-center justify-between gap-1 px-1">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
                 <FileCheck2 className="size-3.5" />
                 交付草稿 ({projectDetail.deliverables.length})
               </span>
@@ -663,12 +663,12 @@ export function DocsView() {
                               className={cn(
                                 'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
                                 active
-                                  ? 'bg-brand-soft font-medium text-brand'
-                                  : 'text-foreground hover:bg-accent'
+                                  ? 'bg-accent font-medium text-foreground'
+                                  : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
                               )}
                             >
                               <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <FileCheck2 className="size-3.5 shrink-0 opacity-75" />
+                                <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
                                 <span className="truncate">{pathBasename(entry.rel_path)}</span>
                               </span>
                               <AuditStatusDot audit={audit} />

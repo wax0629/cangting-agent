@@ -237,8 +237,7 @@ export function AddSourceModal() {
         <DialogHeader>
           <DialogTitle>添加新资料</DialogTitle>
           <DialogDescription>
-            保存纯 Markdown 原始材料到 {activeDetail?.project.id ?? '当前项目'} 的 sources/
-            目录（不含 YAML 头），可粘贴文本或拖入本地 .md / .txt 文件。
+            为 {activeDetail?.project.id ?? '当前项目'} 添加新的拜访纪要、聊天记录或客户材料，支持直接粘贴文本或拖入本地 .md / .txt 文件。
           </DialogDescription>
         </DialogHeader>
 

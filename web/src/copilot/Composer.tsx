@@ -99,7 +99,7 @@ export function Composer({
     !disabled && !isBusyMutating && !modelsLoading && models.length > 0;
 
   return (
-    <div className="shrink-0 border-t border-border bg-muted/20 px-3 py-2.5 space-y-2">
+    <div className="shrink-0 border-t border-border/80 bg-white px-3 py-2.5 space-y-2">
       <div
         data-testid="copilot-quick-capsules"
         className="flex flex-wrap gap-1.5"
@@ -113,40 +113,41 @@ export function Composer({
             disabled={!canUseCapsules}
             onClick={() => void onSend(capsule.prompt, { clearInput: false })}
             className={cn(
-              'inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors',
+              'inline-flex max-w-full items-center gap-1 rounded-full border border-border/90 bg-white px-2.5 py-1 text-[11px] font-medium text-foreground/80 transition-colors',
               canUseCapsules
-                ? 'hover:border-blue-300 hover:bg-brand-soft hover:text-brand cursor-pointer'
+                ? 'hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer'
                 : 'opacity-50 cursor-not-allowed'
             )}
           >
-            <Sparkles className="size-2.5 shrink-0 text-brand/80" />
+            <Sparkles className="size-2.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{capsule.label}</span>
           </button>
         ))}
       </div>
 
-      <Textarea
-        value={input}
-        onChange={(e) => onInputChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (
-            e.key === 'Enter' &&
-            !e.shiftKey &&
-            !e.nativeEvent.isComposing
-          ) {
-            e.preventDefault();
-            if (canSendInput) {
-              void onSend(input, { clearInput: true });
+      <div className="rounded-xl border border-border bg-white shadow-2xs focus-within:border-foreground/30">
+        <Textarea
+          value={input}
+          onChange={(e) => onInputChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === 'Enter' &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              if (canSendInput) {
+                void onSend(input, { clearInput: true });
+              }
             }
-          }
-        }}
-        rows={2}
-        disabled={disabled}
-        placeholder="输入业务问题、粘贴客户最新微信，或让助手起草话术…（Enter 发送，Shift+Enter 换行）"
-        className="min-h-14 max-h-36 resize-none bg-surface text-xs"
-      />
+          }}
+          rows={2}
+          disabled={disabled}
+          placeholder="输入业务问题、粘贴客户最新微信，或让助手起草话术…（Enter 发送，Shift+Enter 换行）"
+          className="min-h-14 max-h-36 resize-none border-0 bg-transparent px-3 pt-2.5 text-xs shadow-none focus-visible:border-0 focus-visible:ring-0"
+        />
 
-      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -258,6 +259,7 @@ export function Composer({
             <span>发送</span>
           </Button>
         )}
+        </div>
       </div>
     </div>
   );

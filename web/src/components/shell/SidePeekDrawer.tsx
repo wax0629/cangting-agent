@@ -3,9 +3,19 @@ import { BookOpen, Brain, CheckSquare, FileCheck2, Quote, X } from 'lucide-react
 import { pathBasename } from '../../lib/utils';
 import { useWorkbench, type SidePeekTarget } from '../../store/WorkbenchContext';
 import { BoardItemPeekPanel, DeliverablePeekPanel } from '../../views';
-import { Button } from '../ui/button';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../ui';
 import { MarkdownDocPeek } from './MarkdownDocPeek';
 import { SourceQuoteViewer } from './SourceQuoteViewer';
+
+function isModalDocPeek(target: SidePeekTarget | null): target is { kind: 'company_manual' } | { kind: 'agent_md' } {
+  return target?.kind === 'company_manual' || target?.kind === 'agent_md';
+}
 
 function getPeekHeader(target: SidePeekTarget): {
   title: string;
@@ -23,19 +33,19 @@ function getPeekHeader(target: SidePeekTarget): {
       return {
         title: '交付草稿审校',
         subtitle: target.path,
-        icon: <FileCheck2 className="size-3.5 text-brand" />,
+        icon: <FileCheck2 className="size-3.5 text-foreground/80" />,
       };
     case 'company_manual':
       return {
         title: '沧汀产品与业务手册',
         subtitle: 'company/product-manual.md',
-        icon: <BookOpen className="size-3.5 text-blue-600" />,
+        icon: <BookOpen className="size-3.5 text-foreground/80" />,
       };
     case 'agent_md':
       return {
         title: '项目记忆与守则',
         subtitle: 'AGENT.md',
-        icon: <Brain className="size-3.5 text-indigo-600" />,
+        icon: <Brain className="size-3.5 text-foreground/80" />,
       };
     case 'board_item':
       return {
@@ -47,8 +57,10 @@ function getPeekHeader(target: SidePeekTarget): {
 }
 
 /**
- * Non-squeezing Side Peek overlay anchored strictly inside Column 2 (`CenterWorkspaceShell`).
- * Underlying main canvas width never shrinks, and Column 3 (`RightCopilot`) is never covered.
+ * Renders long-form standalone documents (`company_manual` / `agent_md`) in a spacious
+ * centered modal dialog, while keeping contextual side-by-side panels (`evidence` /
+ * `deliverable` / `board_item`) as a non-squeezing Side Peek drawer inside Column 2
+ * with click-outside dismissal.
  */
 export function SidePeekDrawer() {
   const {
@@ -60,12 +72,29 @@ export function SidePeekDrawer() {
     createProjectModalOpen,
     addSourceModalOpen,
     resetDialogOpen,
+    pushToast,
   } = useWorkbench();
 
+  const [docDirty, setDocDirty] = React.useState(false);
+
   const hasOpenModal = createProjectModalOpen || addSourceModalOpen || resetDialogOpen;
+  const isDocModal = isModalDocPeek(sidePeek);
+  const peekKind = sidePeek?.kind ?? null;
 
   React.useEffect(() => {
-    if (!sidePeek) return;
+    setDocDirty(false);
+  }, [peekKind]);
+
+  const warnUnsavedDocEdit = React.useCallback(() => {
+    pushToast({
+      tone: 'warning',
+      title: '当前有未保存的修改',
+      description: '请先点击「保存」或「取消」退出编辑后再关闭窗口。',
+    });
+  }, [pushToast]);
+
+  React.useEffect(() => {
+    if (!sidePeek || isDocModal) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // Respect top-layer modals: Radix consumes Escape via preventDefault() before the event bubbles to window.
@@ -83,7 +112,7 @@ export function SidePeekDrawer() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sidePeek, hasOpenModal, closeSidePeek]);
+  }, [sidePeek, isDocModal, hasOpenModal, closeSidePeek]);
 
   if (!sidePeek) {
     return null;
@@ -91,70 +120,146 @@ export function SidePeekDrawer() {
 
   const header = getPeekHeader(sidePeek);
 
-  return (
-    <aside
-      role="complementary"
-      aria-label={header.title}
-      data-testid="side-peek-drawer"
-      data-peek-kind={sidePeek.kind}
-      className="absolute inset-y-0 right-0 z-20 flex w-[480px] max-w-full flex-col border-l border-border bg-surface shadow-xl"
-    >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted">
-            {header.icon}
-          </div>
-          <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-foreground">
-              {header.title}
-            </div>
-            <div className="truncate font-mono text-[11px] text-muted-foreground">
-              {header.subtitle}
-            </div>
-          </div>
-        </div>
+  if (isDocModal) {
+    const handleRequestDocClose = () => {
+      if (docDirty) {
+        warnUnsavedDocEdit();
+        return;
+      }
+      closeSidePeek();
+    };
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          onClick={closeSidePeek}
-          aria-label="关闭侧边抽屉"
-          title="关闭 (ESC)"
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) handleRequestDocClose();
+        }}
+      >
+        <DialogContent
+          hideClose
+          data-testid="doc-modal-dialog"
+          data-peek-kind={sidePeek.kind}
+          onEscapeKeyDown={(event) => {
+            if (hasOpenModal) {
+              event.preventDefault();
+              return;
+            }
+            if (docDirty) {
+              event.preventDefault();
+              warnUnsavedDocEdit();
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (docDirty) {
+              event.preventDefault();
+              warnUnsavedDocEdit();
+            }
+          }}
+          className="flex h-[82vh] max-h-[82vh] w-[calc(100%-2rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
         >
-          <X className="size-4" />
-        </Button>
-      </header>
+          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+                {header.icon}
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="truncate text-sm font-semibold text-foreground">
+                  {header.title}
+                </DialogTitle>
+                <DialogDescription className="truncate font-mono text-[11px] text-muted-foreground">
+                  {header.subtitle}
+                </DialogDescription>
+              </div>
+            </div>
 
-      <div className="min-h-0 flex-1 overflow-auto workbench-scroll">
-        {sidePeek.kind === 'evidence' && selectedProjectId && (
-          <SourceQuoteViewer
-            projectId={selectedProjectId}
-            sourcePath={sidePeek.sourcePath}
-            quote={sidePeek.quote}
-            refreshVersion={refreshVersion}
-            scrollTrigger={sidePeekSeq}
-          />
-        )}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={handleRequestDocClose}
+              aria-label="关闭文档弹窗"
+              title="关闭 (ESC)"
+            >
+              <X className="size-4" />
+            </Button>
+          </header>
 
-        {sidePeek.kind === 'company_manual' && (
-          <MarkdownDocPeek mode="company_manual" projectId={selectedProjectId} />
-        )}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <MarkdownDocPeek
+              mode={sidePeek.kind}
+              projectId={selectedProjectId}
+              onDirtyChange={setDocDirty}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
-        {sidePeek.kind === 'agent_md' && (
-          <MarkdownDocPeek mode="agent_md" projectId={selectedProjectId} />
-        )}
+  return (
+    <>
+      <div
+        data-testid="side-peek-backdrop"
+        aria-hidden="true"
+        onClick={closeSidePeek}
+        className="absolute inset-0 z-10 bg-black/[0.03] transition-opacity"
+      />
+      <aside
+        role="complementary"
+        aria-label={header.title}
+        data-testid="side-peek-drawer"
+        data-peek-kind={sidePeek.kind}
+        className="absolute inset-y-0 right-0 z-20 flex w-[480px] max-w-full flex-col border-l border-border bg-white shadow-xl"
+      >
+        <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted">
+              {header.icon}
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-foreground">
+                {header.title}
+              </div>
+              <div className="truncate font-mono text-[11px] text-muted-foreground">
+                {header.subtitle}
+              </div>
+            </div>
+          </div>
 
-        {sidePeek.kind === 'deliverable' && selectedProjectId && (
-          <DeliverablePeekPanel
-            projectId={selectedProjectId}
-            path={sidePeek.path}
-          />
-        )}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={closeSidePeek}
+            aria-label="关闭侧边抽屉"
+            title="关闭 (ESC)"
+          >
+            <X className="size-4" />
+          </Button>
+        </header>
 
-        {sidePeek.kind === 'board_item' && (
-          <BoardItemPeekPanel itemId={sidePeek.itemId} />
-        )}
-      </div>
-    </aside>
+        <div className="min-h-0 flex-1 overflow-auto workbench-scroll">
+          {sidePeek.kind === 'evidence' && selectedProjectId && (
+            <SourceQuoteViewer
+              projectId={selectedProjectId}
+              sourcePath={sidePeek.sourcePath}
+              quote={sidePeek.quote}
+              refreshVersion={refreshVersion}
+              scrollTrigger={sidePeekSeq}
+            />
+          )}
+
+          {sidePeek.kind === 'deliverable' && selectedProjectId && (
+            <DeliverablePeekPanel
+              projectId={selectedProjectId}
+              path={sidePeek.path}
+            />
+          )}
+
+          {sidePeek.kind === 'board_item' && (
+            <BoardItemPeekPanel itemId={sidePeek.itemId} />
+          )}
+        </div>
+      </aside>
+    </>
   );
 }

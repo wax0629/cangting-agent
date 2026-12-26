@@ -273,19 +273,19 @@ export function CopilotPanel() {
   );
 
   return (
-    <div data-testid="copilot-panel" className="flex h-full flex-col bg-surface">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+    <div data-testid="copilot-panel" className="flex h-full flex-col bg-white">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-brand-soft text-brand">
+          <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/80">
             <Bot className="size-3.5" />
           </div>
           <span className="truncate text-xs font-semibold text-foreground">
             AI 销售助手
           </span>
           {isRunning && (
-            <Badge variant="info" className="gap-1">
-              <Loader2 className="size-2.5 animate-spin" />
-              运行中
+            <Badge variant="muted" className="gap-1">
+              <Loader2 className="size-2.5 animate-spin text-foreground/70" />
+              <span>运行中</span>
             </Badge>
           )}
         </div>

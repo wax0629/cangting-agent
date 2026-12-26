@@ -452,7 +452,7 @@ export function MessageList({
                 if (!text) return null;
                 return (
                   <div key={msg.id} data-testid="copilot-user-message" className="flex flex-col items-end gap-1">
-                    <div className="max-w-[88%] rounded-xl rounded-tr-sm bg-brand-soft border border-blue-200/70 px-3 py-2 text-xs leading-relaxed text-slate-900 whitespace-pre-wrap break-words">
+                    <div className="max-w-[88%] rounded-2xl bg-accent px-3 py-1.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">
                       {text}
                     </div>
                     {msg.created_at && (
@@ -548,7 +548,7 @@ export function MessageList({
                   {text && (
                     <div
                       data-testid="copilot-stream-draft"
-                      className="rounded-xl border border-blue-200 bg-blue-50/35 px-3 py-2.5 text-xs text-foreground"
+                      className="rounded-xl border border-border bg-muted/35 px-3 py-2.5 text-xs text-foreground"
                     >
                       <CopilotMarkdown content={text} />
                     </div>
@@ -611,7 +611,7 @@ export function MessageList({
             {isRunning &&
               visibleDrafts.length === 0 &&
               trailingActions.every((a) => a.state !== 'running' && a.state !== 'pending') && (
-                <div className="inline-flex items-center gap-2 rounded-lg border border-blue-200/70 bg-blue-50/40 px-2.5 py-1.5 text-[11.5px] text-blue-700">
+                <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
                   <Bot className="size-3.5 animate-pulse shrink-0" />
                   <span>助手正在分析项目资料与业务规则…</span>
                 </div>
