@@ -53,17 +53,20 @@ export function CenterWorkspaceShell() {
       className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xs"
     >
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5 @lg:px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {project ? (
             <>
               <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground">
                 {project.id}
               </span>
-              <span className="text-border select-none">/</span>
-              <h1 className="min-w-[88px] flex-1 truncate text-[13px] font-semibold text-foreground">
+              <span className="shrink-0 text-border select-none">/</span>
+              <h1
+                title={project.name}
+                className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground"
+              >
                 {project.name}
               </h1>
-              <span className="hidden min-w-0 max-w-[240px] shrink items-center gap-1 truncate text-xs text-muted-foreground @2xl:inline-flex">
+              <span className="hidden min-w-0 max-w-[200px] shrink items-center gap-1 truncate text-xs text-muted-foreground @3xl:inline-flex">
                 <Building2 className="size-3.5 shrink-0 opacity-70" />
                 <span className="truncate">{project.client_org}</span>
                 {project.partner_org && (
@@ -74,11 +77,11 @@ export function CenterWorkspaceShell() {
               </span>
               <Badge
                 variant="muted"
-                className="hidden shrink-0 gap-1.5 @xl:inline-flex"
+                className="hidden max-w-[190px] shrink-0 gap-1.5 @2xl:inline-flex"
                 title={`${statusLabel[project.status]} · ${project.stage}`}
               >
                 <ProjectStatusDot status={project.status} />
-                <span className="truncate">{statusLabel[project.status]} · {project.stage}</span>
+                <span className="min-w-0 truncate">{statusLabel[project.status]} · {project.stage}</span>
               </Badge>
             </>
           ) : (
@@ -99,9 +102,6 @@ export function CenterWorkspaceShell() {
           >
             <Brain className="size-3.5" />
             <span className="hidden @md:inline">项目记忆</span>
-            <span className="hidden font-mono text-[11px] text-muted-foreground/80 @xl:inline">
-              AGENT.md
-            </span>
           </Button>
 
           <Button

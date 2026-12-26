@@ -17,7 +17,7 @@ const columnLabel: Record<BoardColumn | '', string> = {
   '': '新增',
   blocked: '待核实卡点',
   todo: '待推进',
-  resolved: '已消解',
+  resolved: '已解决',
 };
 
 /** Reports whether a ProjectDiff contains at least one user-visible workspace change. */

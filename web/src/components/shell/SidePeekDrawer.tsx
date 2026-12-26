@@ -7,8 +7,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
-  DialogTitle,
 } from '../ui';
 import { MarkdownDocPeek } from './MarkdownDocPeek';
 import { SourceQuoteViewer } from './SourceQuoteViewer';
@@ -158,37 +156,17 @@ export function SidePeekDrawer() {
           }}
           className="flex h-[82vh] max-h-[82vh] w-[calc(100%-2rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
         >
-          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
-                {header.icon}
-              </div>
-              <div className="min-w-0">
-                <DialogTitle className="truncate text-sm font-semibold text-foreground">
-                  {header.title}
-                </DialogTitle>
-                <DialogDescription className="truncate font-mono text-[11px] text-muted-foreground">
-                  {header.subtitle}
-                </DialogDescription>
-              </div>
-            </div>
-
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={handleRequestDocClose}
-              aria-label="关闭文档弹窗"
-              title="关闭 (ESC)"
-            >
-              <X className="size-4" />
-            </Button>
-          </header>
-
           <div className="min-h-0 flex-1 overflow-hidden">
             <MarkdownDocPeek
               mode={sidePeek.kind}
               projectId={selectedProjectId}
               onDirtyChange={setDocDirty}
+              modalHeader={{
+                title: header.title,
+                subtitle: header.subtitle,
+                icon: header.icon,
+                onClose: handleRequestDocClose,
+              }}
             />
           </div>
         </DialogContent>

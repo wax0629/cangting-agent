@@ -428,7 +428,7 @@ export function MessageList({
         data-testid="copilot-message-list"
         className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 workbench-scroll"
       >
-        <div ref={contentRef} className="space-y-3">
+        <div ref={contentRef} className="space-y-3 pb-8">
         {!hasTimelineContent ? (
           <div className="rounded-xl border border-dashed border-border bg-muted/25 p-4 text-xs text-muted-foreground space-y-2">
             <div className="flex items-center gap-2 font-medium text-foreground">

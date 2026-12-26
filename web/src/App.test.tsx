@@ -1306,7 +1306,7 @@ describe('Workbench shell integration', () => {
       await flushUi(30);
 
       const agentMdBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('AGENT.md')
+        b.textContent?.includes('项目记忆')
       ) as HTMLButtonElement;
       await act(async () => {
         agentMdBtn.click();

@@ -45,17 +45,17 @@ export const BOARD_COLUMN_META: Record<
   blocked: {
     label: '待核实卡点',
     shortLabel: '卡点',
-    description: '缺失关键信息、待内部核定或存在外部依赖阻塞',
+    description: '还缺关键信息、待内部核定或受外部依赖卡住，暂不能直接推进',
   },
   todo: {
     label: '待推进',
     shortLabel: '待推进',
-    description: '明确可执行动作，按截止时间（DDL）推进',
+    description: '前提已具备、动作明确，可直接执行并按截止时间（DDL）推进',
   },
   resolved: {
-    label: '已消解',
-    shortLabel: '已消解',
-    description: '已被新证据澄清或经人工确认关闭',
+    label: '已解决',
+    shortLabel: '已解决',
+    description: '已完成处理，或已被新消息澄清确认无需再做',
   },
 };
 
@@ -160,14 +160,22 @@ export function describeApiConflict(
 }
 
 /** Styled REDLINE / GUIDELINE badge shared across ProjectCardView and PeopleView. */
-export function RuleLevelBadge({ level }: { level: RuleLevel }) {
+export function RuleLevelBadge({
+  level,
+  className,
+}: {
+  level: RuleLevel;
+  className?: string;
+}) {
   return level === 'redline' ? (
-    <Badge variant="redline">
+    <Badge variant="redline" className={cn('mt-0.5 shrink-0', className)}>
       <ShieldAlert className="size-3" />
-      REDLINE
+      <span>REDLINE</span>
     </Badge>
   ) : (
-    <Badge variant="secondary">GUIDELINE</Badge>
+    <Badge variant="secondary" className={cn('mt-0.5 shrink-0', className)}>
+      <span>GUIDELINE</span>
+    </Badge>
   );
 }
 

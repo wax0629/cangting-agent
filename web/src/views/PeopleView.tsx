@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
   Building2,
+  CalendarClock,
   FileCheck2,
   Lightbulb,
   Loader2,
@@ -579,7 +580,7 @@ export function PeopleView() {
       {/* Right Full Dossier Workspace */}
       <section
         data-testid="people-detail-pane"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
+        className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
       >
         {pageError && (
           <div className="shrink-0 border-b border-border/70 px-6 py-3">
@@ -608,12 +609,12 @@ export function PeopleView() {
           >
             {/* 1. Profile Header */}
             <header className="space-y-3 border-b border-border/80 pb-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex min-w-0 items-start gap-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
                   <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-semibold text-foreground">
                     {activePerson.name.slice(0, 1)}
                   </div>
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold tracking-tight text-foreground">
                         {activePerson.name}
@@ -625,10 +626,10 @@ export function PeopleView() {
                     </div>
                     <p
                       title={`${activePerson.org}${activePerson.title ? ` · ${activePerson.title}` : ''}`}
-                      className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground"
+                      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
                     >
                       <Building2 className="size-3.5 shrink-0" />
-                      <span className="truncate">
+                      <span className="min-w-0 break-words">
                         {activePerson.org}
                         {activePerson.title ? ` · ${activePerson.title}` : ''}
                       </span>
@@ -692,25 +693,19 @@ export function PeopleView() {
               )}
 
               {/* Role tips & concerns */}
-              <div className="grid grid-cols-1 gap-3 pt-1 lg:grid-cols-2">
-                <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1.5">
+              <div className="grid grid-cols-1 gap-3 pt-1 @2xl:grid-cols-2">
+                <div className="rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 space-y-1">
                   <div className="text-[11px] font-medium text-muted-foreground">
                     核心关注点 ({activePerson.concerns.length})
                   </div>
                   {activePerson.concerns.length === 0 ? (
                     <p className="text-xs text-muted-foreground">暂未记录核心关注点。</p>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5">
+                    <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground/85 break-words">
                       {activePerson.concerns.map((concern, idx) => (
-                        <span
-                          key={idx}
-                          title={concern}
-                          className="inline-flex max-w-full items-center rounded-md border border-border/80 bg-white px-2 py-0.5 text-xs text-foreground/90"
-                        >
-                          <span className="truncate">{concern}</span>
-                        </span>
+                        <li key={idx}>{concern}</li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                 </div>
 
@@ -813,9 +808,9 @@ export function PeopleView() {
                           : 'border-border/80 bg-muted/25'
                       )}
                     >
-                      <div className="flex items-start gap-2">
+                      <div className="flex min-w-0 items-start gap-2">
                         <RuleLevelBadge level={rule.level} />
-                        <span className="leading-relaxed text-foreground break-words">
+                        <span className="min-w-0 flex-1 leading-relaxed text-foreground break-words">
                           {rule.content}
                         </span>
                       </div>
@@ -831,7 +826,7 @@ export function PeopleView() {
             </section>
 
             {/* 3. Linked Board Items & Outbound Deliverables */}
-            <section className="grid grid-cols-1 gap-4 border-t border-border/80 pt-5 lg:grid-cols-2">
+            <section className="grid grid-cols-1 gap-4 border-t border-border/80 pt-5 @2xl:grid-cols-2">
               <div className="space-y-2.5 min-w-0">
                 <h3 className="text-xs font-semibold text-foreground">
                   关联推进事项 ({activeLinkedBoardItems.length})
@@ -850,19 +845,19 @@ export function PeopleView() {
                         onClick={() =>
                           openSidePeek({ kind: 'board_item', itemId: item.id })
                         }
-                        className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-border/80 bg-white px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/35 cursor-pointer"
+                        className="flex w-full min-w-0 flex-col gap-1 rounded-lg border border-border/80 bg-white px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/35 cursor-pointer"
                       >
-                        <span className="inline-flex min-w-0 flex-1 items-center gap-2">
-                          <StatusIcon column={item.column} size={13} />
-                          <span className="truncate font-medium">{item.title}</span>
-                        </span>
-                        {item.deadline && (
-                          <span
-                            title={item.deadline}
-                            className="max-w-28 shrink-0 truncate text-[11px] text-muted-foreground tabular-nums"
-                          >
-                            {item.deadline}
+                        <div className="flex min-w-0 items-start gap-2">
+                          <StatusIcon column={item.column} size={13} className="mt-0.5 shrink-0" />
+                          <span className="min-w-0 flex-1 font-medium leading-snug break-words">
+                            {item.title}
                           </span>
+                        </div>
+                        {item.deadline && (
+                          <div className="flex min-w-0 items-center gap-1 pl-5 text-[11px] text-muted-foreground tabular-nums">
+                            <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
+                            <span className="min-w-0 truncate">DDL {item.deadline}</span>
+                          </div>
                         )}
                       </button>
                     ))}
@@ -894,7 +889,7 @@ export function PeopleView() {
                         >
                           <span className="inline-flex min-w-0 flex-1 items-center gap-2">
                             <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
-                            <span className="truncate font-medium">
+                            <span className="min-w-0 truncate font-medium">
                               {pathBasename(entry.rel_path)}
                             </span>
                           </span>

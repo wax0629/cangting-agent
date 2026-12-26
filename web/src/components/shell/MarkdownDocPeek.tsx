@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Eye, Loader2, Pencil, RefreshCw, Save } from 'lucide-react';
+import { Eye, Loader2, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
 import { Button } from '../ui/button';
+import { DialogDescription, DialogTitle } from '../ui/dialog';
 import { MarkdownContent } from '../ui/markdown';
 import { Textarea } from '../ui/textarea';
 import { Banner } from '../ui/toast';
@@ -11,6 +12,12 @@ export interface MarkdownDocPeekProps {
   mode: 'company_manual' | 'agent_md';
   projectId: string | null;
   onDirtyChange?: (dirty: boolean) => void;
+  modalHeader?: {
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    onClose: () => void;
+  };
 }
 
 /**
@@ -18,7 +25,12 @@ export interface MarkdownDocPeekProps {
  * independent of selected project) and `projects/<id>/AGENT.md` (sourced solely from the
  * active project detail snapshot to prevent stale GET races across resets).
  */
-export function MarkdownDocPeek({ mode, projectId, onDirtyChange }: MarkdownDocPeekProps) {
+export function MarkdownDocPeek({
+  mode,
+  projectId,
+  onDirtyChange,
+  modalHeader,
+}: MarkdownDocPeekProps) {
   const {
     projectDetail,
     projectLoading,
@@ -211,52 +223,84 @@ export function MarkdownDocPeek({ mode, projectId, onDirtyChange }: MarkdownDocP
     }
   };
 
+  const actionButtons = editing ? (
+    <>
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          setDraft(serverContent);
+          setEditing(false);
+          setStaleNotice(false);
+        }}
+        disabled={saving}
+      >
+        <Eye className="size-3.5" />
+        取消
+      </Button>
+      <Button
+        variant="default"
+        size="xs"
+        onClick={() => void handleSave()}
+        disabled={saving}
+      >
+        {saving ? (
+          <Loader2 className="size-3.5 animate-spin" />
+        ) : (
+          <Save className="size-3.5" />
+        )}
+        {saving ? '保存中…' : '保存'}
+      </Button>
+    </>
+  ) : (
+    <Button
+      variant="outline"
+      size="xs"
+      onClick={() => setEditing(true)}
+      disabled={loading || (mode === 'agent_md' && !projectId)}
+    >
+      <Pencil className="size-3.5" />
+      编辑
+    </Button>
+  );
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-end gap-2 border-b border-border/80 bg-muted/25 px-5 py-2">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {editing ? (
-            <>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setDraft(serverContent);
-                  setEditing(false);
-                  setStaleNotice(false);
-                }}
-                disabled={saving}
-              >
-                <Eye className="size-3.5" />
-                取消
-              </Button>
-              <Button
-                variant="default"
-                size="xs"
-                onClick={() => void handleSave()}
-                disabled={saving}
-              >
-                {saving ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  <Save className="size-3.5" />
-                )}
-                {saving ? '保存中…' : '保存'}
-              </Button>
-            </>
-          ) : (
+      {modalHeader ? (
+        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+              {modalHeader.icon}
+            </div>
+            <div className="min-w-0">
+              <DialogTitle className="truncate text-sm font-semibold text-foreground">
+                {modalHeader.title}
+              </DialogTitle>
+              <DialogDescription className="truncate font-mono text-[11px] text-muted-foreground">
+                {modalHeader.subtitle}
+              </DialogDescription>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {actionButtons}
+            <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
             <Button
-              variant="outline"
-              size="xs"
-              onClick={() => setEditing(true)}
-              disabled={loading || (mode === 'agent_md' && !projectId)}
+              variant="ghost"
+              size="icon-xs"
+              onClick={modalHeader.onClose}
+              aria-label="关闭文档弹窗"
+              title="关闭 (ESC)"
             >
-              <Pencil className="size-3.5" />
-              编辑
+              <X className="size-4" />
             </Button>
-          )}
+          </div>
+        </header>
+      ) : (
+        <div className="flex items-center justify-end gap-2 border-b border-border/80 bg-muted/25 px-5 py-2">
+          <div className="flex items-center gap-1.5 shrink-0">{actionButtons}</div>
         </div>
-      </div>
+      )}
 
       {error && (
         <div className="px-5 pt-3">
