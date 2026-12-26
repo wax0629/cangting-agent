@@ -351,7 +351,7 @@ function classifyFailure(
   if (action.state === 'BLOCKED') {
     return {
       kind: 'policy',
-      title: 'PolicyHook 权限门禁已拦截',
+      title: '权限门禁已拦截',
       badgeText: '防火墙/门禁已拦截',
     };
   }

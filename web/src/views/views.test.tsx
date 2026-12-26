@@ -785,6 +785,27 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(conflictBanner?.textContent).toContain('409');
     expect(conflictBanner?.textContent).toContain('bi-todo-early');
 
+    // Switching to another stakeholder clears the previous person's 409 error banner.
+    const selectHeBtn = container.querySelector(
+      '[data-testid="person-list-item-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectHeBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="people-conflict-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="person-card-person-he"]')).not.toBeNull();
+
+    // Filtering by role auto-selects the first matching stakeholder when current selection is filtered out.
+    const decisionFilterBtn = Array.from(
+      container.querySelectorAll('[data-testid="people-directory"] button')
+    ).find((b) => b.textContent?.includes('业主决策人')) as HTMLButtonElement;
+    await act(async () => {
+      decisionFilterBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="person-card-person-qiu"]')).not.toBeNull();
+
     const addPersonBtn = container.querySelector(
       '[data-testid="add-person-btn"]'
     ) as HTMLButtonElement;
@@ -807,7 +828,7 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       submitPersonBtn.click();
     });
     await flushUi(40);
-    expect(container.querySelector('[data-testid="people-view"]')?.textContent).toContain('吕师傅');
+    expect(container.querySelector('[data-testid="person-card-lv-shifu"]')).not.toBeNull();
     expect(state.people.people.find((p) => p.name === '吕师傅')?.id).toBe('lv-shifu');
   });
 
@@ -1026,6 +1047,14 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     await flushUi(20);
 
     await clickNavTab(container, '人物');
+    const selectHeBtn = container.querySelector(
+      '[data-testid="person-list-item-person-he"]'
+    ) as HTMLButtonElement;
+    expect(selectHeBtn).not.toBeNull();
+    await act(async () => {
+      selectHeBtn.click();
+    });
+    await flushUi(20);
     const delivPeekBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('分项粗估回复.md')
     ) as HTMLButtonElement;
@@ -1455,6 +1484,14 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     });
     await flushUi(15);
     expect(releaseFirstPeoplePut).not.toBeNull();
+
+    const selectHeBtn = container.querySelector(
+      '[data-testid="person-list-item-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectHeBtn.click();
+    });
+    await flushUi(15);
 
     const deleteHeBtn = container.querySelector(
       '[data-testid="delete-person-person-he"]'
@@ -1946,12 +1983,54 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       manualBtn.click();
     });
     await flushUi(40);
-    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
 
     await act(async () => {
       releaseBoardDelete!();
     });
     await flushUi(40);
-    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="doc-modal-dialog"]')).not.toBeNull();
+  });
+
+  it('truncates long deadline badges safely on board cards and supports switching people in master-detail split view', async () => {
+    state.board.items[0].deadline =
+      '2026-12-25 12:00 前向客户与代理同步最终水深测量基准和初步排期判断';
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const blockedCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const ddlEl = Array.from(blockedCard.querySelectorAll('span')).find((el) =>
+      el.getAttribute('title')?.startsWith('DDL 2026-12-25')
+    ) as HTMLSpanElement | undefined;
+    expect(ddlEl).toBeDefined();
+    expect(ddlEl?.className).toContain('max-w-full');
+    expect(ddlEl?.className).toContain('min-w-0');
+    expect(ddlEl?.querySelector('.truncate')).not.toBeNull();
+
+    // Switch to PeopleView and verify Master-Detail split layout & selection
+    await clickNavTab(container, '人物');
+    expect(container.querySelector('[data-testid="people-directory"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="people-detail-pane"]')).not.toBeNull();
+    // First person (邱主任) is auto-selected by default
+    expect(
+      container.querySelector('[data-testid="person-card-person-qiu"]')
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="person-card-person-he"]')).toBeNull();
+
+    // Selecting second person switches right detail pane
+    const heItem = container.querySelector(
+      '[data-testid="person-list-item-person-he"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      heItem.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="person-card-person-he"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="people-detail-pane"]')?.textContent
+    ).toContain('分项粗估回复.md');
   });
 });

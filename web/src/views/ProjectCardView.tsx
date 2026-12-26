@@ -437,14 +437,14 @@ export function ProjectCardView() {
 
   return (
     <div data-testid="project-card-view" className="mx-auto max-w-4xl space-y-4 p-4 pb-10">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground">项目卡与守则总览</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/35 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground mr-1">项目卡与守则</span>
           <Badge variant={pendingUpdatesCount > 0 ? 'warning' : 'muted'}>
-            待拍板更新 {pendingUpdatesCount}
+            待拍板 {pendingUpdatesCount}
           </Badge>
-          <Badge variant="outline">工作线 {project.workstreams.length}</Badge>
-          <Badge variant="outline">口径分歧 {project.conflicts.length}</Badge>
+          <Badge variant="muted">工作线 {project.workstreams.length}</Badge>
+          <Badge variant="muted">口径分歧 {project.conflicts.length}</Badge>
           <Badge variant="redline">
             硬红线 {project.guardrails.filter((g) => g.level === 'redline').length}
           </Badge>
@@ -455,7 +455,7 @@ export function ProjectCardView() {
           size="xs"
           onClick={() => openSidePeek({ kind: 'agent_md' })}
         >
-          <Brain className="size-3.5 text-indigo-600" />
+          <Brain className="size-3.5 text-muted-foreground" />
           查看/编辑 AGENT.md
         </Button>
       </div>
@@ -785,7 +785,7 @@ export function ProjectCardView() {
       <Card data-testid="workstreams-section">
         <CardHeader className="flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <GitBranch className="size-4 text-brand" />
+            <GitBranch className="size-4 text-muted-foreground" />
             <div>
               <CardTitle>分项工作线 ({project.workstreams.length})</CardTitle>
               <CardDescription>将复杂标的拆分为独立推进或待评估的子工作线。</CardDescription>
@@ -1177,7 +1177,7 @@ export function ProjectCardView() {
             <div>
               <CardTitle>项目硬红线与沟通准则 ({project.guardrails.length})</CardTitle>
               <CardDescription>
-                人机共管规则：人工增删改保存后，立即生效并约束对外交付件防火墙审校。
+                保存后立即生效，作为团队跟进与对外交付审校的依据。
               </CardDescription>
             </div>
           </div>

@@ -50,32 +50,35 @@ export function CenterWorkspaceShell() {
   return (
     <main
       data-testid="center-workspace-shell"
-      className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+      className="@container relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xs"
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3 @lg:px-4">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5 @lg:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {project ? (
             <>
-              <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
+              <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground">
                 {project.id}
-              </Badge>
-              <h1 className="min-w-[88px] flex-1 truncate text-sm font-semibold text-foreground">
+              </span>
+              <span className="text-border select-none">/</span>
+              <h1 className="min-w-[88px] flex-1 truncate text-[13px] font-semibold text-foreground">
                 {project.name}
               </h1>
-              <span className="hidden min-w-0 max-w-[220px] shrink items-center gap-1 truncate text-xs text-muted-foreground @2xl:inline-flex">
-                <Building2 className="size-3.5 shrink-0" />
+              <span className="hidden min-w-0 max-w-[240px] shrink items-center gap-1 truncate text-xs text-muted-foreground @2xl:inline-flex">
+                <Building2 className="size-3.5 shrink-0 opacity-70" />
                 <span className="truncate">{project.client_org}</span>
                 {project.partner_org && (
-                  <span className="truncate text-muted-foreground/80">
-                    / {project.partner_org}
+                  <span className="truncate text-muted-foreground/75">
+                    · {project.partner_org}
                   </span>
                 )}
               </span>
-              <Badge variant="info" className="hidden shrink-0 gap-1 @xl:inline-flex">
+              <Badge
+                variant="muted"
+                className="hidden shrink-0 gap-1.5 @xl:inline-flex"
+                title={`${statusLabel[project.status]} · ${project.stage}`}
+              >
                 <ProjectStatusDot status={project.status} />
-                <span>{statusLabel[project.status]}</span>
-                <span>·</span>
-                <span>{project.stage}</span>
+                <span className="truncate">{statusLabel[project.status]} · {project.stage}</span>
               </Badge>
             </>
           ) : (
@@ -87,21 +90,22 @@ export function CenterWorkspaceShell() {
 
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
-            variant="outline"
+            variant="ghost"
             size="xs"
             disabled={!project}
             onClick={() => openSidePeek({ kind: 'agent_md' })}
             title="项目记忆 AGENT.md"
+            className="text-muted-foreground hover:text-foreground"
           >
-            <Brain className="size-3.5 text-indigo-600" />
+            <Brain className="size-3.5" />
             <span className="hidden @md:inline">项目记忆</span>
-            <span className="hidden font-mono text-[11px] text-muted-foreground @xl:inline">
+            <span className="hidden font-mono text-[11px] text-muted-foreground/80 @xl:inline">
               AGENT.md
             </span>
           </Button>
 
           <Button
-            variant="brand"
+            variant="default"
             size="xs"
             disabled={!project}
             onClick={() => setAddSourceModalOpen(true)}
@@ -136,7 +140,7 @@ export function CenterWorkspaceShell() {
       >
         <div
           data-testid="center-view-canvas"
-          className="min-h-0 flex-1 overflow-auto bg-background/60 workbench-scroll"
+          className="min-h-0 flex-1 overflow-auto bg-white workbench-scroll"
         >
           {activeError && !project ? (
             <div className="mx-auto max-w-lg p-6">

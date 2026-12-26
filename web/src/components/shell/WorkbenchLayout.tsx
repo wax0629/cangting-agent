@@ -80,7 +80,7 @@ export function WorkbenchLayout() {
       >
         <LeftSidebar />
 
-        <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 overflow-hidden py-2 pr-2">
           <CenterWorkspaceShell />
 
           {rightPanelOpen && (
@@ -95,16 +95,21 @@ export function WorkbenchLayout() {
                 aria-valuenow={rightPanelWidth}
                 onPointerDown={handleResizePointerDown}
                 onKeyDown={handleResizeKeyDown}
-                className={
-                  dragging
-                    ? 'w-1 shrink-0 cursor-col-resize bg-brand/50 transition-colors'
-                    : 'w-1 shrink-0 cursor-col-resize bg-border/80 transition-colors hover:bg-brand/40 focus-visible:bg-brand/50 focus-visible:outline-none'
-                }
-              />
+                className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className={
+                    dragging
+                      ? 'h-full w-0.5 rounded-full bg-foreground/25 transition-colors'
+                      : 'h-12 w-0.5 rounded-full bg-transparent transition-all group-hover:h-full group-hover:bg-foreground/15 group-focus-visible:h-full group-focus-visible:bg-foreground/25'
+                  }
+                />
+              </div>
               <aside
                 data-testid="right-copilot-shell"
                 style={{ width: `${rightPanelWidth}px` }}
-                className="flex h-full shrink-0 flex-col overflow-hidden bg-surface"
+                className="flex h-full shrink-0 flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xs"
               >
                 <CopilotPanel />
               </aside>

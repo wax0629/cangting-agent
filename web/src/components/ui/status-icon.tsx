@@ -123,7 +123,7 @@ export function FirewallShieldBadge({
       <span
         data-firewall-state="pass"
         className={cn(
-          'inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700',
+          'inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200/80 bg-emerald-50/55 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700',
           className
         )}
       >
@@ -138,7 +138,7 @@ export function FirewallShieldBadge({
       <span
         data-firewall-state="block"
         className={cn(
-          'inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-700',
+          'inline-flex shrink-0 items-center gap-1 rounded-md border border-red-200/90 bg-red-50/70 px-1.5 py-0.5 text-[11px] font-medium text-red-700',
           className
         )}
       >
@@ -152,7 +152,7 @@ export function FirewallShieldBadge({
     <span
       data-firewall-state="unreviewed"
       className={cn(
-        'inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600',
+        'inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground',
         className
       )}
     >

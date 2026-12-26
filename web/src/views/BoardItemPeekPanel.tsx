@@ -706,54 +706,58 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
           </form>
         ) : (
           <>
-            <div className="space-y-2">
-              <h3 className="text-sm font-semibold leading-snug text-foreground">
+            <div className="space-y-2 min-w-0">
+              <h3 className="text-sm font-semibold leading-snug text-foreground break-words">
                 {item.title}
               </h3>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex min-w-0 flex-wrap gap-1.5 overflow-hidden">
                 {person && (
-                  <Badge variant="outline">
-                    <User className="size-3 text-muted-foreground" />
-                    {person.name} · {person.org}
+                  <Badge variant="outline" title={`${person.name} · ${person.org}`}>
+                    <User className="size-3 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 truncate">
+                      {person.name} · {person.org}
+                    </span>
                   </Badge>
                 )}
                 {item.deadline && (
-                  <Badge variant="warning" className="tabular-nums">
-                    <CalendarClock className="size-3" />
-                    DDL {item.deadline}
+                  <Badge variant="muted" className="tabular-nums" title={`DDL ${item.deadline}`}>
+                    <CalendarClock className="size-3 shrink-0 text-amber-600/80" />
+                    <span className="min-w-0 truncate">DDL {item.deadline}</span>
                   </Badge>
                 )}
               </div>
-              <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+              <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground break-words">
                 {item.description}
               </p>
             </div>
 
             {item.resolution_note && (
-              <div className="rounded-md border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-950 space-y-1">
-                <div className="text-[11px] font-semibold text-emerald-800">消解说明</div>
+              <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">消解说明</div>
                 <p className="leading-relaxed whitespace-pre-wrap">{item.resolution_note}</p>
               </div>
             )}
 
             {item.cross_project && (
-              <div className="rounded-md border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950 space-y-2">
+              <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <ArrowRightLeft className="size-3.5" />
-                    跨项目事项 → {item.cross_project.target_project_id}
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                    <ArrowRightLeft className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">
+                      跨项目事项 → {item.cross_project.target_project_id}
+                    </span>
                   </span>
                   {item.cross_project.transferred && (
                     <Badge variant="success">
                       <CheckCircle2 className="size-3" />
-                      已转入
+                      <span>已转入</span>
                     </Badge>
                   )}
                 </div>
-                <p className="leading-relaxed opacity-90">{item.cross_project.reason}</p>
+                <p className="leading-relaxed text-muted-foreground">{item.cross_project.reason}</p>
                 {!item.cross_project.transferred && (
                   <Button
-                    variant="brand"
+                    variant="default"
                     size="xs"
                     disabled={transferring}
                     onClick={() => void handleTransfer()}
@@ -774,6 +778,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 <div className="text-[11px] font-semibold text-muted-foreground">关联交付草稿</div>
                 <button
                   type="button"
+                  title={pathBasename(item.deliverable_path)}
                   onClick={() =>
                     openSidePeek({ kind: 'deliverable', path: item.deliverable_path! })
                   }
