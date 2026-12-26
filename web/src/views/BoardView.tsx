@@ -28,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
   FirewallShieldBadge,
+  getFirewallBadgeState,
   Input,
   StatusIcon,
   Textarea,
@@ -408,11 +409,20 @@ export function BoardView() {
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
+          const colCountTone =
+            colKey === 'blocked'
+              ? 'bg-amber-100/85 text-amber-800'
+              : colKey === 'todo'
+                ? 'bg-blue-100/75 text-blue-700'
+                : 'bg-emerald-100/75 text-emerald-700';
           return (
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
-              className="flex min-h-0 min-w-0 flex-col rounded-xl bg-muted/40 overflow-hidden"
+              className={cn(
+                'flex min-h-0 min-w-0 flex-col rounded-xl overflow-hidden',
+                colKey === 'resolved' ? 'bg-muted/30' : 'bg-muted/45'
+              )}
             >
               <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3.5">
                 <Tooltip>
@@ -422,7 +432,12 @@ export function BoardView() {
                       <span className="truncate text-[12.5px] font-semibold text-foreground">
                         {meta.label}
                       </span>
-                      <span className="text-xs text-muted-foreground tabular-nums">
+                      <span
+                        className={cn(
+                          'rounded-full px-1.5 py-0.25 text-[11px] font-semibold tabular-nums',
+                          colCountTone
+                        )}
+                      >
                         {items.length}
                       </span>
                     </div>
@@ -455,6 +470,9 @@ export function BoardView() {
                     const audit = item.deliverable_path
                       ? projectDetail.audits.records[item.deliverable_path]
                       : undefined;
+                    const firewallState = item.deliverable_path
+                      ? getFirewallBadgeState(audit)
+                      : null;
                     const raisedCount = item.raised_evidence?.length ?? 0;
                     const resolvedCount = item.resolved_evidence?.length ?? 0;
                     const firstEvidence =
@@ -466,9 +484,27 @@ export function BoardView() {
                     const crossTargetProject = item.cross_project
                       ? projectsById.get(item.cross_project.target_project_id)
                       : undefined;
+                    const isPendingCrossProject = Boolean(
+                      item.cross_project && !item.cross_project.transferred
+                    );
+                    const isResolved = item.column === 'resolved';
+                    const isBlocked = item.column === 'blocked';
                     const hasFooter = Boolean(
                       targetPerson || item.resolved_by_user || firstEvidence
                     );
+
+                    const deliverableToneClass =
+                      firewallState === 'block'
+                        ? 'border-red-200/95 bg-red-50/75 text-red-950 hover:border-red-300 hover:bg-red-50'
+                        : firewallState === 'unreviewed'
+                          ? 'border-amber-200/85 bg-amber-50/55 text-amber-950 hover:border-amber-300 hover:bg-amber-50/85'
+                          : 'border-sky-200/80 bg-sky-50/50 text-slate-800 hover:border-sky-300 hover:bg-sky-50/90';
+                    const deliverableIconTone =
+                      firewallState === 'block'
+                        ? 'text-red-600'
+                        : firewallState === 'unreviewed'
+                          ? 'text-amber-600'
+                          : 'text-sky-600';
 
                     return (
                       <Card
@@ -480,162 +516,200 @@ export function BoardView() {
                           if (window.getSelection()?.toString()) return;
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
-                        className="group relative min-w-0 cursor-pointer overflow-hidden rounded-lg border-border/70 bg-white shadow-2xs transition-all hover:border-foreground/20 hover:shadow-xs"
+                        className={cn(
+                          'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg shadow-2xs transition-all hover:shadow-xs',
+                          isPendingCrossProject
+                            ? 'border-indigo-200/95 bg-white ring-1 ring-indigo-100/80 hover:border-indigo-300'
+                            : isBlocked
+                              ? 'border-border/75 border-l-[3px] border-l-amber-400/90 bg-white hover:border-foreground/20 hover:border-l-amber-500'
+                              : isResolved
+                                ? 'border-border/65 bg-white/80 hover:border-foreground/20 hover:bg-white'
+                                : 'border-border/75 bg-white hover:border-foreground/20'
+                        )}
                       >
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-                        >
-                          {item.column === 'blocked' && (
-                            <button
-                              type="button"
-                              disabled={itemActionBusy}
-                              title="移入待推进"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'todo');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
-                            >
-                              <ArrowRight className="size-2.5" />
-                              <span>待推进</span>
-                            </button>
-                          )}
-                          {item.column !== 'resolved' ? (
-                            <button
-                              type="button"
-                              data-testid={`resolve-item-${item.id}`}
-                              disabled={itemActionBusy}
-                              title="标记为已解决（自动挂人工锁定）"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'resolved');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
-                            >
-                              {isBusy ? (
-                                <Loader2 className="size-2.5 animate-spin" />
-                              ) : (
-                                <Check className="size-2.5 text-emerald-600" />
-                              )}
-                              <span>已解决</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-testid={`reopen-item-${item.id}`}
-                              disabled={itemActionBusy}
-                              title="移回待推进（解除人工锁定）"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleQuickMove(item, 'todo');
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
-                            >
-                              {isBusy ? (
-                                <Loader2 className="size-2.5 animate-spin" />
-                              ) : (
-                                <RotateCcw className="size-2.5" />
-                              )}
-                              <span>移回待推进</span>
-                            </button>
-                          )}
-                        </div>
+                        {item.cross_project && (
+                          <div
+                            data-testid={`cross-project-box-${item.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className={cn(
+                              'min-w-0 border-b px-3 py-2 text-[11px] space-y-1',
+                              item.cross_project.transferred
+                                ? 'border-emerald-200/70 bg-emerald-50/55'
+                                : 'border-indigo-200/80 bg-indigo-50/85'
+                            )}
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                              <span
+                                className={cn(
+                                  'inline-flex shrink-0 items-center gap-1 font-semibold',
+                                  item.cross_project.transferred
+                                    ? 'text-emerald-800'
+                                    : 'text-indigo-800'
+                                )}
+                                title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
+                              >
+                                <ArrowRightLeft
+                                  className={cn(
+                                    'size-3 shrink-0',
+                                    item.cross_project.transferred
+                                      ? 'text-emerald-600'
+                                      : 'text-indigo-600'
+                                  )}
+                                />
+                                <span>跨项目</span>
+                              </span>
 
-                        <CardContent className="min-w-0 space-y-2 p-3">
-                          <div className="space-y-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openSidePeek({ kind: 'board_item', itemId: item.id });
-                              }}
-                              className="block w-full text-left text-[13px] font-semibold leading-snug text-foreground break-words focus:outline-none focus-visible:underline cursor-pointer"
-                            >
-                              {item.title}
-                            </button>
-
-                            <p className="line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground break-words">
-                              {item.description}
-                            </p>
-                          </div>
-
-                          {item.column === 'resolved' && item.resolution_note && (
-                            <div className="rounded-r-md border-l-2 border-emerald-500/50 bg-emerald-50/35 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
-                              <p className="line-clamp-2 break-words">
-                                <span className="font-medium text-emerald-900/80">解决说明：</span>
-                                {item.resolution_note}
-                              </p>
-                            </div>
-                          )}
-
-                          {item.cross_project && (
-                            <div
-                              data-testid={`cross-project-box-${item.id}`}
-                              className="min-w-0 rounded-md border border-border/70 bg-muted/35 px-2.5 py-2 text-[11px] space-y-1.5 overflow-hidden"
-                            >
-                              <div className="flex min-w-0 items-center justify-between gap-2">
-                                <span
-                                  className="inline-flex min-w-0 flex-1 items-center gap-1 font-medium text-foreground/90"
-                                  title={`跨项目归属：${item.cross_project.target_project_id}${crossTargetProject ? ` · ${crossTargetProject.name}` : ''}`}
+                              {!item.cross_project.transferred ? (
+                                <button
+                                  type="button"
+                                  data-testid={`transfer-item-${item.id}`}
+                                  disabled={isTransferring}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleTransfer(item);
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[10.5px] font-medium text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                                 >
-                                  <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
-                                  <span className="truncate">
-                                    跨项目：{item.cross_project.target_project_id}
-                                    {crossTargetProject ? ` · ${crossTargetProject.name}` : ''}
-                                  </span>
-                                </span>
-                                {item.cross_project.transferred && (
-                                  <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                  {isTransferring && (
+                                    <Loader2 className="size-2.5 animate-spin" />
+                                  )}
+                                  <span>转入 {item.cross_project.target_project_id}</span>
+                                </button>
+                              ) : (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Badge
+                                    variant="success"
+                                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                                  >
                                     <CheckCircle2 className="size-2.5" />
                                     <span>已转入</span>
                                   </Badge>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-muted-foreground line-clamp-2 break-words">
-                                {item.cross_project.reason}
-                              </p>
-                              <div className="flex items-center gap-1.5 pt-0.5">
-                                {!item.cross_project.transferred ? (
-                                  <Button
-                                    variant="outline"
-                                    size="xxs"
-                                    data-testid={`transfer-item-${item.id}`}
-                                    disabled={isTransferring}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleTransfer(item);
-                                    }}
-                                  >
-                                    {isTransferring ? (
-                                      <Loader2 className="size-3 animate-spin" />
-                                    ) : (
-                                      <ArrowRightLeft className="size-3" />
-                                    )}
-                                    <span>
-                                      转入 {item.cross_project.target_project_id}
-                                    </span>
-                                  </Button>
-                                ) : (
-                                  crossTargetProject && (
+                                  {crossTargetProject && (
                                     <button
                                       type="button"
+                                      title={`前往 ${item.cross_project.target_project_id} 查看`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         selectProject(item.cross_project!.target_project_id);
                                       }}
-                                      className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-foreground/80 hover:text-foreground hover:underline cursor-pointer"
+                                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-emerald-700 hover:underline cursor-pointer"
                                     >
-                                      <ExternalLink className="size-3 shrink-0" />
-                                      <span className="truncate">
-                                        前往 {item.cross_project.target_project_id} 查看
-                                      </span>
+                                      <span>前往</span>
+                                      <ExternalLink className="size-2.5 shrink-0" />
                                     </button>
-                                  )
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            {(crossTargetProject || item.cross_project.reason) && (
+                              <p
+                                title={item.cross_project.reason || crossTargetProject?.name}
+                                className={cn(
+                                  'truncate text-[10.5px] font-medium leading-snug',
+                                  item.cross_project.transferred
+                                    ? 'text-emerald-900/80'
+                                    : 'text-indigo-900/85'
                                 )}
-                              </div>
+                              >
+                                {crossTargetProject
+                                  ? `${item.cross_project.target_project_id} · ${crossTargetProject.name}`
+                                  : item.cross_project.reason}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <CardContent
+                          data-testid={`card-body-${item.id}`}
+                          className="relative min-w-0 space-y-2.5 p-3"
+                        >
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/80 bg-white/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                          >
+                            {item.column === 'blocked' && (
+                              <button
+                                type="button"
+                                disabled={itemActionBusy}
+                                title="移入待推进"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'todo');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+                              >
+                                <ArrowRight className="size-2.5" />
+                                <span>待推进</span>
+                              </button>
+                            )}
+                            {item.column !== 'resolved' ? (
+                              <button
+                                type="button"
+                                data-testid={`resolve-item-${item.id}`}
+                                disabled={itemActionBusy}
+                                title="标记为已解决（自动挂人工锁定）"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'resolved');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="size-2.5 animate-spin" />
+                                ) : (
+                                  <Check className="size-2.5 text-emerald-600" />
+                                )}
+                                <span>已解决</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`reopen-item-${item.id}`}
+                                disabled={itemActionBusy}
+                                title="移回待推进（解除人工锁定）"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickMove(item, 'todo');
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="size-2.5 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="size-2.5" />
+                                )}
+                                <span>移回待推进</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {item.deadline && (
+                            <div className="min-w-0">
+                              <span
+                                title={`DDL ${item.deadline}`}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-amber-200/90 bg-amber-50/90 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 tabular-nums"
+                              >
+                                <CalendarClock className="size-3 shrink-0 text-amber-600" />
+                                <span className="min-w-0 truncate">{item.deadline}</span>
+                              </span>
                             </div>
                           )}
+
+                          <button
+                            type="button"
+                            title={item.description || item.title}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSidePeek({ kind: 'board_item', itemId: item.id });
+                            }}
+                            className={cn(
+                              'block w-full text-left text-[13.5px] font-semibold leading-[1.42] tracking-[-0.01em] break-words focus:outline-none focus-visible:underline cursor-pointer',
+                              isResolved ? 'text-foreground/75' : 'text-foreground'
+                            )}
+                          >
+                            {item.title}
+                          </button>
 
                           {item.deliverable_path && (
                             <button
@@ -649,41 +723,49 @@ export function BoardView() {
                                   path: item.deliverable_path!,
                                 });
                               }}
-                              className="flex w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border/65 bg-muted/30 px-2 py-1.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-foreground/25 hover:bg-muted/65 cursor-pointer"
+                              className={cn(
+                                'flex w-full min-w-0 items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer',
+                                deliverableToneClass
+                              )}
                             >
                               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-                                <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
+                                <FileCheck2
+                                  className={cn('size-3.5 shrink-0', deliverableIconTone)}
+                                />
                                 <span className="min-w-0 truncate font-medium">
                                   {pathBasename(item.deliverable_path)}
                                 </span>
                               </span>
                               <FirewallShieldBadge
                                 audit={audit}
-                                compact
-                                className="border-0 bg-transparent px-0 py-0"
+                                compact={firewallState !== 'block'}
+                                className={cn(
+                                  firewallState === 'block'
+                                    ? 'px-1.5 py-0 text-[10px]'
+                                    : 'border-0 bg-transparent px-0 py-0'
+                                )}
                               />
                             </button>
                           )}
 
-                          {item.deadline && (
-                            <span
-                              title={`DDL ${item.deadline}`}
-                              className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-[11px] text-amber-800/90 tabular-nums"
-                            >
-                              <CalendarClock className="size-3 shrink-0 text-amber-600/85" />
-                              <span className="min-w-0 truncate">{item.deadline}</span>
-                            </span>
+                          {isResolved && item.resolution_note && (
+                            <div className="rounded-r-md border-l-[3px] border-emerald-500/70 bg-emerald-50/45 py-1.5 pl-2.5 pr-2 text-[11px] leading-relaxed text-muted-foreground">
+                              <p className="line-clamp-2 break-words">
+                                <span className="font-medium text-emerald-900/85">解决说明：</span>
+                                {item.resolution_note}
+                              </p>
+                            </div>
                           )}
 
                           {hasFooter && (
-                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border/50 pt-2">
-                              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                            <div className="flex min-w-0 items-center justify-between gap-1.5 pt-0.5">
+                              <div className="flex min-w-0 items-center gap-1 overflow-hidden">
                                 {targetPerson && (
                                   <span
                                     title={targetPerson.name}
-                                    className="inline-flex min-w-0 items-center gap-1 text-[11px] text-foreground/80"
+                                    className="inline-flex min-w-0 items-center gap-1 rounded-md bg-slate-100/90 px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
                                   >
-                                    <User className="size-3 shrink-0 text-muted-foreground/80" />
+                                    <User className="size-2.5 shrink-0 text-slate-500" />
                                     <span className="min-w-0 truncate">{targetPerson.name}</span>
                                   </span>
                                 )}
@@ -691,7 +773,7 @@ export function BoardView() {
                                   <span
                                     data-testid={`user-locked-${item.id}`}
                                     title="人工锁定"
-                                    className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-emerald-700"
+                                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700"
                                   >
                                     <Lock className="size-2.5 shrink-0" />
                                     <span>已锁定</span>
@@ -712,9 +794,9 @@ export function BoardView() {
                                       quote: firstEvidence.quote,
                                     });
                                   }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-amber-50/80 hover:text-amber-900 cursor-pointer"
                                 >
-                                  <Quote className="size-2.5 shrink-0 text-amber-600/75" />
+                                  <Quote className="size-2.5 shrink-0 text-amber-600/80" />
                                   <span>
                                     {totalEvidence > 1 ? `查看原话 (${totalEvidence})` : '查看原话'}
                                   </span>

@@ -2067,11 +2067,13 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(noteParagraph?.className).toContain('line-clamp-2');
     expect(noteParagraph?.parentElement?.className).not.toContain('line-clamp-2');
 
-    // Clicking card description body opens BoardItemPeekPanel
+    // Clicking card body opens BoardItemPeekPanel
     const blockedCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
-    const cardDesc = blockedCard.querySelector('p') as HTMLParagraphElement;
+    const cardBody = blockedCard.querySelector(
+      '[data-testid="card-body-bi-blocked"]'
+    ) as HTMLElement;
     await act(async () => {
-      cardDesc.click();
+      cardBody.click();
     });
     await flushUi(30);
     expect(container.querySelector('[data-testid="board-item-peek-panel"]')).not.toBeNull();
