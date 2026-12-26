@@ -521,7 +521,7 @@ export function BoardView() {
                         className={cn(
                           'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg transition-all',
                           isPendingCrossProject
-                            ? 'border-foreground/20 bg-card shadow-[0_1px_3px_rgba(0,0,0,0.05)] hover:border-foreground/35 hover:shadow-[0_3px_8px_rgba(0,0,0,0.08)]'
+                            ? 'border-red-300/85 bg-card shadow-[0_1px_3px_rgba(220,38,38,0.08)] hover:border-red-400/90 hover:shadow-[0_3px_8px_rgba(220,38,38,0.12)]'
                             : isResolved
                               ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
                               : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
@@ -535,16 +535,30 @@ export function BoardView() {
                               'min-w-0 border-b px-3 py-2 text-[11px] space-y-1',
                               item.cross_project.transferred
                                 ? 'border-border/60 bg-muted/35'
-                                : 'border-border/75 bg-muted/65'
+                                : 'border-red-200/80 bg-red-50/75'
                             )}
                           >
                             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
                               <span
-                                className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground/85"
+                                className={cn(
+                                  'inline-flex shrink-0 items-center gap-1 font-semibold',
+                                  item.cross_project.transferred
+                                    ? 'text-foreground/80'
+                                    : 'text-red-800'
+                                )}
                                 title={`跨项目归属：${crossTargetLabel}`}
                               >
-                                <ArrowRightLeft className="size-3 shrink-0 text-muted-foreground" />
-                                <span>跨项目</span>
+                                <ArrowRightLeft
+                                  className={cn(
+                                    'size-3 shrink-0',
+                                    item.cross_project.transferred
+                                      ? 'text-muted-foreground'
+                                      : 'text-red-600'
+                                  )}
+                                />
+                                <span>
+                                  {item.cross_project.transferred ? '跨项目' : '跨项目异常'}
+                                </span>
                               </span>
 
                               {!item.cross_project.transferred ? (
@@ -557,7 +571,7 @@ export function BoardView() {
                                     e.stopPropagation();
                                     void handleTransfer(item);
                                   }}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/90 bg-card px-2 py-0.5 text-[10.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary hover:bg-primary hover:text-primary-foreground disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-300/90 bg-white px-2 py-0.5 text-[10.5px] font-medium text-red-700 shadow-2xs transition-colors hover:border-red-600 hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
                                 >
                                   {isTransferring && (
                                     <Loader2 className="size-2.5 animate-spin" />
@@ -594,7 +608,12 @@ export function BoardView() {
                             {(crossTargetProject || item.cross_project.reason) && (
                               <p
                                 title={item.cross_project.reason || crossTargetProject?.name}
-                                className="truncate text-[11px] leading-snug text-muted-foreground"
+                                className={cn(
+                                  'truncate text-[11px] leading-snug',
+                                  item.cross_project.transferred
+                                    ? 'text-muted-foreground'
+                                    : 'font-medium text-red-900/75'
+                                )}
                               >
                                 {crossTargetProject
                                   ? crossTargetProject.name

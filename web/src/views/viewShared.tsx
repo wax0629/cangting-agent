@@ -12,6 +12,7 @@ import {
   Quote,
   RefreshCw,
   Save,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -34,6 +35,9 @@ import {
   FirewallShieldBadge,
   MarkdownContent,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '../components/ui';
 import { cn, formatTimestamp, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
@@ -159,7 +163,7 @@ export function describeApiConflict(
   return { title: fallbackTitle, detail };
 }
 
-/** Styled REDLINE / GUIDELINE badge shared across ProjectCardView and PeopleView. */
+/** Compact icon-only REDLINE / GUIDELINE indicator shared across ProjectCardView and PeopleView. */
 export function RuleLevelBadge({
   level,
   className,
@@ -167,15 +171,33 @@ export function RuleLevelBadge({
   level: RuleLevel;
   className?: string;
 }) {
-  return level === 'redline' ? (
-    <Badge variant="redline" className={cn('mt-0.5 shrink-0', className)}>
-      <ShieldAlert className="size-3" />
-      <span>REDLINE</span>
-    </Badge>
-  ) : (
-    <Badge variant="secondary" className={cn('mt-0.5 shrink-0', className)}>
-      <span>GUIDELINE</span>
-    </Badge>
+  const isRedline = level === 'redline';
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          data-slot="badge"
+          aria-label={isRedline ? '硬红线（REDLINE）' : '沟通准则（GUIDELINE）'}
+          className={cn(
+            'mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md cursor-default',
+            isRedline
+              ? 'bg-red-500/10 text-red-600'
+              : 'bg-muted text-muted-foreground',
+            className
+          )}
+        >
+          {isRedline ? (
+            <ShieldAlert className="size-3.5" aria-hidden="true" />
+          ) : (
+            <Shield className="size-3.5" aria-hidden="true" />
+          )}
+          <span className="sr-only">{isRedline ? 'REDLINE' : 'GUIDELINE'}</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        {isRedline ? '硬红线 · 对外沟通严禁触碰' : '沟通准则 · 建议遵循'}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -197,7 +219,7 @@ export function EvidenceTriggerList({
   if (!evidence || evidence.length === 0) return null;
 
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden', className)}>
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1 overflow-hidden', className)}>
       {evidence.map((ev, idx) => (
         <button
           key={`${ev.source_path}-${idx}`}
@@ -213,11 +235,11 @@ export function EvidenceTriggerList({
             });
           }}
           className={cn(
-            'inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/80 bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground cursor-pointer',
+            'inline-flex max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer',
             compact ? 'max-w-[200px]' : 'max-w-[320px]'
           )}
         >
-          <Quote className="size-3 shrink-0 text-amber-600/80" />
+          <Quote className="size-2.5 shrink-0 text-muted-foreground/75" />
           <span className="min-w-0 truncate">
             {evidence.length > 1 ? `${label} ${idx + 1}` : label}
             {!compact && ev.quote ? ` · ${ev.quote}` : ''}

@@ -637,9 +637,9 @@ export function DocsView() {
                   const person = bucket !== '_shared' ? peopleById.get(bucket) : undefined;
                   const groupLabel =
                     bucket === '_shared'
-                      ? '公共共享 (_shared)'
+                      ? '公共共享'
                       : person
-                        ? `${person.name} (${bucket})`
+                        ? person.name
                         : bucket;
 
                   return (

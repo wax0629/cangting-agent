@@ -509,8 +509,8 @@ export function ProjectCardView() {
                   className={cn(
                     'rounded-lg border p-3.5 space-y-2.5 transition-colors',
                     cu.status === 'pending'
-                      ? 'border-border/85 border-l-[3px] border-l-amber-500/80 bg-white'
-                      : 'border-border/75 bg-muted/20'
+                      ? 'border-amber-500/30 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)]'
+                      : 'border-border/70 bg-muted/25'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1264,10 +1264,10 @@ export function ProjectCardView() {
                   key={rule.id}
                   data-testid={`guardrail-${rule.id}`}
                   className={cn(
-                    'rounded-md border px-3.5 py-2.5 text-xs space-y-2',
+                    'rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
                     rule.level === 'redline'
-                      ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
-                      : 'border-border/80 bg-muted/20'
+                      ? 'border-border/80 bg-card hover:border-red-300/70'
+                      : 'border-border/70 bg-muted/25'
                   )}
                 >
                   {isEditing ? (
@@ -1344,7 +1344,12 @@ export function ProjectCardView() {
                           </Button>
                         </div>
                       </div>
-                      <EvidenceTriggerList evidence={rule.evidence} label="出处原话" compact />
+                      <EvidenceTriggerList
+                        evidence={rule.evidence}
+                        label="出处原话"
+                        compact
+                        className="pl-7"
+                      />
                     </>
                   )}
                 </div>

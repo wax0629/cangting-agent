@@ -621,9 +621,6 @@ export function PeopleView() {
                         {activePerson.name}
                       </h2>
                       <Badge variant={activeRoleMeta.badgeVariant}>{activeRoleMeta.label}</Badge>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {activePerson.id}
-                      </span>
                     </div>
                     <p
                       title={`${activePerson.org}${activePerson.title ? ` · ${activePerson.title}` : ''}`}
@@ -804,10 +801,10 @@ export function PeopleView() {
                     <div
                       key={rule.id}
                       className={cn(
-                        'rounded-md border px-3.5 py-2.5 text-xs space-y-1.5',
+                        'rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
                         rule.level === 'redline'
-                          ? 'border-border/80 border-l-[3px] border-l-red-500/80 bg-white'
-                          : 'border-border/80 bg-muted/20'
+                          ? 'border-border/80 bg-card hover:border-red-300/70'
+                          : 'border-border/70 bg-muted/25'
                       )}
                     >
                       <div className="flex min-w-0 items-start gap-2">
@@ -820,6 +817,7 @@ export function PeopleView() {
                         evidence={rule.evidence}
                         label="出处原话"
                         compact
+                        className="pl-7"
                       />
                     </div>
                   ))}
