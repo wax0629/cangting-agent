@@ -143,8 +143,9 @@ func (r *ModelReviewer) firewallBuildRequest(in *FirewallReviewInput, catalog *r
 				},
 			},
 		},
-		MaxTokens:   r.maxOutputTokens,
-		Temperature: &temp,
+		MaxTokens:     r.maxOutputTokens,
+		Temperature:   &temp,
+		ThinkingLevel: model.ThinkingLevelLow,
 		Metadata: map[string]string{
 			model.MetadataKeyPurpose: firewallMetadataPurpose,
 		},
