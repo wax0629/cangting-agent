@@ -1,7 +1,10 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"testing"
@@ -186,4 +189,96 @@ func TestHardeningOptimisticConcurrencyAndCardUpdateItemVersion(t *testing.T) {
 		Items: &badItems,
 	})
 	assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+}
+
+func TestHardeningTransferLockIfMatchStarAndLegacySourceUpload(t *testing.T) {
+	env := newSeededTestEnv(t)
+
+	// 1. Transfer CT-26114 cross-project item to CT-26110, then reject reassigning via PUT /board or POST /transfer.
+	const crossItemID = "bi-cross-wangtong-pier7"
+	res := env.doJSON(http.MethodPost, "/api/projects/CT-26114/board/"+crossItemID+"/transfer", server.TransferBoardItemRequest{
+		TargetProjectID: "CT-26110",
+	})
+	first := decodeBody[server.TransferBoardItemResponse](t, res, http.StatusOK)
+	if first.AlreadyApplied || first.TargetItem == nil {
+		t.Fatalf("expected initial transfer to succeed, got %+v", first)
+	}
+
+	board, err := env.mgr.ReadBoard("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+	reassigned := append([]workspace.BoardItem(nil), board.Items...)
+	for i := range reassigned {
+		if reassigned[i].ID == crossItemID {
+			cp := *reassigned[i].CrossProject
+			cp.TargetProjectID = "CT-26107"
+			cp.Transferred = false
+			reassigned[i].CrossProject = &cp
+		}
+	}
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/board", server.PutBoardRequest{
+		Items: &reassigned,
+	})
+	assertErrorEnvelope(t, res, http.StatusBadRequest, server.ErrCodeInvalidInput)
+
+	// Same-target retry returns repaired SourceItem + real TargetItem + already_applied=true.
+	res = env.doJSON(http.MethodPost, "/api/projects/CT-26114/board/"+crossItemID+"/transfer", server.TransferBoardItemRequest{
+		TargetProjectID: "CT-26110",
+	})
+	retry := decodeBody[server.TransferBoardItemResponse](t, res, http.StatusOK)
+	if !retry.AlreadyApplied || retry.TargetItem == nil || retry.SourceItem.CrossProject == nil || !retry.SourceItem.CrossProject.Transferred {
+		t.Fatalf("same-target retry should return repaired source and real target: %+v", retry)
+	}
+
+	// 2. If-Match: * rejects creating a missing document and allows updating an existing document.
+	bodyText := "# 测试文档\n\n正文内容。\n"
+	req, err := http.NewRequest(http.MethodPut, env.httpTS.URL+"/api/projects/CT-26114/docs", mustJSONReader(t, server.PutProjectDocRequest{
+		Path:    "sources/if-match-missing.md",
+		Content: &bodyText,
+	}))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", "*")
+	resp, err := env.httpTS.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do If-Match:* missing: %v", err)
+	}
+	rawResp, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	assertErrorEnvelope(t, httpResult{status: resp.StatusCode, header: resp.Header, body: rawResp}, http.StatusConflict, server.ErrCodeVersionConflict)
+
+	// 3. Uploading an unrelated new source still succeeds even if legacy board.json had a pre-existing mismatch.
+	boardWithLegacyMismatch, err := env.mgr.ReadBoard("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+	boardWithLegacyMismatch.Items = append(boardWithLegacyMismatch.Items, workspace.BoardItem{
+		ID:              "bi-legacy-mismatch",
+		Title:           "存量错绑测试",
+		Description:     "模拟升级前遗留错绑",
+		Column:          workspace.BoardColumnTodo,
+		TargetPersonID:  "person-qiu",
+		DeliverablePath: "deliverables/person-he/分项粗估与望桐表跟进回复.md",
+	})
+	if err := env.mgr.SaveBoard("CT-26114", boardWithLegacyMismatch); err != nil {
+		t.Fatalf("SaveBoard legacy mismatch: %v", err)
+	}
+	newSrc := "# 补充微信记录\n\n2026-12-27 客户补充确认现场安排。\n"
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-26114/docs", server.PutProjectDocRequest{
+		Path:    "sources/2026-12-27_补充微信.md",
+		Content: &newSrc,
+	})
+	decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+}
+
+func mustJSONReader(t *testing.T, v any) *bytes.Reader {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return bytes.NewReader(raw)
 }

@@ -504,6 +504,8 @@ func decodeStrictJSONBytes(raw []byte, dst any) error {
 	return nil
 }
 
+const expectedVersionMustExist = "*"
+
 func computeContentVersion(content string) string {
 	return workspace.ContentVersion(content)
 }
@@ -516,11 +518,27 @@ func extractExpectedVersion(r *http.Request, bodyExpected string) string {
 		return ""
 	}
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
-	if ifMatch == "" || ifMatch == "*" {
+	if ifMatch == "" {
 		return ""
+	}
+	if ifMatch == expectedVersionMustExist {
+		return expectedVersionMustExist
 	}
 	ifMatch = strings.TrimPrefix(ifMatch, "W/")
 	return strings.Trim(ifMatch, `"`)
+}
+
+func versionConditionMatches(expected, current string, exists bool) bool {
+	if expected == "" {
+		return true
+	}
+	if !exists {
+		return false
+	}
+	if expected == expectedVersionMustExist {
+		return true
+	}
+	return current == expected
 }
 
 func versionConflictResult(resource, expected, current string) apiResult {

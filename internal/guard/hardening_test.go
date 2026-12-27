@@ -29,6 +29,9 @@ func TestHardeningJSONMissingNullAndBoardWipeRejected(t *testing.T) {
 		{name: "null items wipes board", relPath: "projects/CT-26114/board.json", body: `{"items": null}`},
 		{name: "explicit empty array wipes non-empty board", relPath: "projects/CT-26114/board.json", body: `{"items": []}`},
 		{name: "null people wipes people", relPath: "projects/CT-26114/people.json", body: `{"people": null}`},
+		{name: "missing person boundaries wipes redlines", relPath: "projects/CT-26114/people.json", body: `{"people":[{"id":"p_chen","name":"陈总","org":"砚湖","role":"client_decision","concerns":[]}]}`},
+		{name: "null person boundaries wipes redlines", relPath: "projects/CT-26114/people.json", body: `{"people":[{"id":"p_chen","name":"陈总","org":"砚湖","role":"client_decision","concerns":[],"boundaries":null}]}`},
+		{name: "missing person concerns rejected", relPath: "projects/CT-26114/people.json", body: `{"people":[{"id":"p_chen","name":"陈总","org":"砚湖","role":"client_decision","boundaries":[]}]}`},
 		{name: "missing project guardrails", relPath: "projects/CT-26114/project.json", body: `{"id":"CT-26114","name":"砚湖","client_org":"水库","status":"active","stage":"摸底","summary":"摘要","workstreams":[],"card_updates":[],"conflicts":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,6 +228,18 @@ func TestHardeningGenerativeFirewallRejectsDuplicateJSONKeys(t *testing.T) {
 		{
 			name: "contradictory duplicate violations key",
 			raw:  `{"passed": true, "checks": [{"rule_id": "company:manual", "passed": true}], "violations": [{"rule_id": "company:manual", "level": "redline", "reason": "leak"}], "violations": []}`,
+		},
+		{
+			name: "case-conflicting duplicate passed key",
+			raw:  `{"passed": true, "checks": [{"rule_id": "company:manual", "passed": false, "Passed": true}], "violations": []}`,
+		},
+		{
+			name: "case-conflicting top-level passed key",
+			raw:  `{"passed": false, "Passed": true, "checks": [{"rule_id": "company:manual", "passed": true}], "violations": []}`,
+		},
+		{
+			name: "non-canonical uppercase key spelling",
+			raw:  `{"Passed": true, "checks": [{"rule_id": "company:manual", "passed": true}], "violations": []}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

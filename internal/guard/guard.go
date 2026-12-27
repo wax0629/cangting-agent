@@ -515,6 +515,7 @@ func (g *Guard) runDeliverableCommit(
 	recordCopy.Checks = slices.Clone(record.Checks)
 	return MutationResult{
 		RelPath:      target.relPath,
+		Version:      workspace.ContentVersion(snap.candidate),
 		Created:      !snap.existedBefore,
 		BytesWritten: len(snap.candidate),
 		TotalLines:   countTextLines(snap.candidate),
@@ -822,6 +823,7 @@ func (g *Guard) commitNonDeliverable(
 		}
 		return MutationResult{
 			RelPath:      target.relPath,
+			Version:      workspace.ContentVersion(candidate),
 			Created:      created,
 			BytesWritten: len(candidate),
 			TotalLines:   countTextLines(candidate),
@@ -887,7 +889,7 @@ func (g *Guard) commitProjectJSON(
 	}
 
 	normalized := normalizeProjectForJSONStats(proj)
-	bytesWritten, totalLines, err := serializedJSONStats(normalized)
+	bytesWritten, totalLines, version, err := serializedJSONStats(normalized)
 	if err != nil {
 		return MutationResult{}, err
 	}
@@ -896,6 +898,7 @@ func (g *Guard) commitProjectJSON(
 	}
 	return MutationResult{
 		RelPath:      target.relPath,
+		Version:      version,
 		Created:      created,
 		BytesWritten: bytesWritten,
 		TotalLines:   totalLines,
@@ -910,6 +913,9 @@ func (g *Guard) commitPeopleJSON(
 	replacements int,
 ) (MutationResult, error) {
 	if err := validateRequiredJSONArrays(candidate, guardPeopleJSON, "people"); err != nil {
+		return MutationResult{}, err
+	}
+	if err := validatePeopleItemsRequiredArrays(candidate); err != nil {
 		return MutationResult{}, err
 	}
 	var people workspace.PeopleFile
@@ -932,7 +938,7 @@ func (g *Guard) commitPeopleJSON(
 	}
 
 	normalized := normalizePeopleForJSONStats(people)
-	bytesWritten, totalLines, err := serializedJSONStats(normalized)
+	bytesWritten, totalLines, version, err := serializedJSONStats(normalized)
 	if err != nil {
 		return MutationResult{}, err
 	}
@@ -941,6 +947,7 @@ func (g *Guard) commitPeopleJSON(
 	}
 	return MutationResult{
 		RelPath:      target.relPath,
+		Version:      version,
 		Created:      created,
 		BytesWritten: bytesWritten,
 		TotalLines:   totalLines,
@@ -996,7 +1003,7 @@ func (g *Guard) commitBoardJSON(
 	}
 
 	normalized := normalizeBoardForJSONStats(board)
-	bytesWritten, totalLines, err := serializedJSONStats(normalized)
+	bytesWritten, totalLines, version, err := serializedJSONStats(normalized)
 	if err != nil {
 		return MutationResult{}, err
 	}
@@ -1005,6 +1012,7 @@ func (g *Guard) commitBoardJSON(
 	}
 	return MutationResult{
 		RelPath:      target.relPath,
+		Version:      version,
 		Created:      created,
 		BytesWritten: bytesWritten,
 		TotalLines:   totalLines,
@@ -1444,6 +1452,36 @@ func validatePureMarkdown(content string) error {
 	return nil
 }
 
+func validatePeopleItemsRequiredArrays(content string) error {
+	var top struct {
+		People []json.RawMessage `json:"people"`
+	}
+	if err := json.Unmarshal([]byte(content), &top); err != nil {
+		return fmt.Errorf("%w: decode %s: %w", ErrValidationFailed, guardPeopleJSON, err)
+	}
+	for i, rawPerson := range top.People {
+		trimmed := bytes.TrimSpace(rawPerson)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return fmt.Errorf("%w: %s people[%d] must be a JSON object", ErrValidationFailed, guardPeopleJSON, i)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return fmt.Errorf("%w: decode %s people[%d]: %w", ErrValidationFailed, guardPeopleJSON, i, err)
+		}
+		for _, key := range []string{"concerns", "boundaries"} {
+			val, ok := obj[key]
+			if !ok {
+				return fmt.Errorf("%w: %s people[%d] missing required array field %q", ErrValidationFailed, guardPeopleJSON, i, key)
+			}
+			valTrimmed := bytes.TrimSpace(val)
+			if len(valTrimmed) == 0 || valTrimmed[0] != '[' {
+				return fmt.Errorf("%w: %s people[%d] field %q must be a JSON array (use [] rather than null)", ErrValidationFailed, guardPeopleJSON, i, key)
+			}
+		}
+	}
+	return nil
+}
+
 func validateRequiredJSONArrays(content, filename string, keys ...string) error {
 	trimmed := bytes.TrimSpace([]byte(content))
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -1577,13 +1615,14 @@ func ruleItemsEqual(a, b []workspace.RuleItem) bool {
 	return true
 }
 
-func serializedJSONStats(v any) (bytesWritten int, totalLines int, err error) {
+func serializedJSONStats(v any) (bytesWritten int, totalLines int, version string, err error) {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return 0, 0, fmt.Errorf("guard: marshal json stats: %w", err)
+		return 0, 0, "", fmt.Errorf("guard: marshal json stats: %w", err)
 	}
 	raw = append(raw, '\n')
-	return len(raw), countTextLines(string(raw)), nil
+	text := string(raw)
+	return len(raw), countTextLines(text), workspace.ContentVersion(text), nil
 }
 
 func normalizeProjectForJSONStats(p workspace.Project) workspace.Project {

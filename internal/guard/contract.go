@@ -110,6 +110,7 @@ type EditRequest struct {
 // MutationResult reports post-commit metadata after a guarded Write or Edit succeeds.
 type MutationResult struct {
 	RelPath      string
+	Version      string
 	Created      bool
 	BytesWritten int
 	TotalLines   int

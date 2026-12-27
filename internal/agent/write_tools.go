@@ -345,15 +345,29 @@ func policyCheckSessionProjectScope(
 	sessionID string,
 	relPath string,
 ) string {
-	if resolveProject == nil || strings.TrimSpace(sessionID) == "" {
-		return ""
-	}
-	sessionProjID, ok := resolveProject(ctx, sessionID)
-	if !ok || strings.TrimSpace(sessionProjID) == "" {
+	if resolveProject == nil {
 		return ""
 	}
 	parts := strings.Split(relPath, "/")
-	if len(parts) >= 2 && parts[0] == "projects" && parts[1] != "" && parts[1] != sessionProjID {
+	if len(parts) < 2 || parts[0] != "projects" || parts[1] == "" {
+		return ""
+	}
+	trimmedSessionID := strings.TrimSpace(sessionID)
+	if trimmedSessionID == "" {
+		return fmt.Sprintf(
+			"project scope check failed: missing session_id while attempting to mutate %q",
+			relPath,
+		)
+	}
+	sessionProjID, ok := resolveProject(ctx, trimmedSessionID)
+	sessionProjID = strings.TrimSpace(sessionProjID)
+	if !ok || sessionProjID == "" {
+		return fmt.Sprintf(
+			"project scope check failed: unable to resolve bound project for session %q while attempting to mutate %q",
+			trimmedSessionID, relPath,
+		)
+	}
+	if parts[1] != sessionProjID {
 		return fmt.Sprintf(
 			"cross-project write is forbidden: this session belongs to project %q and cannot modify %q (read other projects freely and record a cross_project board item in %q for salesperson transfer)",
 			sessionProjID, relPath, sessionProjID,
@@ -420,19 +434,23 @@ func (a *writeGuardAdapter) WriteFile(ctx context.Context, req tools.WriteFileRe
 	}
 
 	canonicalPath := cmp.Or(res.RelPath, relPath)
-	// Read back committed bytes so JSON pretty-printing yields the exact version fingerprint read will compute.
-	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
-	if err != nil {
-		return tools.WriteFileResult{}, err
-	}
-
-	version := ComputeContentVersion(req.Content)
+	version := res.Version
 	bytesWritten := cmp.Or(res.BytesWritten, len(req.Content))
 	totalLines := cmp.Or(res.TotalLines, writeCountLines(req.Content))
-	if exists {
-		version = ComputeContentVersion(diskContent)
-		bytesWritten = len(diskContent)
-		totalLines = writeCountLines(diskContent)
+	// Prefer the version computed inside Guard's lock so concurrent human writes immediately after unlock
+	// can never leak their newer version back to this agent call. Fall back to reading disk only for test stubs.
+	if version == "" {
+		diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+		if err != nil {
+			return tools.WriteFileResult{}, err
+		}
+		if exists {
+			version = ComputeContentVersion(diskContent)
+			bytesWritten = len(diskContent)
+			totalLines = writeCountLines(diskContent)
+		} else {
+			version = ComputeContentVersion(req.Content)
+		}
 	}
 
 	return tools.WriteFileResult{
@@ -485,14 +503,15 @@ func (a *writeGuardAdapter) EditFile(ctx context.Context, req tools.EditFileRequ
 	}
 
 	canonicalPath := cmp.Or(res.RelPath, relPath)
-	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
-	if err != nil {
-		return tools.EditFileResult{}, err
-	}
-
-	version := ""
-	if exists {
-		version = ComputeContentVersion(diskContent)
+	version := res.Version
+	if version == "" {
+		diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+		if err != nil {
+			return tools.EditFileResult{}, err
+		}
+		if exists {
+			version = ComputeContentVersion(diskContent)
+		}
 	}
 
 	return tools.EditFileResult{

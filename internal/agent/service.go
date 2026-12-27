@@ -856,13 +856,18 @@ func (s *Service) Reset(ctx context.Context) error {
 		return err
 	}
 
-	// Stage factory seed assets first and clear SQLite before swapping live files so a store
-	// failure leaves workspace files untouched and rolls paused sessions back cleanly.
+	// Stage and activate factory seed assets (keeping pre-reset backup intact) before clearing SQLite.
+	// If activation fails, SQLite is untouched; if SQLite clearing fails, defer staged.Abort() restores
+	// the backed-up workspace directories so files and session history never split.
 	staged, err := seed.StageReset(s.mgr.DataDir())
 	if err != nil {
 		return fmt.Errorf("agent: stage workspace seed: %w", err)
 	}
 	defer staged.Abort()
+
+	if err := staged.Activate(); err != nil {
+		return fmt.Errorf("agent: activate workspace seed: %w", err)
+	}
 
 	clearFn := s.svcClearStoreTables
 	if s.clearStoreTablesFn != nil {
@@ -879,9 +884,7 @@ func (s *Service) Reset(ctx context.Context) error {
 	clear(s.sessionProjs)
 	s.sessionProjMu.Unlock()
 
-	if err := staged.Commit(); err != nil {
-		return fmt.Errorf("agent: commit workspace seed: %w", err)
-	}
+	staged.Finalize()
 
 	return nil
 }

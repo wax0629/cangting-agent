@@ -61,7 +61,7 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 				}
 				return apiResult{err: rerr}
 			}
-			if curVer := computeContentVersion(cur); curVer != expectedVersion {
+			if curVer := computeContentVersion(cur); !versionConditionMatches(expectedVersion, curVer, true) {
 				return versionConflictResult("公司产品手册", expectedVersion, curVer)
 			}
 		}

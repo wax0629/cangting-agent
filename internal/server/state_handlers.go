@@ -34,7 +34,7 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 		if expectedVersion != "" {
-			if curVer := workspace.ProjectVersion(proj); curVer != expectedVersion {
+			if curVer := workspace.ProjectVersion(proj); !versionConditionMatches(expectedVersion, curVer, true) {
 				return versionConflictResult("项目卡", expectedVersion, curVer)
 			}
 		}
@@ -129,7 +129,7 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 			return apiResult{err: err}
 		}
 		if expectedVersion != "" {
-			if curVer := workspace.ProjectVersion(proj); curVer != expectedVersion {
+			if curVer := workspace.ProjectVersion(proj); !versionConditionMatches(expectedVersion, curVer, true) {
 				return versionConflictResult("项目卡", expectedVersion, curVer)
 			}
 		}
@@ -216,7 +216,7 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 			if perr != nil {
 				return apiResult{err: perr}
 			}
-			if curVer := workspace.PeopleVersion(curPeople); curVer != expectedVersion {
+			if curVer := workspace.PeopleVersion(curPeople); !versionConditionMatches(expectedVersion, curVer, true) {
 				return versionConflictResult("人物档案", expectedVersion, curVer)
 			}
 		}
@@ -287,7 +287,7 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 		if expectedVersion != "" {
-			if curVer := workspace.BoardVersion(oldBoard); curVer != expectedVersion {
+			if curVer := workspace.BoardVersion(oldBoard); !versionConditionMatches(expectedVersion, curVer, true) {
 				return versionConflictResult("推进看板", expectedVersion, curVer)
 			}
 		}
@@ -301,6 +301,11 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		}
 
 		candidate := applyUserBoardResolutionLocks(oldBoard, workspace.BoardFile{Items: slices.Clone(*req.Items)})
+		if msg, err := s.checkTransferredBoardItemsLocked(projectID, oldBoard, candidate); err != nil {
+			return apiResult{err: err}
+		} else if msg != "" {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: msg}
+		}
 		if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
 			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
 		}
@@ -414,15 +419,23 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 		targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
 		if err != nil {
 			if errors.Is(err, workspace.ErrAlreadyTransferred) {
+				repairedFromBoard, fromErr := s.mgr.ReadBoard(projectID)
+				if fromErr != nil {
+					return apiResult{err: fromErr}
+				}
+				repairedSrc, found := findBoardItemByID(repairedFromBoard.Items, itemID)
+				if !found {
+					repairedSrc = srcItem
+				}
 				toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
 				if toErr != nil {
 					return apiResult{err: toErr}
 				}
-				existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
+				existingTarget := workspace.FindTransferredTargetItem(toBoard.Items, projectID, itemID)
 				return apiResult{
 					status: http.StatusOK,
 					payload: TransferBoardItemResponse{
-						SourceItem:     srcItem,
+						SourceItem:     repairedSrc,
 						TargetItem:     existingTarget,
 						AlreadyApplied: true,
 					},
@@ -533,6 +546,41 @@ func (s *Server) checkPeopleReferencesLocked(projectID string, proj workspace.Pr
 	return "", nil
 }
 
+func (s *Server) checkTransferredBoardItemsLocked(projectID string, oldBoard, candidate workspace.BoardFile) (string, error) {
+	nextByID := make(map[string]workspace.BoardItem, len(candidate.Items))
+	for _, item := range candidate.Items {
+		nextByID[item.ID] = item
+	}
+	for _, old := range oldBoard.Items {
+		actualTarget := ""
+		transferred := false
+		if old.CrossProject != nil && old.CrossProject.Transferred {
+			transferred = true
+			actualTarget = old.CrossProject.TargetProjectID
+		}
+		if recordedTarget, ok, err := s.mgr.CompletedTransferTarget(projectID, old.ID); err != nil {
+			return "", err
+		} else if ok {
+			transferred = true
+			actualTarget = recordedTarget
+		}
+		if !transferred {
+			continue
+		}
+		next, exists := nextByID[old.ID]
+		if !exists {
+			continue
+		}
+		if next.CrossProject == nil || !next.CrossProject.Transferred || next.CrossProject.TargetProjectID != actualTarget {
+			return fmt.Sprintf(
+				"board item %q was already transferred to project %q and cannot be reassigned or unmarked",
+				old.ID, actualTarget,
+			), nil
+		}
+	}
+	return "", nil
+}
+
 func findBoardItemByID(items []workspace.BoardItem, itemID string) (workspace.BoardItem, bool) {
 	for _, item := range items {
 		if item.ID == itemID {
@@ -540,38 +588,6 @@ func findBoardItemByID(items []workspace.BoardItem, itemID string) (workspace.Bo
 		}
 	}
 	return workspace.BoardItem{}, false
-}
-
-func findTransferredTargetItem(items []workspace.BoardItem, fromProjectID, srcItemID string) *workspace.BoardItem {
-	exactID := fmt.Sprintf("transferred-%s-%s", fromProjectID, srcItemID)
-	marker := fmt.Sprintf("[转自项目 %s（原事项 %s）", fromProjectID, srcItemID)
-
-	for i := range items {
-		if items[i].ID == exactID && strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	prefix := exactID + "-"
-	for i := range items {
-		if strings.HasPrefix(items[i].ID, prefix) && strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	for i := range items {
-		if strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	for i := range items {
-		if items[i].ID == exactID {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	return nil
 }
 
 func (s *Server) readPeopleOrEmptyLocked(projectID string) (workspace.PeopleFile, error) {

@@ -77,29 +77,48 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 	if srcItem.CrossProject.TargetProjectID != "" && srcItem.CrossProject.TargetProjectID != toProjectID {
 		return BoardItem{}, fmt.Errorf("%w: board item %q targets project %q, not %q", ErrInvalidInput, itemID, srcItem.CrossProject.TargetProjectID, toProjectID)
 	}
-	if srcItem.CrossProject.Transferred {
-		_ = m.removePendingTransferLocked(fromProjectID, itemID)
-		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q", ErrAlreadyTransferred, itemID, fromProjectID)
-	}
 
 	history, err := m.readTransferHistoryLocked(fromProjectID)
 	if err != nil {
 		return BoardItem{}, err
 	}
 	if prev, ok := findCompletedTransfer(history, itemID); ok {
-		// Repair source flag if it was externally reverted to false, and refuse duplicate cloning.
 		repaired := markSourceItemTransferred(fromBoard, srcIdx, prev.ToProjectID)
-		_ = m.saveBoardLocked(fromProjectID, repaired)
+		if err := m.saveBoardLocked(fromProjectID, repaired); err != nil {
+			return BoardItem{}, err
+		}
 		_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		if prev.ToProjectID != toProjectID {
+			return BoardItem{}, fmt.Errorf(
+				"%w: board item %q in project %q was already transferred to %q and cannot be reassigned to %q",
+				ErrInvalidInput, itemID, fromProjectID, prev.ToProjectID, toProjectID,
+			)
+		}
 		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q was already transferred to %q", ErrAlreadyTransferred, itemID, fromProjectID, prev.ToProjectID)
-	}
-	if isBlank(srcItem.Title) || isBlank(srcItem.Description) {
-		return BoardItem{}, fmt.Errorf("%w: board item %q is missing required title or description", ErrInvalidInput, itemID)
 	}
 
 	journal, err := m.readTransferJournalLocked(fromProjectID)
 	if err != nil {
 		return BoardItem{}, err
+	}
+
+	if srcItem.CrossProject.Transferred {
+		if pending, ok := findPendingTransfer(journal, itemID); ok {
+			if pending.ToProjectID != toProjectID {
+				return BoardItem{}, fmt.Errorf(
+					"%w: board item %q in project %q was already transferred to %q and cannot be reassigned to %q",
+					ErrInvalidInput, itemID, fromProjectID, pending.ToProjectID, toProjectID,
+				)
+			}
+			if err := m.recordCompletedTransferLocked(fromProjectID, history, pending); err != nil {
+				return BoardItem{}, err
+			}
+			_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		}
+		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q", ErrAlreadyTransferred, itemID, fromProjectID)
+	}
+	if isBlank(srcItem.Title) || isBlank(srcItem.Description) {
+		return BoardItem{}, fmt.Errorf("%w: board item %q is missing required title or description", ErrInvalidInput, itemID)
 	}
 
 	var toBoard BoardFile
@@ -117,7 +136,9 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 				if err := m.saveBoardLocked(fromProjectID, updatedFromBoard); err != nil {
 					return BoardItem{}, err
 				}
-				_ = m.recordCompletedTransferLocked(fromProjectID, history, pending)
+				if err := m.recordCompletedTransferLocked(fromProjectID, history, pending); err != nil {
+					return BoardItem{}, err
+				}
 				_ = m.removePendingTransferLocked(fromProjectID, itemID)
 				return toBoard.Items[idx], nil
 			}
@@ -134,6 +155,23 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		if err != nil {
 			return BoardItem{}, err
 		}
+	}
+	if existingTarget := findTransferredTargetItemByMarker(toBoard.Items, fromProjectID, itemID); existingTarget != nil {
+		repaired := markSourceItemTransferred(fromBoard, srcIdx, toProjectID)
+		if err := m.saveBoardLocked(fromProjectID, repaired); err != nil {
+			return BoardItem{}, err
+		}
+		completedRec := pendingTransferRecord{
+			FromProjectID: fromProjectID,
+			SourceItemID:  itemID,
+			ToProjectID:   toProjectID,
+			TargetItemID:  existingTarget.ID,
+		}
+		if err := m.recordCompletedTransferLocked(fromProjectID, history, completedRec); err != nil {
+			return BoardItem{}, err
+		}
+		_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q was already transferred to %q", ErrAlreadyTransferred, itemID, fromProjectID, toProjectID)
 	}
 	toPeople, err := m.readPeopleLocked(toProjectID)
 	if err != nil {
@@ -199,7 +237,9 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		return BoardItem{}, err
 	}
 
-	_ = m.recordCompletedTransferLocked(fromProjectID, history, pendingRec)
+	if err := m.recordCompletedTransferLocked(fromProjectID, history, pendingRec); err != nil {
+		return BoardItem{}, err
+	}
 	_ = m.removePendingTransferLocked(fromProjectID, itemID)
 	return cloned, nil
 }
@@ -370,11 +410,69 @@ func findBoardItemIndex(items []BoardItem, itemID string) int {
 	return -1
 }
 
+// CompletedTransferTarget reports the recorded destination project ID if itemID has already been transferred.
+func (m *Manager) CompletedTransferTarget(fromProjectID, itemID string) (string, bool, error) {
+	if err := validateProjectID(fromProjectID); err != nil {
+		return "", false, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	history, err := m.readTransferHistoryLocked(fromProjectID)
+	if err != nil {
+		return "", false, err
+	}
+	if prev, ok := findCompletedTransfer(history, itemID); ok {
+		return prev.ToProjectID, true, nil
+	}
+	return "", false, nil
+}
+
+// findTransferredTargetItemByMarker matches only items carrying the explicit transfer provenance marker,
+// avoiding false positives when a manually created target item happens to share the base transferred ID.
+func findTransferredTargetItemByMarker(items []BoardItem, fromProjectID, srcItemID string) *BoardItem {
+	exactID := fmt.Sprintf("transferred-%s-%s", fromProjectID, srcItemID)
+	marker := fmt.Sprintf("[转自项目 %s（原事项 %s）", fromProjectID, srcItemID)
+
+	for i := range items {
+		if items[i].ID == exactID && strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	prefix := exactID + "-"
+	for i := range items {
+		if strings.HasPrefix(items[i].ID, prefix) && strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	for i := range items {
+		if strings.Contains(items[i].Description, marker) {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	return nil
+}
+
+// FindTransferredTargetItem locates the cloned board item created in a destination project from (fromProjectID, srcItemID).
+func FindTransferredTargetItem(items []BoardItem, fromProjectID, srcItemID string) *BoardItem {
+	if found := findTransferredTargetItemByMarker(items, fromProjectID, srcItemID); found != nil {
+		return found
+	}
+	exactID := fmt.Sprintf("transferred-%s-%s", fromProjectID, srcItemID)
+	for i := range items {
+		if items[i].ID == exactID {
+			itemCopy := items[i]
+			return &itemCopy
+		}
+	}
+	return nil
+}
+
 func markSourceItemTransferred(fromBoard BoardFile, srcIdx int, toProjectID string) BoardFile {
 	updatedCross := *fromBoard.Items[srcIdx].CrossProject
-	if updatedCross.TargetProjectID == "" {
-		updatedCross.TargetProjectID = toProjectID
-	}
+	updatedCross.TargetProjectID = toProjectID
 	updatedCross.Transferred = true
 
 	updatedItems := slices.Clone(fromBoard.Items)

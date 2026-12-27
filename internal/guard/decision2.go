@@ -349,7 +349,8 @@ func decision2CheckValue(dec *json.Decoder) error {
 }
 
 func decision2CheckObjectKeys(dec *json.Decoder) error {
-	seen := make(map[string]struct{})
+	seenExact := make(map[string]struct{})
+	seenKeys := make([]string, 0, 8)
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
@@ -359,10 +360,17 @@ func decision2CheckObjectKeys(dec *json.Decoder) error {
 		if !ok {
 			return errors.New("guard: expected JSON object string key")
 		}
-		if _, exists := seen[key]; exists {
-			return fmt.Errorf("guard: decision2 response contains duplicate JSON key %q", key)
+		if _, exists := seenExact[key]; exists {
+			return fmt.Errorf("guard: JSON object contains duplicate key %q", key)
 		}
-		seen[key] = struct{}{}
+		// Go's encoding/json matches struct fields using strings.EqualFold; reject case-folded duplicates too.
+		for _, prev := range seenKeys {
+			if strings.EqualFold(prev, key) {
+				return fmt.Errorf("guard: JSON object contains case-conflicting duplicate keys %q and %q", prev, key)
+			}
+		}
+		seenExact[key] = struct{}{}
+		seenKeys = append(seenKeys, key)
 		if err := decision2CheckValue(dec); err != nil {
 			return err
 		}

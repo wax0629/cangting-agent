@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/wax0629/cangting-agent/internal/guard"
 	"github.com/wax0629/cangting-agent/internal/workspace"
 	"github.com/wax0629/eri/pkg/core"
 	"github.com/wax0629/eri/pkg/core/model"
+	"github.com/wax0629/eri/pkg/core/store"
+	"github.com/wax0629/eri/pkg/tools"
 )
 
 func TestHardeningStepBarrierDefersDeliverableScheduledBeforeRuleWrite(t *testing.T) {
@@ -273,6 +277,163 @@ func TestHardeningResetPreservesWorkspaceWhenStoreClearFails(t *testing.T) {
 	}
 	if len(view.Messages) == 0 {
 		t.Fatal("existing session should remain consistent when Reset failed before clearing DB")
+	}
+}
+
+type writeAfterCommitGuard struct {
+	*guard.Guard
+	afterHook func()
+}
+
+func (w *writeAfterCommitGuard) Write(ctx context.Context, req guard.WriteRequest) (guard.MutationResult, error) {
+	res, err := w.Guard.Write(ctx, req)
+	if err == nil && w.afterHook != nil {
+		w.afterHook()
+	}
+	return res, err
+}
+
+func (w *writeAfterCommitGuard) Edit(ctx context.Context, req guard.EditRequest) (guard.MutationResult, error) {
+	res, err := w.Guard.Edit(ctx, req)
+	if err == nil && w.afterHook != nil {
+		w.afterHook()
+	}
+	return res, err
+}
+
+func TestHardeningWriteAndEditReturnGuardCommittedVersionNotConcurrentHumanVersion(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	mgr, err := workspace.New(dir)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	g, err := guard.New(mgr, nil)
+	if err != nil {
+		t.Fatalf("guard.New: %v", err)
+	}
+
+	ctx := context.Background()
+	humanEdited := "# 人工抢先保存的新版本\n"
+	wrapped := &writeAfterCommitGuard{
+		Guard: g,
+		afterHook: func() {
+			// Simulate a human edit landing immediately after Guard unlocks and before tool returns.
+			_ = mgr.WriteAgentMD("CT-26114", humanEdited)
+		},
+	}
+	adapter := &writeGuardAdapter{
+		mgr:   mgr,
+		guard: wrapped,
+		locks: make(map[string]*sync.Mutex),
+	}
+
+	writeRes, err := adapter.WriteFile(ctx, tools.WriteFileRequest{
+		Path:    "projects/CT-26114/AGENT.md",
+		Content: "# AI 第一版\n",
+	})
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if writeRes.Version == ComputeContentVersion(humanEdited) {
+		t.Fatalf("WriteFile leaked concurrent human version %q instead of Guard's committed version", writeRes.Version)
+	}
+
+	// Second write using the version returned by WriteFile MUST conflict instead of overwriting humanEdited.
+	if _, err := adapter.WriteFile(ctx, tools.WriteFileRequest{
+		Path:            "projects/CT-26114/AGENT.md",
+		Content:         "# AI 试图覆盖人工\n",
+		ExpectedVersion: writeRes.Version,
+	}); !errors.Is(err, tools.ErrVersionConflict) {
+		t.Fatalf("second WriteFile using stale receipt = %v, want tools.ErrVersionConflict", err)
+	}
+	got, err := mgr.ReadAgentMD("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadAgentMD: %v", err)
+	}
+	if got != humanEdited {
+		t.Fatalf("human edit was overwritten! got %q", got)
+	}
+}
+
+func TestHardeningScopedPolicyHookFailClosedWhenSessionUnresolved(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	mgr, err := workspace.New(dir)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	g, err := guard.New(mgr, nil)
+	if err != nil {
+		t.Fatalf("guard.New: %v", err)
+	}
+
+	hook := NewScopedGuardPolicyHook(g, func(context.Context, string) (string, bool) {
+		return "", false
+	})
+
+	for _, toolName := range []string{"write", "edit", "rm"} {
+		t.Run(toolName, func(t *testing.T) {
+			decision, err := hook.Evaluate(context.Background(), core.PolicyRequest{
+				Call: core.Call{
+					SessionID: "sess_unknown",
+					ToolName:  toolName,
+					Input:     mustMarshalJSON(t, map[string]any{"path": "projects/CT-26114/AGENT.md"}),
+				},
+			})
+			if err != nil {
+				t.Fatalf("hook.Evaluate: %v", err)
+			}
+			if !decision.IsDenied() {
+				t.Fatalf("expected PolicyDeny when session project cannot be resolved, got %+v", decision)
+			}
+		})
+	}
+}
+
+func TestHardeningContextBriefShowsStaleAuditAfterRuleChange(t *testing.T) {
+	dir := svcTestInitSeedDir(t)
+	mgr, err := workspace.New(dir)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	hook, err := NewWorkspaceContextHook(mgr)
+	if err != nil {
+		t.Fatalf("NewWorkspaceContextHook: %v", err)
+	}
+	meta, _ := json.Marshal(map[string]any{SessionMetadataKeyWorkspaceProjectID: "CT-26114"})
+	sess := store.Session{ID: "sess_ctx", Metadata: meta}
+
+	before, err := hook.BuildContext(context.Background(), core.ContextHookInput{Session: sess})
+	if err != nil {
+		t.Fatalf("BuildContext before: %v", err)
+	}
+	beforeText := strings.Join(before.Layer1Segments, "\n")
+	if !strings.Contains(beforeText, "deliverables/person-qiu/复查配合资料与到场确认单.md") || !strings.Contains(beforeText, "[audit: pass]") {
+		t.Fatalf("expected initial brief to show [audit: pass], got:\n%s", beforeText)
+	}
+
+	proj, err := mgr.ReadProject("CT-26114")
+	if err != nil {
+		t.Fatalf("ReadProject: %v", err)
+	}
+	proj.Guardrails = append(proj.Guardrails, workspace.RuleItem{
+		ID:      "gr-new-brief-stale",
+		Level:   workspace.RuleLevelRedline,
+		Content: "禁止向邱主任提及未定方案",
+	})
+	if err := mgr.SaveProject("CT-26114", proj); err != nil {
+		t.Fatalf("SaveProject: %v", err)
+	}
+
+	after, err := hook.BuildContext(context.Background(), core.ContextHookInput{Session: sess})
+	if err != nil {
+		t.Fatalf("BuildContext after: %v", err)
+	}
+	afterText := strings.Join(after.Layer1Segments, "\n")
+	if !strings.Contains(afterText, "[audit: stale") {
+		t.Fatalf("expected brief after adding project guardrail to mark deliverable [audit: stale], got:\n%s", afterText)
+	}
+	if strings.Contains(afterText, "复查配合资料与到场确认单.md") && strings.Contains(afterText, "[audit: pass]") {
+		t.Fatalf("brief must not keep [audit: pass] after project rule change:\n%s", afterText)
 	}
 }
 
