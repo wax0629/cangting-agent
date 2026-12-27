@@ -25,6 +25,8 @@ import type {
   WorkstreamStatus,
 } from '../api/types';
 import {
+  AiChangeDot,
+  AiChangeTag,
   Badge,
   Banner,
   Button,
@@ -38,6 +40,12 @@ import {
   Select,
   Textarea,
 } from '../components/ui';
+import {
+  aiCardUpdateKey,
+  aiConflictKey,
+  aiGuardrailKey,
+  aiWorkstreamKey,
+} from '../lib/aiChangeTracker';
 import { buildCardUpdateContext, buildConflictContext } from '../lib/copilotContext';
 import { cn } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
@@ -78,6 +86,8 @@ export function ProjectCardView() {
     decideCardUpdate,
     attachCopilotContext,
     pushToast,
+    aiChanges,
+    markAiChangeSeen,
   } = useWorkbenchCore();
 
   const [updateFilter, setUpdateFilter] = React.useState<'all' | 'pending'>('all');
@@ -144,6 +154,7 @@ export function ProjectCardView() {
       : sortedUpdates;
 
   const handleDecision = async (update: CardUpdate, status: 'confirmed' | 'dismissed') => {
+    markAiChangeSeen(aiCardUpdateKey(update.id));
     setDecidingId(update.id);
     setPageError(null);
     try {
@@ -505,23 +516,43 @@ export function ProjectCardView() {
           ) : (
             visibleUpdates.map((cu) => {
               const isDeciding = decidingId === cu.id;
+              const aiBadge = aiChanges.unseenByKey.get(aiCardUpdateKey(cu.id));
               return (
                 <div
                   key={cu.id}
                   data-testid={`card-update-${cu.id}`}
                   data-update-status={cu.status}
+                  data-ai-changed={aiBadge ? aiBadge.kind : undefined}
+                  onClick={() => {
+                    if (aiBadge) markAiChangeSeen(aiBadge.key);
+                  }}
                   className={cn(
-                    'rounded-lg border p-3.5 space-y-2.5 transition-colors',
-                    cu.status === 'pending'
-                      ? 'border-amber-500/30 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)]'
-                      : 'border-border/70 bg-muted/25'
+                    'relative rounded-lg border p-3.5 space-y-2.5 transition-colors',
+                    aiBadge
+                      ? 'border-rose-300/90 bg-rose-50/[0.16] shadow-[0_1px_4px_rgba(244,63,94,0.08)]'
+                      : cu.status === 'pending'
+                        ? 'border-amber-500/30 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)]'
+                        : 'border-border/70 bg-muted/25'
                   )}
                 >
+                  {aiBadge && (
+                    <AiChangeDot
+                      testId={`ai-change-dot-cu-${cu.id}`}
+                      title={aiBadge.label}
+                      className="pointer-events-none absolute right-2 top-2"
+                    />
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="min-w-0 break-words text-[13px] font-semibold text-foreground">
                         {cu.field}
                       </span>
+                      {aiBadge && (
+                        <AiChangeTag
+                          badge={aiBadge}
+                          onDismiss={() => markAiChangeSeen(aiBadge.key)}
+                        />
+                      )}
                       {cu.status === 'pending' ? (
                         <Badge variant="warning">待拍板</Badge>
                       ) : cu.status === 'confirmed' ? (
@@ -877,11 +908,28 @@ export function ProjectCardView() {
             project.workstreams.map((ws) => {
               const isEditing = editingWsId === ws.id;
               const statusMeta = WORKSTREAM_STATUS_META[ws.status];
+              const aiBadge = aiChanges.unseenByKey.get(aiWorkstreamKey(ws.id));
               return (
                 <div
                   key={ws.id}
-                  className="rounded-md border border-border bg-surface p-3 space-y-1.5"
+                  data-ai-changed={aiBadge ? aiBadge.kind : undefined}
+                  onClick={() => {
+                    if (aiBadge) markAiChangeSeen(aiBadge.key);
+                  }}
+                  className={cn(
+                    'relative rounded-md border p-3 space-y-1.5 transition-colors',
+                    aiBadge
+                      ? 'border-rose-300/90 bg-rose-50/[0.16]'
+                      : 'border-border bg-surface'
+                  )}
                 >
+                  {aiBadge && (
+                    <AiChangeDot
+                      testId={`ai-change-dot-ws-${ws.id}`}
+                      title={aiBadge.label}
+                      className="pointer-events-none absolute right-2 top-2"
+                    />
+                  )}
                   {isEditing ? (
                     <div className="space-y-2">
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_140px]">
@@ -1123,13 +1171,39 @@ export function ProjectCardView() {
           {project.conflicts.length === 0 && !addingConflict ? (
             <p className="text-xs text-muted-foreground">当前暂无记录在案的口径分歧。</p>
           ) : (
-            project.conflicts.map((conflict) => (
-              <div
-                key={conflict.id}
-                className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-foreground">{conflict.topic}</h4>
+            project.conflicts.map((conflict) => {
+              const aiBadge = aiChanges.unseenByKey.get(aiConflictKey(conflict.id));
+              return (
+                <div
+                  key={conflict.id}
+                  data-ai-changed={aiBadge ? aiBadge.kind : undefined}
+                  onClick={() => {
+                    if (aiBadge) markAiChangeSeen(aiBadge.key);
+                  }}
+                  className={cn(
+                    'relative rounded-lg border p-3 space-y-2.5 transition-colors',
+                    aiBadge
+                      ? 'border-rose-300/90 bg-rose-50/[0.16]'
+                      : 'border-border bg-muted/20'
+                  )}
+                >
+                  {aiBadge && (
+                    <AiChangeDot
+                      testId={`ai-change-dot-cf-${conflict.id}`}
+                      title={aiBadge.label}
+                      className="pointer-events-none absolute right-2 top-2"
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <h4 className="text-xs font-semibold text-foreground">{conflict.topic}</h4>
+                      {aiBadge && (
+                        <AiChangeTag
+                          badge={aiBadge}
+                          onDismiss={() => markAiChangeSeen(aiBadge.key)}
+                        />
+                      )}
+                    </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <Button
                       variant="ghost"
@@ -1197,7 +1271,8 @@ export function ProjectCardView() {
                   })}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>
@@ -1293,17 +1368,31 @@ export function ProjectCardView() {
           ) : (
             project.guardrails.map((rule) => {
               const isEditing = editingRuleId === rule.id;
+              const aiBadge = aiChanges.unseenByKey.get(aiGuardrailKey(rule.id));
               return (
                 <div
                   key={rule.id}
                   data-testid={`guardrail-${rule.id}`}
+                  data-ai-changed={aiBadge ? aiBadge.kind : undefined}
+                  onClick={() => {
+                    if (aiBadge) markAiChangeSeen(aiBadge.key);
+                  }}
                   className={cn(
-                    'rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
-                    rule.level === 'redline'
-                      ? 'border-border/80 bg-card hover:border-red-300/70'
-                      : 'border-border/70 bg-muted/25'
+                    'relative rounded-lg border px-3.5 py-2.5 text-xs space-y-1.5 transition-colors',
+                    aiBadge
+                      ? 'border-rose-300/90 bg-rose-50/[0.18]'
+                      : rule.level === 'redline'
+                        ? 'border-border/80 bg-card hover:border-red-300/70'
+                        : 'border-border/70 bg-muted/25'
                   )}
                 >
+                  {aiBadge && (
+                    <AiChangeDot
+                      testId={`ai-change-dot-gr-${rule.id}`}
+                      title={aiBadge.label}
+                      className="pointer-events-none absolute right-2 top-2"
+                    />
+                  )}
                   {isEditing ? (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
@@ -1348,8 +1437,14 @@ export function ProjectCardView() {
                   ) : (
                     <>
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-start gap-2">
                           <RuleLevelBadge level={rule.level} />
+                          {aiBadge && (
+                            <AiChangeTag
+                              badge={aiBadge}
+                              onDismiss={() => markAiChangeSeen(aiBadge.key)}
+                            />
+                          )}
                           <span className="min-w-0 flex-1 leading-relaxed text-foreground break-words">
                             {rule.content}
                           </span>

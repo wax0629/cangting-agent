@@ -34,6 +34,17 @@ import type {
   TransferBoardItemResponse,
 } from '../api/types';
 import type { FeedbackTone, ToastMessage } from '../components/ui/toast';
+import {
+  AI_AGENT_MD_KEY,
+  aiBoardKey,
+  aiDeliverableKey,
+  aiSourceKey,
+  buildAiChangeSummary,
+  computeLiveExtraChanges,
+  getAiChangeGenerationKey,
+  type AiChangeBadge,
+  type AiChangeSummary,
+} from '../lib/aiChangeTracker';
 import type { CopilotContextItem } from '../lib/copilotContext';
 
 export type WorkbenchView = 'board' | 'card' | 'people' | 'docs';
@@ -195,6 +206,10 @@ export interface WorkbenchCoreContextValue {
   toasts: ToastMessage[];
   pushToast: (toast: Omit<ToastMessage, 'id'>) => string;
   dismissToast: (id: string) => void;
+
+  aiChanges: AiChangeSummary;
+  markAiChangeSeen: (key: string) => void;
+  markAllAiChangesSeen: () => void;
 }
 
 export type WorkbenchContextValue = WorkbenchCoreContextValue & CopilotLiveContextValue;
@@ -458,6 +473,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     Record<string, LiveActionOverlay>
   >({});
   const [toasts, setToasts] = React.useState<ToastMessage[]>([]);
+  const [seenAiChangesByGen, setSeenAiChangesByGen] = React.useState<
+    Record<string, string[]>
+  >({});
+  const [liveExtraChangesByGen, setLiveExtraChangesByGen] = React.useState<
+    Record<string, AiChangeBadge[]>
+  >({});
 
   const selectedProjectIdRef = React.useRef<string | null>(null);
   selectedProjectIdRef.current = selectedProjectId;
@@ -733,6 +754,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           projectDetailRef.current = committed;
           return committed;
         });
+
+        const nextDiffGenKey = getAiChangeGenerationKey(committed);
+        const prevDiffGenKey = getAiChangeGenerationKey(prevSnapshot);
+        if (
+          prevSnapshot &&
+          prevSnapshot.project.id === committed.project.id &&
+          nextDiffGenKey &&
+          nextDiffGenKey !== prevDiffGenKey
+        ) {
+          const extras = computeLiveExtraChanges(prevSnapshot, committed);
+          if (extras.length > 0) {
+            setLiveExtraChangesByGen((prev) => ({
+              ...prev,
+              [nextDiffGenKey]: extras,
+            }));
+          }
+        }
 
         if (!boardQueueRef.current.has(projectId)) {
           latestBoardByProjectRef.current.set(projectId, committed.board.items);
@@ -1022,6 +1060,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         setWorkspaceResetVersion((v) => v + 1);
         if (ev.resync.reason === 'server_restarted') {
           clearCachedMutationSnapshots();
+          setSeenAiChangesByGen({});
+          setLiveExtraChangesByGen({});
           workspaceHardResetVersionRef.current += 1;
           setWorkspaceHardResetVersion((v) => v + 1);
         }
@@ -1296,6 +1336,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setProjects(list);
     setDraftsByStep({});
     setLiveActionsById({});
+    setSeenAiChangesByGen({});
+    setLiveExtraChangesByGen({});
     setSidePeek(null);
     setActiveView('board');
     setWorkspaceResetVersion((v) => v + 1);
@@ -1833,10 +1875,61 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setRightPanelOpen((prev) => !prev);
   }, []);
 
-  const openSidePeek = React.useCallback((target: SidePeekTarget) => {
-    setSidePeek(target);
-    setSidePeekSeq((s) => s + 1);
+  const activeProjectDetail =
+    projectDetail && projectDetail.project.id === selectedProjectId ? projectDetail : null;
+  const activeDiffGenKey = getAiChangeGenerationKey(activeProjectDetail);
+  const aiChanges = React.useMemo(
+    () =>
+      buildAiChangeSummary(
+        activeProjectDetail,
+        activeDiffGenKey ? liveExtraChangesByGen[activeDiffGenKey] ?? [] : [],
+        activeDiffGenKey ? seenAiChangesByGen[activeDiffGenKey] ?? [] : []
+      ),
+    [activeProjectDetail, activeDiffGenKey, liveExtraChangesByGen, seenAiChangesByGen]
+  );
+
+  const aiChangesRef = React.useRef<AiChangeSummary>(aiChanges);
+  aiChangesRef.current = aiChanges;
+
+  const markAiChangeSeen = React.useCallback((key: string) => {
+    const genKey = aiChangesRef.current.generationKey;
+    if (!genKey || !aiChangesRef.current.unseenByKey.has(key)) return;
+    setSeenAiChangesByGen((prev) => {
+      const existing = prev[genKey] ?? [];
+      if (existing.includes(key)) return prev;
+      return {
+        ...prev,
+        [genKey]: [...existing, key],
+      };
+    });
   }, []);
+
+  const markAllAiChangesSeen = React.useCallback(() => {
+    const current = aiChangesRef.current;
+    if (!current.generationKey || current.unseenCount === 0) return;
+    const allKeys = Array.from(current.allByKey.keys());
+    setSeenAiChangesByGen((prev) => ({
+      ...prev,
+      [current.generationKey!]: allKeys,
+    }));
+  }, []);
+
+  const openSidePeek = React.useCallback(
+    (target: SidePeekTarget) => {
+      setSidePeek(target);
+      setSidePeekSeq((s) => s + 1);
+      if (target.kind === 'board_item') {
+        markAiChangeSeen(aiBoardKey(target.itemId));
+      } else if (target.kind === 'deliverable') {
+        markAiChangeSeen(aiDeliverableKey(target.path));
+      } else if (target.kind === 'evidence') {
+        markAiChangeSeen(aiSourceKey(target.sourcePath));
+      } else if (target.kind === 'agent_md') {
+        markAiChangeSeen(AI_AGENT_MD_KEY);
+      }
+    },
+    [markAiChangeSeen]
+  );
 
   const navigateToPerson = React.useCallback((personId: string) => {
     setSidePeek(null);
@@ -1984,6 +2077,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       toasts,
       pushToast,
       dismissToast,
+
+      aiChanges,
+      markAiChangeSeen,
+      markAllAiChangesSeen,
     }),
     [
       projects,
@@ -2051,6 +2148,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       toasts,
       pushToast,
       dismissToast,
+      aiChanges,
+      markAiChangeSeen,
+      markAllAiChangesSeen,
     ]
   );
 

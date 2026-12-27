@@ -2568,4 +2568,147 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')).not.toBeNull();
     expect(resolvedCol.querySelector('[data-testid="board-card-bi-blocked"]')).toBeNull();
   });
+
+  it('fills editable project-scoped sample sources inside AddSourceModal without auto-submitting', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const addSourceBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('添加资料')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
+    const sampleBtn = document.querySelector(
+      '[data-testid="source-sample-ct26114-wechat-followup"]'
+    ) as HTMLButtonElement | null;
+    expect(sampleBtn).not.toBeNull();
+
+    await act(async () => {
+      sampleBtn!.click();
+    });
+    await flushUi(15);
+
+    const filenameInput = document.getElementById('add-source-filename') as HTMLInputElement;
+    const contentInput = document.getElementById('add-source-content') as HTMLTextAreaElement;
+    expect(filenameInput.value).toBe('2026-12-23_微信-吕师傅与贺旭补充.md');
+    expect(contentInput.value).toContain('4.2 米');
+    // Must only pre-fill the form without auto-saving or triggering an agent run
+    expect(runPrompts).toHaveLength(0);
+    expect(docs['sources/2026-12-23_微信-吕师傅与贺旭补充.md']).toBeUndefined();
+
+    // User can edit the pre-filled content before clicking save & sync
+    await act(async () => {
+      setInputValue(contentInput, `${contentInput.value}\n补充备注：已手工微调数字。`);
+    });
+    const syncBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保存并让助手同步项目')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      syncBtn.click();
+    });
+    await flushUi(40);
+
+    expect(docs['sources/2026-12-23_微信-吕师傅与贺旭补充.md']).toContain('已手工微调数字');
+    expect(runPrompts).toHaveLength(1);
+    expect(runPrompts[0]).toContain('sources/2026-12-23_微信-吕师傅与贺旭补充.md');
+
+    // Switching to CT-26110 swaps the sample list to CT-26110 presets
+    const proj2Btn = container.querySelector(
+      'button[data-project-id="CT-26110"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      proj2Btn.click();
+    });
+    await flushUi(40);
+
+    await act(async () => {
+      addSourceBtn.click();
+    });
+    await flushUi(20);
+
+    expect(document.querySelector('[data-testid="source-sample-ct26114-wechat-followup"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="source-sample-ct26110-phone-transcript"]')
+    ).not.toBeNull();
+  });
+
+  it('renders AI change red dots across views and clears them on inspection or mark-all-read', async () => {
+    state.last_diff = {
+      computed_at: '2026-12-23T11:00:00Z',
+      sources_changed: [],
+      card_updates_added: ['cu-budget'],
+      people_changed: ['person-qiu'],
+      board_transitions: [
+        {
+          item_id: 'bi-todo-early',
+          title: '直发邱主任复查资料清单',
+          from_column: '',
+          to_column: 'todo',
+        },
+        {
+          item_id: 'bi-resolved',
+          title: '确认周四短会无需前往',
+          from_column: 'blocked',
+          to_column: 'resolved',
+        },
+      ],
+      deliverables_updated: ['deliverables/person-qiu/复查配合清单.md'],
+      agent_md_changed: true,
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    // Sidebar nav tabs and topbar AGENT.md button display red dots
+    expect(container.querySelector('[data-testid="nav-ai-dot-board"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-card"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-people"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-docs"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="agent-md-ai-dot"]')).not.toBeNull();
+
+    // Board cards display top-right red dots + explicit AI change tags
+    expect(container.querySelector('[data-testid="ai-change-dot-bi-todo-early"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ai-change-tag-bi-todo-early"]')?.textContent).toContain(
+      'AI 新增'
+    );
+    expect(container.querySelector('[data-testid="ai-change-tag-bi-resolved"]')?.textContent).toContain(
+      '原「待核实卡点」'
+    );
+    expect(
+      container.querySelector('[data-testid="ai-change-dot-deliverable-bi-todo-early"]')
+    ).not.toBeNull();
+
+    // Clicking a highlighted board card opens SidePeek and clears its red dot
+    const movedCard = container.querySelector('[data-testid="board-card-bi-resolved"]') as HTMLElement;
+    await act(async () => {
+      movedCard.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="ai-change-dot-bi-resolved"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ai-change-dot-bi-todo-early"]')).not.toBeNull();
+
+    // Clicking "全部已读" in LastDiffBanner clears all remaining dots across all views
+    const markAllBtn = container.querySelector(
+      '[data-testid="mark-all-ai-changes-seen"]'
+    ) as HTMLButtonElement;
+    expect(markAllBtn).not.toBeNull();
+    await act(async () => {
+      markAllBtn.click();
+    });
+    await flushUi(20);
+
+    expect(container.querySelector('[data-testid="ai-change-dot-bi-todo-early"]')).toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-board"]')).toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-card"]')).toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-people"]')).toBeNull();
+    expect(container.querySelector('[data-testid="nav-ai-dot-docs"]')).toBeNull();
+    expect(container.querySelector('[data-testid="agent-md-ai-dot"]')).toBeNull();
+  });
 });
