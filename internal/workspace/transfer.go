@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const transferJournalFile = ".transfer_journal.json"
+const (
+	transferJournalFile = ".transfer_journal.json"
+	transferHistoryFile = ".transfer_history.json"
+)
 
 // ErrAlreadyTransferred indicates a cross-project board item has already been transferred to its target project.
 var ErrAlreadyTransferred = errors.New("workspace: board item already transferred")
@@ -22,6 +25,10 @@ type pendingTransferRecord struct {
 
 type transferJournal struct {
 	Pending []pendingTransferRecord `json:"pending"`
+}
+
+type transferHistory struct {
+	Completed []pendingTransferRecord `json:"completed"`
 }
 
 // transferAfterTargetWriteHook is an internal test seam invoked immediately after the target board is written.
@@ -74,6 +81,18 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		_ = m.removePendingTransferLocked(fromProjectID, itemID)
 		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q", ErrAlreadyTransferred, itemID, fromProjectID)
 	}
+
+	history, err := m.readTransferHistoryLocked(fromProjectID)
+	if err != nil {
+		return BoardItem{}, err
+	}
+	if prev, ok := findCompletedTransfer(history, itemID); ok {
+		// Repair source flag if it was externally reverted to false, and refuse duplicate cloning.
+		repaired := markSourceItemTransferred(fromBoard, srcIdx, prev.ToProjectID)
+		_ = m.saveBoardLocked(fromProjectID, repaired)
+		_ = m.removePendingTransferLocked(fromProjectID, itemID)
+		return BoardItem{}, fmt.Errorf("%w: board item %q in project %q was already transferred to %q", ErrAlreadyTransferred, itemID, fromProjectID, prev.ToProjectID)
+	}
 	if isBlank(srcItem.Title) || isBlank(srcItem.Description) {
 		return BoardItem{}, fmt.Errorf("%w: board item %q is missing required title or description", ErrInvalidInput, itemID)
 	}
@@ -98,6 +117,7 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 				if err := m.saveBoardLocked(fromProjectID, updatedFromBoard); err != nil {
 					return BoardItem{}, err
 				}
+				_ = m.recordCompletedTransferLocked(fromProjectID, history, pending)
 				_ = m.removePendingTransferLocked(fromProjectID, itemID)
 				return toBoard.Items[idx], nil
 			}
@@ -179,6 +199,7 @@ func (m *Manager) TransferBoardItem(fromProjectID, itemID, toProjectID string) (
 		return BoardItem{}, err
 	}
 
+	_ = m.recordCompletedTransferLocked(fromProjectID, history, pendingRec)
 	_ = m.removePendingTransferLocked(fromProjectID, itemID)
 	return cloned, nil
 }
@@ -281,6 +302,58 @@ func (m *Manager) removePendingTransferLocked(fromProjectID, sourceItemID string
 
 func findPendingTransfer(journal transferJournal, sourceItemID string) (pendingTransferRecord, bool) {
 	for _, rec := range journal.Pending {
+		if rec.SourceItemID == sourceItemID {
+			return rec, true
+		}
+	}
+	return pendingTransferRecord{}, false
+}
+
+func (m *Manager) readTransferHistoryLocked(fromProjectID string) (transferHistory, error) {
+	projectDir, err := m.requireProjectDir(fromProjectID)
+	if err != nil {
+		return transferHistory{}, err
+	}
+	var history transferHistory
+	if err := readStrictJSONFile(projectDir, transferHistoryFile, &history); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return transferHistory{Completed: []pendingTransferRecord{}}, nil
+		}
+		return transferHistory{}, err
+	}
+	if history.Completed == nil {
+		history.Completed = []pendingTransferRecord{}
+	}
+	return history, nil
+}
+
+func (m *Manager) recordCompletedTransferLocked(fromProjectID string, history transferHistory, rec pendingTransferRecord) error {
+	projectDir, err := m.requireProjectDir(fromProjectID)
+	if err != nil {
+		return err
+	}
+	target, err := resolveUnder(projectDir, []string{transferHistoryFile})
+	if err != nil {
+		return err
+	}
+	updated := make([]pendingTransferRecord, 0, len(history.Completed)+1)
+	replaced := false
+	for _, existing := range history.Completed {
+		if existing.SourceItemID == rec.SourceItemID {
+			updated = append(updated, rec)
+			replaced = true
+			continue
+		}
+		updated = append(updated, existing)
+	}
+	if !replaced {
+		updated = append(updated, rec)
+	}
+	return m.writeJSON(projectDir, target, transferHistory{Completed: updated})
+}
+
+func findCompletedTransfer(history transferHistory, sourceItemID string) (pendingTransferRecord, bool) {
+	for _, rec := range history.Completed {
 		if rec.SourceItemID == sourceItemID {
 			return rec, true
 		}

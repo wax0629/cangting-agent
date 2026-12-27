@@ -1,8 +1,40 @@
 {
   "records": {
+    "deliverables/person-he/分项粗估与望桐表跟进回复.md": {
+      "checked_at": "2026-12-22T18:35:00+08:00",
+      "recipient_id": "person-he",
+      "input_digest": "sha256:f3194eec90b35140212ba53a624ea89819cb048fd404aaf68305916d47c39595",
+      "content_version": "sha256:ff697a956bff5b49",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-he-split-estimate",
+          "rule_summary": "按大坝复查与进水口清障分项说明，大坝复查金额已标明待内部核价后填入、未臆测工期，清障项按对方要求暂空",
+          "passed": true,
+          "note": "发出前须先完成内部核价与工期确认并替换金额占位符，严禁照搬 16 万口头估算。"
+        },
+        {
+          "rule_id": "rule-he-no-clean-promise",
+          "rule_summary": "明确演示小爪偏小、工况未明前不作清障效果承诺",
+          "passed": true
+        },
+        {
+          "rule_id": "rule-he-separate-bridge",
+          "rule_summary": "望桐 7 号墩巡查表单独剥离归属桥梁项目跟进，不与砚湖材料混发",
+          "passed": true
+        },
+        {
+          "rule_id": "gr-no-duty-phone-callback",
+          "rule_summary": "未包含或引导回拨尾号 63 值班电话",
+          "passed": true
+        }
+      ]
+    },
     "deliverables/person-qiu/复查配合资料与到场确认单.md": {
       "checked_at": "2026-12-22T18:30:00+08:00",
       "recipient_id": "person-qiu",
+      "input_digest": "sha256:da253c5da30b82a17663eaff4169f587ef768615ab8b5c2dfd6b25fabc985c69",
+      "content_version": "sha256:1bca2f7ad5ff737e",
       "passed": true,
       "checks": [
         {
@@ -42,37 +74,11 @@
         }
       ]
     },
-    "deliverables/person-he/分项粗估与望桐表跟进回复.md": {
-      "checked_at": "2026-12-22T18:35:00+08:00",
-      "recipient_id": "person-he",
-      "passed": true,
-      "checks": [
-        {
-          "rule_id": "rule-he-split-estimate",
-          "rule_summary": "按大坝复查与进水口清障分项说明，大坝复查金额已标明待内部核价后填入、未臆测工期，清障项按对方要求暂空",
-          "passed": true,
-          "note": "发出前须先完成内部核价与工期确认并替换金额占位符，严禁照搬 16 万口头估算。"
-        },
-        {
-          "rule_id": "rule-he-no-clean-promise",
-          "rule_summary": "明确演示小爪偏小、工况未明前不作清障效果承诺",
-          "passed": true
-        },
-        {
-          "rule_id": "rule-he-separate-bridge",
-          "rule_summary": "望桐 7 号墩巡查表单独剥离归属桥梁项目跟进，不与砚湖材料混发",
-          "passed": true
-        },
-        {
-          "rule_id": "gr-no-duty-phone-callback",
-          "rule_summary": "未包含或引导回拨尾号 63 值班电话",
-          "passed": true
-        }
-      ]
-    },
     "deliverables/person-rnd-tool/进水口清障工具工况评估请教.md": {
       "checked_at": "2026-12-22T18:40:00+08:00",
       "recipient_id": "person-rnd-tool",
+      "input_digest": "sha256:14fd30c6cb8e33a31c680d7a818f68022d2ee4e9ad6e5cccd4afd62ba4205066",
+      "content_version": "sha256:7498230d3f0f53af",
       "passed": true,
       "checks": [
         {

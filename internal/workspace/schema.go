@@ -2,6 +2,12 @@
 // deterministic validation, and state diff contracts for Cangting sales projects.
 package workspace
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
 // EvidenceRef points to a verbatim quote (ignoring whitespace) inside a project source file.
 type EvidenceRef struct {
 	SourcePath string `json:"source_path"`
@@ -250,6 +256,10 @@ type FirewallRuleCheck struct {
 type FirewallAuditRecord struct {
 	CheckedAt       string              `json:"checked_at"`
 	RecipientID     string              `json:"recipient_id,omitempty"`
+	InputDigest     string              `json:"input_digest,omitempty"`
+	ContentVersion  string              `json:"content_version,omitempty"`
+	Stale           bool                `json:"stale,omitempty"`
+	StaleReason     string              `json:"stale_reason,omitempty"`
 	Passed          bool                `json:"passed"`
 	Checks          []FirewallRuleCheck `json:"checks"`
 	AutoRevisedNote string              `json:"auto_revised_note,omitempty"`
@@ -285,4 +295,48 @@ type FileEntry struct {
 	SizeBytes int64  `json:"size_bytes"`
 	Lines     int    `json:"lines"`
 	UpdatedAt string `json:"updated_at"`
+}
+
+// ContentVersion returns the canonical SHA-256 fingerprint for optimistic concurrency checks.
+func ContentVersion(content string) string {
+	return ContentVersionBytes([]byte(content))
+}
+
+// ContentVersionBytes returns the canonical SHA-256 fingerprint of raw bytes.
+func ContentVersionBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:8])
+}
+
+func canonicalJSONVersion(v any) string {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return ""
+	}
+	raw = append(raw, '\n')
+	return ContentVersionBytes(raw)
+}
+
+// ProjectVersion returns the canonical content version for a normalized Project.
+func ProjectVersion(p Project) string {
+	return canonicalJSONVersion(normalizeProject(p))
+}
+
+// PeopleVersion returns the canonical content version for a normalized PeopleFile.
+func PeopleVersion(pf PeopleFile) string {
+	return canonicalJSONVersion(normalizePeopleFile(pf))
+}
+
+// BoardVersion returns the canonical content version for a normalized BoardFile.
+func BoardVersion(bf BoardFile) string {
+	return canonicalJSONVersion(normalizeBoardFile(bf))
+}
+
+// CardUpdateVersion returns a deterministic fingerprint of a single CardUpdate entry
+// so salesperson confirm/dismiss actions bind to the exact proposal and evidence reviewed.
+func CardUpdateVersion(cu CardUpdate) string {
+	if cu.Evidence == nil {
+		cu.Evidence = []EvidenceRef{}
+	}
+	return canonicalJSONVersion(cu)
 }

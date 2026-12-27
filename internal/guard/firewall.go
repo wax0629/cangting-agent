@@ -2,11 +2,14 @@ package guard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/wax0629/cangting-agent/internal/workspace"
@@ -496,6 +499,55 @@ func firewallStripCodeFence(raw string) string {
 	return strings.TrimSpace(strings.TrimSuffix(body, "```"))
 }
 
+// ComputeFirewallInputDigest returns a deterministic SHA-256 digest covering the exact
+// deliverable body and recipient-scoped rule set evaluated by the outbound firewall.
+// Changes to unrelated recipients or non-rule project fields do not alter this digest.
+func ComputeFirewallInputDigest(in FirewallReviewInput, manualMissing bool) string {
+	type digestPayload struct {
+		ManualMissing     bool                 `json:"manual_missing"`
+		CompanyManual     string               `json:"company_manual"`
+		ProjectID         string               `json:"project_id"`
+		ProjectName       string               `json:"project_name"`
+		ClientOrg         string               `json:"client_org"`
+		PartnerOrg        string               `json:"partner_org"`
+		ProjectSummary    string               `json:"project_summary"`
+		AgentMD           string               `json:"agent_md"`
+		ProjectGuardrails []workspace.RuleItem `json:"project_guardrails"`
+		DeliverablePath   string               `json:"deliverable_path"`
+		Recipient         *workspace.Person    `json:"recipient"`
+		RoleTips          []string             `json:"role_tips"`
+		CandidateMarkdown string               `json:"candidate_markdown"`
+	}
+
+	var recipientCopy *workspace.Person
+	if in.Recipient != nil {
+		cloned := clonePerson(*in.Recipient)
+		recipientCopy = &cloned
+	}
+	roleTips := []string{}
+	if len(in.RoleTips) > 0 {
+		roleTips = slices.Clone(in.RoleTips)
+	}
+	payload := digestPayload{
+		ManualMissing:     manualMissing,
+		CompanyManual:     in.CompanyManual,
+		ProjectID:         in.ProjectID,
+		ProjectName:       in.ProjectName,
+		ClientOrg:         in.ClientOrg,
+		PartnerOrg:        in.PartnerOrg,
+		ProjectSummary:    in.ProjectSummary,
+		AgentMD:           in.AgentMD,
+		ProjectGuardrails: cloneRuleItems(in.ProjectGuardrails),
+		DeliverablePath:   in.DeliverablePath,
+		Recipient:         recipientCopy,
+		RoleTips:          roleTips,
+		CandidateMarkdown: in.CandidateMarkdown,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func firewallParseRawVerdict(raw string) (reviewRawVerdict, error) {
 	cleaned := firewallStripCodeFence(raw)
 	if cleaned == "" {
@@ -503,6 +555,9 @@ func firewallParseRawVerdict(raw string) (reviewRawVerdict, error) {
 	}
 	if !strings.HasPrefix(cleaned, "{") || !strings.HasSuffix(cleaned, "}") {
 		return reviewRawVerdict{}, errors.New("guard: firewall reviewer output is not a JSON object")
+	}
+	if err := validateNoDuplicateJSONKeys([]byte(cleaned)); err != nil {
+		return reviewRawVerdict{}, fmt.Errorf("guard: ambiguous firewall verdict JSON: %w", err)
 	}
 
 	dec := json.NewDecoder(strings.NewReader(cleaned))

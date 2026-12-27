@@ -284,7 +284,7 @@ func (r *Decision2HybridReviewer) tryFastPass(
 }
 
 func decision2DecodeResponse(raw []byte) (decision2Response, error) {
-	if err := decision2ValidateNoDuplicateKeys(raw); err != nil {
+	if err := validateNoDuplicateJSONKeys(raw); err != nil {
 		return decision2Response{}, err
 	}
 	var parsed decision2Response
@@ -294,7 +294,7 @@ func decision2DecodeResponse(raw []byte) (decision2Response, error) {
 	return parsed, nil
 }
 
-func decision2ValidateNoDuplicateKeys(raw []byte) error {
+func validateNoDuplicateJSONKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 
@@ -303,14 +303,14 @@ func decision2ValidateNoDuplicateKeys(raw []byte) error {
 		return err
 	}
 	if delim, ok := first.(json.Delim); !ok || delim != '{' {
-		return errors.New("guard: decision2 response must be a JSON object")
+		return errors.New("guard: JSON payload must be a JSON object")
 	}
 	if err := decision2CheckObjectKeys(dec); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return errors.New("guard: decision2 response contains trailing JSON data")
+			return errors.New("guard: JSON payload contains trailing data")
 		}
 		return err
 	}

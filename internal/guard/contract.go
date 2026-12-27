@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/wax0629/cangting-agent/internal/workspace"
 )
@@ -16,11 +17,32 @@ var (
 	ErrValidationFailed = errors.New("guard: candidate content validation failed")
 	// ErrDecisionRegression indicates candidate JSON attempted to revert, alter, or delete an explicit user decision.
 	ErrDecisionRegression = errors.New("guard: cannot revert or overwrite user-decided status")
+	// ErrVersionConflict indicates expected_version did not match the current on-disk file version under lock.
+	ErrVersionConflict = errors.New("guard: file version conflict")
 	// ErrFirewallRejected indicates the context-isolated outbound firewall reviewer blocked a deliverable write.
 	ErrFirewallRejected = errors.New("guard: outbound deliverable blocked by firewall review")
 	// ErrReviewerUnavailable indicates a deliverable write failed because the firewall reviewer is nil or errored.
 	ErrReviewerUnavailable = errors.New("guard: outbound firewall reviewer unavailable")
 )
+
+// VersionConflictError reports a failed optimistic concurrency check inside the workspace lock.
+type VersionConflictError struct {
+	RelPath         string
+	ExpectedVersion string
+	CurrentVersion  string
+	Missing         bool
+}
+
+func (e *VersionConflictError) Error() string {
+	if e.Missing {
+		return fmt.Sprintf("%v: %s does not exist (expected version %q)", ErrVersionConflict, e.RelPath, e.ExpectedVersion)
+	}
+	return fmt.Sprintf("%v: %s has version %q, expected %q", ErrVersionConflict, e.RelPath, e.CurrentVersion, e.ExpectedVersion)
+}
+
+func (e *VersionConflictError) Unwrap() error {
+	return ErrVersionConflict
+}
 
 // FirewallReviewInput contains the strictly isolated workspace facts passed to an outbound deliverable Reviewer.
 // It excludes all main-agent conversation history and session store types.
@@ -70,17 +92,19 @@ func (f ReviewerFunc) ReviewDeliverable(ctx context.Context, in FirewallReviewIn
 
 // WriteRequest describes an agent-initiated full-file create or overwrite targeting a workspace-relative path.
 type WriteRequest struct {
-	RelPath    string
-	Content    string
-	CreateOnly bool
+	RelPath         string
+	Content         string
+	CreateOnly      bool
+	ExpectedVersion string
 }
 
 // EditRequest describes an agent-initiated exact text replacement targeting an existing workspace-relative path.
 type EditRequest struct {
-	RelPath    string
-	OldText    string
-	NewText    string
-	ReplaceAll bool
+	RelPath         string
+	OldText         string
+	NewText         string
+	ReplaceAll      bool
+	ExpectedVersion string
 }
 
 // MutationResult reports post-commit metadata after a guarded Write or Edit succeeds.

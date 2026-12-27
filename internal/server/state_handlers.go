@@ -17,6 +17,7 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -31,6 +32,11 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			if curVer := workspace.ProjectVersion(proj); curVer != expectedVersion {
+				return versionConflictResult("项目卡", expectedVersion, curVer)
+			}
 		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
@@ -80,7 +86,14 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectResponse{
+				Project:            saved,
+				Version:            workspace.ProjectVersion(saved),
+				CardUpdateVersions: cardUpdateVersionsMap(saved.CardUpdates),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -98,6 +111,8 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, `status must be "confirmed" or "dismissed"`)
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
+	expectedItemVersion := strings.TrimSpace(req.ExpectedItemVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -112,6 +127,11 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			if curVer := workspace.ProjectVersion(proj); curVer != expectedVersion {
+				return versionConflictResult("项目卡", expectedVersion, curVer)
+			}
 		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
@@ -136,6 +156,11 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 				errMsg:  fmt.Sprintf("card update %q not found in project %q", updateID, projectID),
 			}
 		}
+		if expectedItemVersion != "" {
+			if curItemVer := workspace.CardUpdateVersion(proj.CardUpdates[foundIdx]); curItemVer != expectedItemVersion {
+				return versionConflictResult("该条项目卡更新建议", expectedItemVersion, curItemVer)
+			}
+		}
 
 		proj.CardUpdates[foundIdx].Status = req.Status
 		if err := workspace.ValidateProject(proj, people, sources); err != nil {
@@ -149,7 +174,14 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectResponse{
+				Project:            saved,
+				Version:            workspace.ProjectVersion(saved),
+				CardUpdateVersions: cardUpdateVersionsMap(saved.CardUpdates),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -165,6 +197,7 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "people list is required")
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	candidate := workspace.PeopleFile{People: slices.Clone(*req.People)}
 
@@ -177,6 +210,15 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 
 		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			curPeople, perr := s.readPeopleOrEmptyLocked(projectID)
+			if perr != nil {
+				return apiResult{err: perr}
+			}
+			if curVer := workspace.PeopleVersion(curPeople); curVer != expectedVersion {
+				return versionConflictResult("人物档案", expectedVersion, curVer)
+			}
 		}
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
@@ -206,7 +248,13 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: saved}
+		return apiResult{
+			status: http.StatusOK,
+			payload: PutPeopleResponse{
+				People:  saved.People,
+				Version: workspace.PeopleVersion(saved),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -222,6 +270,7 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "items list is required")
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -237,6 +286,11 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return apiResult{err: err}
 		}
+		if expectedVersion != "" {
+			if curVer := workspace.BoardVersion(oldBoard); curVer != expectedVersion {
+				return versionConflictResult("推进看板", expectedVersion, curVer)
+			}
+		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
 			return apiResult{err: err}
@@ -250,6 +304,29 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
 			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
 		}
+		for _, item := range candidate.Items {
+			if item.DeliverablePath == "" {
+				continue
+			}
+			exact, alias, cerr := s.findExactDocPathLocked(projectID, projectDocDeliverable, item.DeliverablePath)
+			if cerr != nil {
+				return apiResult{err: cerr}
+			}
+			if !exact {
+				if alias != "" {
+					return apiResult{
+						status:  http.StatusBadRequest,
+						errCode: ErrCodeInvalidInput,
+						errMsg:  fmt.Sprintf("board item %q deliverable_path %q conflicts with %q differing only by case", item.ID, item.DeliverablePath, alias),
+					}
+				}
+				return apiResult{
+					status:  http.StatusBadRequest,
+					errCode: ErrCodeInvalidInput,
+					errMsg:  fmt.Sprintf("board item %q deliverable_path %q does not exist in project %q", item.ID, item.DeliverablePath, projectID),
+				}
+			}
+		}
 		if err := s.mgr.SaveBoard(projectID, candidate); err != nil {
 			return apiResult{err: err}
 		}
@@ -258,7 +335,13 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: saved}
+		return apiResult{
+			status: http.StatusOK,
+			payload: PutBoardResponse{
+				Items:   saved.Items,
+				Version: workspace.BoardVersion(saved),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }

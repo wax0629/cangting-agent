@@ -206,10 +206,11 @@ type Service struct {
 
 	diffTracker *svcDiffTracker
 
-	resetMu       sync.RWMutex
-	sessionMu     sync.Mutex
-	sessionProjMu sync.RWMutex
-	sessionProjs  map[string]string
+	resetMu            sync.RWMutex
+	sessionMu          sync.Mutex
+	sessionProjMu      sync.RWMutex
+	sessionProjs       map[string]string
+	clearStoreTablesFn func(context.Context) error
 
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
@@ -268,7 +269,13 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	allTools = append(allTools, readTools...)
 	allTools = append(allTools, mutTools...)
 
-	policyHook := NewGuardPolicyHook(g)
+	var svc *Service
+	policyHook := NewScopedGuardPolicyHook(g, func(ctx context.Context, sessionID string) (string, bool) {
+		if svc == nil {
+			return "", false
+		}
+		return svc.ResolveSessionProjectID(ctx, sessionID)
+	})
 	contextHook, err := NewWorkspaceContextHook(mgr)
 	if err != nil {
 		return nil, err
@@ -370,7 +377,7 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("agent: subscribe run events: %w", err)
 	}
 
-	svc := &Service{
+	svc = &Service{
 		mgr:           mgr,
 		guard:         g,
 		reviewer:      assembled.reviewer,
@@ -849,11 +856,19 @@ func (s *Service) Reset(ctx context.Context) error {
 		return err
 	}
 
-	if err := seed.Reset(s.mgr.DataDir()); err != nil {
-		return fmt.Errorf("agent: reset workspace seed: %w", err)
+	// Stage factory seed assets first and clear SQLite before swapping live files so a store
+	// failure leaves workspace files untouched and rolls paused sessions back cleanly.
+	staged, err := seed.StageReset(s.mgr.DataDir())
+	if err != nil {
+		return fmt.Errorf("agent: stage workspace seed: %w", err)
 	}
+	defer staged.Abort()
 
-	if err := s.svcClearStoreTables(ctx); err != nil {
+	clearFn := s.svcClearStoreTables
+	if s.clearStoreTablesFn != nil {
+		clearFn = s.clearStoreTablesFn
+	}
+	if err := clearFn(ctx); err != nil {
 		return fmt.Errorf("agent: clear runtime store: %w", err)
 	}
 	cleared = true
@@ -863,6 +878,10 @@ func (s *Service) Reset(ctx context.Context) error {
 	s.sessionProjMu.Lock()
 	clear(s.sessionProjs)
 	s.sessionProjMu.Unlock()
+
+	if err := staged.Commit(); err != nil {
+		return fmt.Errorf("agent: commit workspace seed: %w", err)
+	}
 
 	return nil
 }

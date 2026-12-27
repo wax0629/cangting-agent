@@ -163,7 +163,7 @@ func svcTestNewBoardEditPayload(t *testing.T, dataDir string) (oldText, newText 
       "description": "按邱主任要求在周四内部交接班短会前同步拟到场人员与局部图纸需求。",
       "column": "todo",
       "target_person_id": "person-qiu",
-      "deliverable_path": "deliverables/person-qiu/节后复查到场确认.md",
+      "deliverable_path": "deliverables/person-qiu/复查配合资料与到场确认单.md",
       "raised_evidence": [
         {
           "source_path": "sources/2026-12-22_1709_微信-邱主任.md",
@@ -190,14 +190,14 @@ func TestServiceFullToolLoopAutoDiffAndFirewallIsolation(t *testing.T) {
 		svcTestToolUseTurn("tc_read_1", "read", map[string]any{
 			"path": "projects/CT-26114/board.json",
 		}),
+		svcTestToolUseTurn("tc_write_1", "write", map[string]any{
+			"path":    deliverableRel,
+			"content": deliverableBody,
+		}),
 		svcTestToolUseTurn("tc_edit_1", "edit", map[string]any{
 			"path":     "projects/CT-26114/board.json",
 			"old_text": oldBoardTail,
 			"new_text": newBoardTail,
-		}),
-		svcTestToolUseTurn("tc_write_1", "write", map[string]any{
-			"path":    deliverableRel,
-			"content": deliverableBody,
 		}),
 		svcTestTextTurn("已更新看板并起草给邱主任的节后复查到场确认草稿。"),
 		svcTestTextTurn("好的，这是一轮纯聊天回复，不会修改任何工作区文件。"),

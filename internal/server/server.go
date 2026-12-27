@@ -2,8 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -507,8 +505,42 @@ func decodeStrictJSONBytes(raw []byte, dst any) error {
 }
 
 func computeContentVersion(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return "sha256:" + hex.EncodeToString(sum[:8])
+	return workspace.ContentVersion(content)
+}
+
+func extractExpectedVersion(r *http.Request, bodyExpected string) string {
+	if v := strings.TrimSpace(bodyExpected); v != "" {
+		return v
+	}
+	if r == nil {
+		return ""
+	}
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if ifMatch == "" || ifMatch == "*" {
+		return ""
+	}
+	ifMatch = strings.TrimPrefix(ifMatch, "W/")
+	return strings.Trim(ifMatch, `"`)
+}
+
+func versionConflictResult(resource, expected, current string) apiResult {
+	msg := fmt.Sprintf("%s 已被后台更新（当前版本 %s，请求基于旧版本 %s），请刷新查看最新内容后再保存", resource, current, expected)
+	if current == "" {
+		msg = fmt.Sprintf("%s 不存在或已被移除（请求基于旧版本 %s），请刷新后再试", resource, expected)
+	}
+	return apiResult{
+		status:  http.StatusConflict,
+		errCode: ErrCodeVersionConflict,
+		errMsg:  msg,
+	}
+}
+
+func cardUpdateVersionsMap(updates []workspace.CardUpdate) map[string]string {
+	m := make(map[string]string, len(updates))
+	for _, cu := range updates {
+		m[cu.ID] = workspace.CardUpdateVersion(cu)
+	}
+	return m
 }
 
 func validateTextUTF8(content string, requireNonEmpty bool) error {

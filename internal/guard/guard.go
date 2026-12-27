@@ -152,6 +152,9 @@ func (g *Guard) Write(ctx context.Context, req WriteRequest) (MutationResult, er
 	if req.CreateOnly && exists {
 		return MutationResult{}, fmt.Errorf("%w: %s already exists", workspace.ErrAlreadyExists, target.relPath)
 	}
+	if err := g.checkExpectedVersionLocked(target, exists, req.ExpectedVersion); err != nil {
+		return MutationResult{}, err
+	}
 	return g.commitNonDeliverable(target, req.Content, !exists, 0)
 }
 
@@ -176,11 +179,40 @@ func (g *Guard) Edit(ctx context.Context, req EditRequest) (MutationResult, erro
 	if err != nil {
 		return MutationResult{}, err
 	}
+	if err := g.checkExpectedVersionLocked(target, exists, req.ExpectedVersion); err != nil {
+		return MutationResult{}, err
+	}
 	candidate, replacements, _, err := g.prepareEditCandidate(target, exists, req)
 	if err != nil {
 		return MutationResult{}, err
 	}
 	return g.commitNonDeliverable(target, candidate, false, replacements)
+}
+
+func (g *Guard) checkExpectedVersionLocked(target resolvedTarget, exists bool, expectedVersion string) error {
+	if expectedVersion == "" {
+		return nil
+	}
+	if !exists {
+		return &VersionConflictError{
+			RelPath:         target.relPath,
+			ExpectedVersion: expectedVersion,
+			Missing:         true,
+		}
+	}
+	currentText, err := g.readManagedText(target)
+	if err != nil {
+		return err
+	}
+	currentVersion := workspace.ContentVersion(currentText)
+	if currentVersion != expectedVersion {
+		return &VersionConflictError{
+			RelPath:         target.relPath,
+			ExpectedVersion: expectedVersion,
+			CurrentVersion:  currentVersion,
+		}
+	}
+	return nil
 }
 
 func (g *Guard) prepareEditCandidate(
@@ -231,14 +263,15 @@ func (g *Guard) prepareEditCandidate(
 }
 
 type deliverableSnapshot struct {
-	target        resolvedTarget
-	existedBefore bool
-	existingText  string
-	candidate     string
-	replacements  int
-	recipientID   string
-	input         FirewallReviewInput
-	manualMissing bool
+	target          resolvedTarget
+	existedBefore   bool
+	existingText    string
+	candidate       string
+	replacements    int
+	recipientID     string
+	expectedVersion string
+	input           FirewallReviewInput
+	manualMissing   bool
 }
 
 func (g *Guard) executeDeliverableWrite(ctx context.Context, req WriteRequest) (MutationResult, error) {
@@ -268,6 +301,9 @@ func (g *Guard) captureDeliverableWriteSnapshot(req WriteRequest) (deliverableSn
 	if req.CreateOnly && exists {
 		return deliverableSnapshot{}, fmt.Errorf("%w: %s already exists", workspace.ErrAlreadyExists, target.relPath)
 	}
+	if err := g.checkExpectedVersionLocked(target, exists, req.ExpectedVersion); err != nil {
+		return deliverableSnapshot{}, err
+	}
 
 	var existingText string
 	if exists {
@@ -277,7 +313,12 @@ func (g *Guard) captureDeliverableWriteSnapshot(req WriteRequest) (deliverableSn
 		}
 	}
 
-	return g.buildDeliverableSnapshot(target, exists, existingText, req.Content, 0)
+	snap, err := g.buildDeliverableSnapshot(target, exists, existingText, req.Content, 0)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+	snap.expectedVersion = req.ExpectedVersion
+	return snap, nil
 }
 
 func (g *Guard) captureDeliverableEditSnapshot(req EditRequest) (deliverableSnapshot, error) {
@@ -288,12 +329,20 @@ func (g *Guard) captureDeliverableEditSnapshot(req EditRequest) (deliverableSnap
 	if err != nil {
 		return deliverableSnapshot{}, err
 	}
+	if err := g.checkExpectedVersionLocked(target, exists, req.ExpectedVersion); err != nil {
+		return deliverableSnapshot{}, err
+	}
 	candidate, replacements, existingText, err := g.prepareEditCandidate(target, exists, req)
 	if err != nil {
 		return deliverableSnapshot{}, err
 	}
 
-	return g.buildDeliverableSnapshot(target, true, existingText, candidate, replacements)
+	snap, err := g.buildDeliverableSnapshot(target, true, existingText, candidate, replacements)
+	if err != nil {
+		return deliverableSnapshot{}, err
+	}
+	snap.expectedVersion = req.ExpectedVersion
+	return snap, nil
 }
 
 func (g *Guard) buildDeliverableSnapshot(
@@ -375,6 +424,9 @@ func (g *Guard) runDeliverableCommit(
 	if isEdit && !existsNow {
 		return MutationResult{}, fmt.Errorf("%w: %s", workspace.ErrNotFound, target.relPath)
 	}
+	if err := g.checkExpectedVersionLocked(target, existsNow, snap.expectedVersion); err != nil {
+		return MutationResult{}, err
+	}
 	if existsNow != snap.existedBefore {
 		return MutationResult{}, fmt.Errorf(
 			"%w: %s changed on disk during outbound review; re-read the workspace and retry",
@@ -435,10 +487,12 @@ func (g *Guard) runDeliverableCommit(
 		})
 	}
 	record := workspace.FirewallAuditRecord{
-		CheckedAt:   g.now().UTC().Format(time.RFC3339),
-		RecipientID: recipientID,
-		Passed:      true,
-		Checks:      checks,
+		CheckedAt:      g.now().UTC().Format(time.RFC3339),
+		RecipientID:    recipientID,
+		InputDigest:    ComputeFirewallInputDigest(latestInput, latestManualMissing),
+		ContentVersion: workspace.ContentVersion(snap.candidate),
+		Passed:         true,
+		Checks:         checks,
 	}
 	audits.Records[target.projectRelPath] = record
 
@@ -794,6 +848,9 @@ func (g *Guard) commitProjectJSON(
 	created bool,
 	replacements int,
 ) (MutationResult, error) {
+	if err := validateRequiredJSONArrays(candidate, guardProjectJSON, "workstreams", "card_updates", "conflicts", "guardrails"); err != nil {
+		return MutationResult{}, err
+	}
 	var proj workspace.Project
 	if err := decodeStrictGuardJSON(candidate, guardProjectJSON, &proj); err != nil {
 		return MutationResult{}, err
@@ -852,6 +909,9 @@ func (g *Guard) commitPeopleJSON(
 	created bool,
 	replacements int,
 ) (MutationResult, error) {
+	if err := validateRequiredJSONArrays(candidate, guardPeopleJSON, "people"); err != nil {
+		return MutationResult{}, err
+	}
 	var people workspace.PeopleFile
 	if err := decodeStrictGuardJSON(candidate, guardPeopleJSON, &people); err != nil {
 		return MutationResult{}, err
@@ -894,6 +954,9 @@ func (g *Guard) commitBoardJSON(
 	created bool,
 	replacements int,
 ) (MutationResult, error) {
+	if err := validateRequiredJSONArrays(candidate, guardBoardJSON, "items"); err != nil {
+		return MutationResult{}, err
+	}
 	var board workspace.BoardFile
 	if err := decodeStrictGuardJSON(candidate, guardBoardJSON, &board); err != nil {
 		return MutationResult{}, err
@@ -910,6 +973,9 @@ func (g *Guard) commitBoardJSON(
 	if err := workspace.ValidateBoardForProject(target.projectID, board, people, sources); err != nil {
 		return MutationResult{}, fmt.Errorf("%w: %w", ErrValidationFailed, err)
 	}
+	if err := g.checkBoardDeliverablesExist(target.projectID, board.Items); err != nil {
+		return MutationResult{}, err
+	}
 
 	var existingItems []workspace.BoardItem
 	existing, err := g.mgr.ReadBoard(target.projectID)
@@ -918,6 +984,12 @@ func (g *Guard) commitBoardJSON(
 	}
 	if err == nil {
 		existingItems = existing.Items
+	}
+	if len(existingItems) > 0 && len(board.Items) == 0 {
+		return MutationResult{}, fmt.Errorf(
+			"%w: refusing to clear all %d existing board items via file write; move finished items to column \"resolved\" instead",
+			ErrValidationFailed, len(existingItems),
+		)
 	}
 	if err := checkBoardDecisions(existingItems, board.Items); err != nil {
 		return MutationResult{}, err
@@ -1082,9 +1154,11 @@ func checkCardUpdateDecisions(existing, candidate []workspace.CardUpdate) error 
 		if next.Status != old.Status ||
 			next.Field != old.Field ||
 			next.OldValue != old.OldValue ||
-			next.NewValue != old.NewValue {
+			next.NewValue != old.NewValue ||
+			next.Reason != old.Reason ||
+			!slices.Equal(next.Evidence, old.Evidence) {
 			return fmt.Errorf(
-				"%w: card_update %q was already %q by user and its field/old_value/new_value/status cannot be altered; 保留已裁定记录不动，若新材料带来二次变化，请新增独立 id 的 CardUpdate 或在回复中显式告知用户",
+				"%w: card_update %q was already %q by user and cannot be altered (including reason and evidence); 保留已裁定记录不动，若新材料带来二次变化，请新增独立 id 的 CardUpdate 或在回复中显式告知用户",
 				ErrDecisionRegression, old.ID, old.Status,
 			)
 		}
@@ -1117,32 +1191,64 @@ func checkBoardDecisions(existing, candidate []workspace.BoardItem) error {
 	}
 
 	for _, old := range existing {
-		if !old.ResolvedByUser {
-			continue
+		if old.ResolvedByUser {
+			next, ok := nextByID[old.ID]
+			if !ok {
+				return fmt.Errorf(
+					"%w: board item %q was resolved_by_user=true and cannot be deleted; 保留已人工解决记录不动，若新材料导致事项重新出现，请新增独立 id 的 BoardItem 或在回复中显式告知用户",
+					ErrDecisionRegression, old.ID,
+				)
+			}
+			if next.Column != workspace.BoardColumnResolved || !next.ResolvedByUser {
+				return fmt.Errorf(
+					"%w: board item %q was resolved_by_user=true and must stay in column \"resolved\" with resolved_by_user=true; 保留已人工解决记录不动，若新材料导致事项重新出现，请新增独立 id 的 BoardItem 或在回复中显式告知用户",
+					ErrDecisionRegression, old.ID,
+				)
+			}
+			if !boardItemEqual(old, next) {
+				return fmt.Errorf(
+					"%w: board item %q was resolved_by_user=true and none of its fields may be altered; 保留已人工解决记录不动，若新材料导致事项重新出现，请新增独立 id 的 BoardItem 或在回复中显式告知用户",
+					ErrDecisionRegression, old.ID,
+				)
+			}
 		}
-		next, ok := nextByID[old.ID]
-		if !ok {
-			return fmt.Errorf(
-				"%w: board item %q was resolved_by_user=true and cannot be deleted; 保留已人工解决记录不动，若新材料导致事项重新出现，请新增独立 id 的 BoardItem 或在回复中显式告知用户",
-				ErrDecisionRegression, old.ID,
-			)
-		}
-		if next.Column != workspace.BoardColumnResolved || !next.ResolvedByUser {
-			return fmt.Errorf(
-				"%w: board item %q was resolved_by_user=true and must stay in column \"resolved\" with resolved_by_user=true; 保留已人工解决记录不动，若新材料导致事项重新出现，请新增独立 id 的 BoardItem 或在回复中显式告知用户",
-				ErrDecisionRegression, old.ID,
-			)
+
+		if old.CrossProject != nil && old.CrossProject.Transferred {
+			next, ok := nextByID[old.ID]
+			if !ok {
+				return fmt.Errorf(
+					"%w: board item %q was already transferred to project %q and cannot be deleted",
+					ErrDecisionRegression, old.ID, old.CrossProject.TargetProjectID,
+				)
+			}
+			if next.CrossProject == nil ||
+				!next.CrossProject.Transferred ||
+				next.CrossProject.TargetProjectID != old.CrossProject.TargetProjectID {
+				return fmt.Errorf(
+					"%w: board item %q was already transferred to project %q and cross_project.transferred cannot be reverted or altered",
+					ErrDecisionRegression, old.ID, old.CrossProject.TargetProjectID,
+				)
+			}
 		}
 	}
 
 	for _, next := range candidate {
+		if next.CrossProject != nil && next.CrossProject.Transferred {
+			old, existed := oldByID[next.ID]
+			if !existed || old.CrossProject == nil || !old.CrossProject.Transferred {
+				return fmt.Errorf(
+					"%w: board item %q cannot set cross_project.transferred=true by agent; 跨项目转移仅限用户在工作台操作，AI 应保持 transferred=false",
+					ErrDecisionRegression, next.ID,
+				)
+			}
+		}
 		if !next.ResolvedByUser {
 			continue
 		}
 		old, existed := oldByID[next.ID]
 		if !existed || !old.ResolvedByUser {
 			return fmt.Errorf(
-				"%w: board item %q cannot set resolved_by_user=true by agent; 仅用户可在工作台手动标记人工已解决，AI 依据新证据消解事项时请保持 resolved_by_user=false 并将 column 设为 \"resolved\"",
+				"%w: board item %q cannot set resolved_by_user=true by agent; 仅用户可在工作台手动标记人工已解决，AI 依据新证据将事项标为已解决时请保持 resolved_by_user=false 并将 column 设为 \"resolved\"",
 				ErrDecisionRegression, next.ID,
 			)
 		}
@@ -1154,6 +1260,61 @@ func checkBoardDecisions(existing, candidate []workspace.BoardItem) error {
 		}
 	}
 
+	return nil
+}
+
+func boardItemEqual(a, b workspace.BoardItem) bool {
+	if a.ID != b.ID ||
+		a.Title != b.Title ||
+		a.Description != b.Description ||
+		a.Column != b.Column ||
+		a.TargetPersonID != b.TargetPersonID ||
+		a.Deadline != b.Deadline ||
+		a.DeliverablePath != b.DeliverablePath ||
+		a.ResolutionNote != b.ResolutionNote ||
+		a.ResolvedByUser != b.ResolvedByUser ||
+		!slices.Equal(a.RaisedEvidence, b.RaisedEvidence) ||
+		!slices.Equal(a.ResolvedEvidence, b.ResolvedEvidence) {
+		return false
+	}
+	if (a.CrossProject == nil) != (b.CrossProject == nil) {
+		return false
+	}
+	if a.CrossProject != nil {
+		return a.CrossProject.TargetProjectID == b.CrossProject.TargetProjectID &&
+			a.CrossProject.Reason == b.CrossProject.Reason &&
+			a.CrossProject.Transferred == b.CrossProject.Transferred
+	}
+	return true
+}
+
+func (g *Guard) checkBoardDeliverablesExist(projectID string, items []workspace.BoardItem) error {
+	projectDir, err := g.ensureProjectDirExists(projectID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.DeliverablePath == "" {
+			continue
+		}
+		parts := strings.Split(item.DeliverablePath, "/")
+		exists, alias, err := inspectExactCasePath(projectDir, parts, path.Join(guardProjectsDir, projectID, item.DeliverablePath))
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if alias != "" {
+				return fmt.Errorf(
+					"%w: board item %q deliverable_path %q conflicts with %q differing only by case",
+					ErrValidationFailed, item.ID, item.DeliverablePath, alias,
+				)
+			}
+			return fmt.Errorf(
+				"%w: board item %q deliverable_path %q does not exist on disk; create the deliverable file before linking it on board.json",
+				ErrValidationFailed, item.ID, item.DeliverablePath,
+			)
+		}
+	}
 	return nil
 }
 
@@ -1283,6 +1444,31 @@ func validatePureMarkdown(content string) error {
 	return nil
 }
 
+func validateRequiredJSONArrays(content, filename string, keys ...string) error {
+	trimmed := bytes.TrimSpace([]byte(content))
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%w: %s must contain a top-level JSON object", ErrValidationFailed, filename)
+	}
+	if err := validateNoDuplicateJSONKeys(trimmed); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrValidationFailed, filename, err)
+	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawObj); err != nil {
+		return fmt.Errorf("%w: decode %s: %w", ErrValidationFailed, filename, err)
+	}
+	for _, key := range keys {
+		val, ok := rawObj[key]
+		if !ok {
+			return fmt.Errorf("%w: %s missing required array field %q", ErrValidationFailed, filename, key)
+		}
+		valTrimmed := bytes.TrimSpace(val)
+		if len(valTrimmed) == 0 || valTrimmed[0] != '[' {
+			return fmt.Errorf("%w: %s field %q must be a JSON array (use [] rather than null)", ErrValidationFailed, filename, key)
+		}
+	}
+	return nil
+}
+
 func decodeStrictGuardJSON(content, filename string, dst any) error {
 	if !utf8.ValidString(content) {
 		return fmt.Errorf("%w: %s must be valid UTF-8", ErrValidationFailed, filename)
@@ -1293,6 +1479,9 @@ func decodeStrictGuardJSON(content, filename string, dst any) error {
 	trimmed := bytes.TrimSpace([]byte(content))
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return fmt.Errorf("%w: %s must contain a top-level JSON object", ErrValidationFailed, filename)
+	}
+	if err := validateNoDuplicateJSONKeys(trimmed); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrValidationFailed, filename, err)
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
