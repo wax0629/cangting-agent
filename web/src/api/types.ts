@@ -86,6 +86,7 @@ export interface Person {
 
 export interface PeopleFile {
   people: Person[];
+  version?: string;
 }
 
 export type BoardColumn = 'blocked' | 'todo' | 'resolved';
@@ -113,6 +114,7 @@ export interface BoardItem {
 
 export interface BoardFile {
   items: BoardItem[];
+  version?: string;
 }
 
 export interface FirewallRuleCheck {
@@ -125,6 +127,10 @@ export interface FirewallRuleCheck {
 export interface FirewallAuditRecord {
   checked_at: string;
   recipient_id?: string;
+  input_digest?: string;
+  content_version?: string;
+  stale?: boolean;
+  stale_reason?: string;
   passed: boolean;
   checks: FirewallRuleCheck[];
   auto_revised_note?: string;
@@ -320,6 +326,7 @@ export type ApiErrorCode =
   | 'not_found'
   | 'invalid_input'
   | 'conflict'
+  | 'version_conflict'
   | 'evidence_broken'
   | 'deliverable_referenced'
   | 'agent_busy'
@@ -347,6 +354,7 @@ export interface CompanyManualResponse {
 
 export interface PutCompanyManualRequest {
   content: string;
+  expected_version?: string;
 }
 
 export interface ProjectListResponse {
@@ -355,6 +363,8 @@ export interface ProjectListResponse {
 
 export interface ProjectResponse {
   project: Project;
+  version?: string;
+  card_update_versions?: Record<string, string>;
 }
 
 export interface ProjectDetailResponse {
@@ -367,6 +377,11 @@ export interface ProjectDetailResponse {
   sources: FileEntry[];
   deliverables: FileEntry[];
   session: ProjectSessionView | null;
+  project_version?: string;
+  people_version?: string;
+  board_version?: string;
+  agent_md_version?: string;
+  card_update_versions?: Record<string, string>;
 }
 
 export interface PatchProjectRequest {
@@ -379,18 +394,23 @@ export interface PatchProjectRequest {
   workstreams?: Workstream[];
   conflicts?: Conflict[];
   guardrails?: RuleItem[];
+  expected_version?: string;
 }
 
 export interface CardUpdateDecisionRequest {
   status: Extract<CardUpdateStatus, 'confirmed' | 'dismissed'>;
+  expected_version?: string;
+  expected_item_version?: string;
 }
 
 export interface PutPeopleRequest {
   people: Person[];
+  expected_version?: string;
 }
 
 export interface PutBoardRequest {
   items: BoardItem[];
+  expected_version?: string;
 }
 
 export interface TransferBoardItemRequest {
@@ -413,6 +433,7 @@ export interface ProjectDocResponse {
 export interface PutProjectDocRequest {
   path: string;
   content: string;
+  expected_version?: string;
 }
 
 export interface DeleteProjectDocResponse {
@@ -426,6 +447,7 @@ export interface ReviewDeliverableRequest {
 
 export interface ReviewDeliverableResponse {
   audit: FirewallAuditRecord;
+  content_version?: string;
 }
 
 export interface ModelsResponse {

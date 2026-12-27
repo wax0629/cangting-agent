@@ -34,6 +34,14 @@ import { BOARD_COLUMN_META } from './viewShared';
 
 export interface BoardItemPeekPanelProps {
   itemId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+}
+
+function isDeliverableAllowedForPerson(relPath: string, targetPersonId: string): boolean {
+  if (!targetPersonId) return true;
+  const parts = relPath.split('/');
+  const bucket = parts.length >= 3 ? parts[1] : '';
+  return bucket === '_shared' || bucket === targetPersonId;
 }
 
 const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
@@ -67,7 +75,7 @@ function toEditState(item: BoardItem): EditState {
 }
 
 /** Side Peek panel for inspecting full evidence chains and inline editing/saving a board item. */
-export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
+export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanelProps) {
   const {
     projects,
     projectDetail,
@@ -99,6 +107,21 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
       mountedRef.current = false;
     };
   }, []);
+
+  const isDirty = React.useMemo(() => {
+    if (!editing || !form || !editBaseline) return false;
+    return JSON.stringify(form) !== JSON.stringify(editBaseline.state);
+  }, [editBaseline, editing, form]);
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const currentProjectId = projectDetail?.project.id ?? null;
   React.useEffect(() => {
@@ -575,9 +598,20 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 <Select
                   id="edit-board-person"
                   value={form.targetPersonId}
-                  onChange={(e) =>
-                    setForm((prev) => prev && { ...prev, targetPersonId: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextPerson = e.target.value;
+                    setForm((prev) => {
+                      if (!prev) return prev;
+                      const keepDeliv =
+                        !prev.deliverablePath ||
+                        isDeliverableAllowedForPerson(prev.deliverablePath, nextPerson);
+                      return {
+                        ...prev,
+                        targetPersonId: nextPerson,
+                        deliverablePath: keepDeliv ? prev.deliverablePath : '',
+                      };
+                    });
+                  }}
                   disabled={saving}
                 >
                   <option value="">不指定人物</option>
@@ -622,11 +656,15 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 disabled={saving}
               >
                 <option value="">无关联草稿</option>
-                {projectDetail.deliverables.map((entry) => (
-                  <option key={entry.rel_path} value={entry.rel_path}>
-                    {entry.rel_path}
-                  </option>
-                ))}
+                {projectDetail.deliverables
+                  .filter((entry) =>
+                    isDeliverableAllowedForPerson(entry.rel_path, form.targetPersonId)
+                  )
+                  .map((entry) => (
+                    <option key={entry.rel_path} value={entry.rel_path}>
+                      {entry.rel_path}
+                    </option>
+                  ))}
               </Select>
             </div>
 

@@ -82,7 +82,12 @@ export function CopilotPanel() {
     pushToast,
   } = useWorkbench();
 
-  const [input, setInput] = React.useState('');
+  const [input, setInputState] = React.useState('');
+  const inputVersionRef = React.useRef(0);
+  const setInput = React.useCallback((next: string) => {
+    inputVersionRef.current += 1;
+    setInputState(next);
+  }, []);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const lastPrefillSeqRef = React.useRef(0);
   const lastFocusSeqRef = React.useRef(0);
@@ -293,6 +298,7 @@ export function CopilotPanel() {
       const contextsToAttach =
         options?.attachContexts !== false ? activeContexts : [];
       const finalPrompt = composePromptWithContexts(trimmed, contextsToAttach);
+      const sentInputVersion = inputVersionRef.current;
 
       sendingProjectsRef.current.add(originatingProjectId);
       setSendingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
@@ -301,7 +307,11 @@ export function CopilotPanel() {
 
       try {
         await submitPrompt(finalPrompt, { projectId: originatingProjectId });
-        if (options?.clearInput && activeProjectIdRef.current === originatingProjectId) {
+        if (
+          options?.clearInput &&
+          activeProjectIdRef.current === originatingProjectId &&
+          inputVersionRef.current === sentInputVersion
+        ) {
           setInput('');
         }
         if (contextsToAttach.length > 0) {

@@ -116,8 +116,11 @@ function mergePersonBoundaries(
     }
     const unchangedByUser =
       rule.level === base.level && rule.content === base.content;
-    if (unchangedByUser && latest) {
-      merged.push(latest);
+    if (unchangedByUser) {
+      if (latest) {
+        merged.push(latest);
+      }
+      // If `latest` is absent, the boundary was removed in the background while untouched by user; do not resurrect it.
     } else {
       merged.push({
         ...rule,

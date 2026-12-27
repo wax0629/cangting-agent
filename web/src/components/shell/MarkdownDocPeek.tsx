@@ -59,6 +59,7 @@ export function MarkdownDocPeek({
   const [staleNotice, setStaleNotice] = React.useState(false);
 
   const serverContentRef = React.useRef('');
+  const serverVersionRef = React.useRef('');
   const manualLoadedRef = React.useRef(false);
   const manualFetchSeqRef = React.useRef(0);
   const loadedAgentProjectRef = React.useRef<string | null>(null);
@@ -107,6 +108,7 @@ export function MarkdownDocPeek({
         const wasInitial = !manualLoadedRef.current;
         manualLoadedRef.current = true;
         serverContentRef.current = res.content;
+        serverVersionRef.current = res.version ?? '';
         setServerContent(res.content);
         if (wasInitial || !isDirtyRef.current) {
           setDraft(res.content);
@@ -161,9 +163,11 @@ export function MarkdownDocPeek({
     }
 
     const latestAgentMD = matchedDetail.agent_md;
+    const latestAgentVersion = matchedDetail.agent_md_version ?? '';
     if (switchingProject) {
       loadedAgentProjectRef.current = projectId;
       serverContentRef.current = latestAgentMD;
+      serverVersionRef.current = latestAgentVersion;
       setServerContent(latestAgentMD);
       setDraft(latestAgentMD);
       setEditing(false);
@@ -174,8 +178,14 @@ export function MarkdownDocPeek({
     }
 
     setLoading(false);
-    if (latestAgentMD === serverContentRef.current) return;
+    if (latestAgentMD === serverContentRef.current) {
+      if (latestAgentVersion) serverVersionRef.current = latestAgentVersion;
+      return;
+    }
     serverContentRef.current = latestAgentMD;
+    if (!isDirtyRef.current && latestAgentVersion) {
+      serverVersionRef.current = latestAgentVersion;
+    }
     setServerContent(latestAgentMD);
     if (isDirtyRef.current) {
       setStaleNotice(true);
@@ -194,9 +204,13 @@ export function MarkdownDocPeek({
     try {
       if (targetMode === 'company_manual') {
         manualFetchSeqRef.current += 1;
-        const res = await apiClient.putCompanyManual({ content: submittedDraft });
+        const res = await apiClient.putCompanyManual({
+          content: submittedDraft,
+          expected_version: serverVersionRef.current || undefined,
+        });
         if (activeModeRef.current === 'company_manual') {
           serverContentRef.current = res.content;
+          serverVersionRef.current = res.version ?? '';
           setServerContent(res.content);
           setDraft(res.content);
           setEditing(false);
@@ -205,12 +219,14 @@ export function MarkdownDocPeek({
       } else if (targetProjectId) {
         const res = await saveProjectDoc('AGENT.md', submittedDraft, {
           projectId: targetProjectId,
+          expectedVersion: serverVersionRef.current || undefined,
         });
         if (
           activeModeRef.current === 'agent_md' &&
           activeProjectIdRef.current === targetProjectId
         ) {
           serverContentRef.current = res.content;
+          serverVersionRef.current = res.version ?? '';
           setServerContent(res.content);
           setDraft(res.content);
           setEditing(false);

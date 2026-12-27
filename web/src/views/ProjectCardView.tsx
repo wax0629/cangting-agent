@@ -103,6 +103,7 @@ export function ProjectCardView() {
     stage: '',
     summary: '',
   });
+  const [metaBaseline, setMetaBaseline] = React.useState<typeof metaDraft | null>(null);
   const [savingMeta, setSavingMeta] = React.useState(false);
 
   const [editingWsId, setEditingWsId] = React.useState<string | null>(null);
@@ -157,8 +158,12 @@ export function ProjectCardView() {
     markAiChangeSeen(aiCardUpdateKey(update.id));
     setDecidingId(update.id);
     setPageError(null);
+    const seenItemVersion = projectDetail.card_update_versions?.[update.id];
     try {
-      await decideCardUpdate(update.id, status, { projectId: project.id });
+      await decideCardUpdate(update.id, status, {
+        projectId: project.id,
+        expectedItemVersion: seenItemVersion,
+      });
       pushToast({
         tone: 'success',
         title: status === 'confirmed' ? '已采纳并锁定项目卡更新' : '已忽略并锁定该条更新',
@@ -172,23 +177,33 @@ export function ProjectCardView() {
   };
 
   const openMetaEditor = () => {
-    setMetaDraft({
+    const initial = {
       name: project.name,
       client_org: project.client_org,
       partner_org: project.partner_org ?? '',
       status: project.status,
       stage: project.stage,
       summary: project.summary,
-    });
+    };
+    setMetaDraft(initial);
+    setMetaBaseline(initial);
     setEditingMeta(true);
     setPageError(null);
   };
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
-    const stageRunes = Array.from(metaDraft.stage.trim()).length;
-    const summaryRunes = Array.from(metaDraft.summary.trim()).length;
-    if (!metaDraft.name.trim() || !metaDraft.client_org.trim()) {
+    const trimmed = {
+      name: metaDraft.name.trim(),
+      client_org: metaDraft.client_org.trim(),
+      partner_org: metaDraft.partner_org.trim(),
+      status: metaDraft.status,
+      stage: metaDraft.stage.trim(),
+      summary: metaDraft.summary.trim(),
+    };
+    const stageRunes = Array.from(trimmed.stage).length;
+    const summaryRunes = Array.from(trimmed.summary).length;
+    if (!trimmed.name || !trimmed.client_org) {
       setPageError('项目名称与客户单位不能为空');
       return;
     }
@@ -201,21 +216,27 @@ export function ProjectCardView() {
       return;
     }
 
+    const base = metaBaseline;
+    const patch: Partial<typeof trimmed> = {};
+    if (!base || trimmed.name !== base.name) patch.name = trimmed.name;
+    if (!base || trimmed.client_org !== base.client_org) patch.client_org = trimmed.client_org;
+    if (!base || trimmed.partner_org !== base.partner_org) patch.partner_org = trimmed.partner_org;
+    if (!base || trimmed.status !== base.status) patch.status = trimmed.status;
+    if (!base || trimmed.stage !== base.stage) patch.stage = trimmed.stage;
+    if (!base || trimmed.summary !== base.summary) patch.summary = trimmed.summary;
+
+    if (Object.keys(patch).length === 0) {
+      setEditingMeta(false);
+      setMetaBaseline(null);
+      return;
+    }
+
     setSavingMeta(true);
     setPageError(null);
     try {
-      await patchProject(
-        {
-          name: metaDraft.name.trim(),
-          client_org: metaDraft.client_org.trim(),
-          partner_org: metaDraft.partner_org.trim(),
-          status: metaDraft.status,
-          stage: metaDraft.stage.trim(),
-          summary: metaDraft.summary.trim(),
-        },
-        { projectId: project.id }
-      );
+      await patchProject(patch, { projectId: project.id });
       setEditingMeta(false);
+      setMetaBaseline(null);
       pushToast({ tone: 'success', title: '已保存项目基础信息' });
     } catch (err) {
       setPageError(formatErrorMessage(err));

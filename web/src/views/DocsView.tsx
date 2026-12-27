@@ -58,11 +58,19 @@ function AuditStatusDot({ audit }: { audit?: FirewallAuditRecord | null }) {
   const color =
     state === 'pass'
       ? 'bg-emerald-500'
-      : state === 'block'
-        ? 'bg-red-500'
-        : 'bg-slate-400';
+      : state === 'stale'
+        ? 'bg-amber-500'
+        : state === 'block'
+          ? 'bg-red-500'
+          : 'bg-slate-400';
   const label =
-    state === 'pass' ? '防火墙已过审' : state === 'block' ? '防火墙拦截' : '待审校';
+    state === 'pass'
+      ? '防火墙已过审'
+      : state === 'stale'
+        ? audit?.stale_reason ?? '规则或正文已变更，需重新审校'
+        : state === 'block'
+          ? '防火墙拦截'
+          : '待审校';
   return (
     <span
       title={label}
@@ -77,9 +85,16 @@ interface SourceDocEditorProps {
   path: string;
   entry?: FileEntry;
   onDeleted: (relPath: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorProps) {
+function SourceDocEditor({
+  projectId,
+  path,
+  entry,
+  onDeleted,
+  onDirtyChange,
+}: SourceDocEditorProps) {
   const { refreshVersion, openSidePeek, saveProjectDoc, deleteProjectDoc, pushToast } =
     useWorkbenchCore();
 
@@ -101,16 +116,22 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
   const activeDocKeyRef = React.useRef(`${projectId}::${path}`);
   activeDocKeyRef.current = `${projectId}::${path}`;
   const serverContentRef = React.useRef('');
+  const serverVersionRef = React.useRef('');
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
 
   React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      onDirtyChange?.(false);
     };
-  }, []);
+  }, [onDirtyChange]);
 
   React.useEffect(() => {
     let active = true;
@@ -127,6 +148,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
       setDeleting(false);
       setConfirmDelete(false);
       setStaleNotice(false);
+      serverVersionRef.current = '';
     }
 
     void apiClient
@@ -136,6 +158,7 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
         const changedOnServer = res.content !== serverContentRef.current;
         loadedKeyRef.current = docKey;
         serverContentRef.current = res.content;
+        serverVersionRef.current = res.version ?? '';
         setServerContent(res.content);
         if (isTargetChange || !isDirtyRef.current) {
           setDraft(res.content);
@@ -168,9 +191,13 @@ function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorP
     setSaving(true);
     setActionError(null);
     try {
-      const res = await saveProjectDoc(path, submittedDraft, { projectId });
+      const res = await saveProjectDoc(path, submittedDraft, {
+        projectId,
+        expectedVersion: serverVersionRef.current || undefined,
+      });
       if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       serverContentRef.current = res.content;
+      serverVersionRef.current = res.version ?? '';
       setServerContent(res.content);
       setDraft(res.content);
       setEditing(false);
@@ -447,6 +474,28 @@ export function DocsView() {
     readStoredCollapse(DOCS_TREE_COLLAPSED_KEY)
   );
   const [selected, setSelected] = React.useState<SelectedDoc | null>(null);
+  const [editorDirty, setEditorDirty] = React.useState(false);
+
+  const trySelectDoc = React.useCallback(
+    (next: SelectedDoc, aiKeyToMark?: string) => {
+      if (selected && selected.kind === next.kind && selected.path === next.path) {
+        return;
+      }
+      if (editorDirty) {
+        pushToast({
+          tone: 'warning',
+          title: '当前文档有未保存的修改',
+          description: '请先点击「保存修改」或「取消」后再切换其他文档。',
+        });
+        return;
+      }
+      setSelected(next);
+      if (aiKeyToMark) {
+        markAiChangeSeen(aiKeyToMark);
+      }
+    },
+    [editorDirty, markAiChangeSeen, pushToast, selected]
+  );
 
   const toggleTree = React.useCallback((next: boolean) => {
     setTreeCollapsed(next);
@@ -653,8 +702,10 @@ export function DocsView() {
                         data-testid={`doc-tree-item-${entry.rel_path}`}
                         data-ai-changed={docAiBadge ? docAiBadge.kind : undefined}
                         onClick={() => {
-                          setSelected({ kind: 'source', path: entry.rel_path });
-                          if (docAiBadge) markAiChangeSeen(docAiBadge.key);
+                          trySelectDoc(
+                            { kind: 'source', path: entry.rel_path },
+                            docAiBadge?.key
+                          );
                         }}
                         className={cn(
                           'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
@@ -741,8 +792,10 @@ export function DocsView() {
                                 data-testid={`doc-tree-item-${entry.rel_path}`}
                                 data-ai-changed={docAiBadge ? docAiBadge.kind : undefined}
                                 onClick={() => {
-                                  setSelected({ kind: 'deliverable', path: entry.rel_path });
-                                  if (docAiBadge) markAiChangeSeen(docAiBadge.key);
+                                  trySelectDoc(
+                                    { kind: 'deliverable', path: entry.rel_path },
+                                    docAiBadge?.key
+                                  );
                                 }}
                                 className={cn(
                                   'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
@@ -819,15 +872,13 @@ export function DocsView() {
                     const raw = e.target.value;
                     if (raw.startsWith('source::')) {
                       const nextPath = raw.slice('source::'.length);
-                      setSelected({ kind: 'source', path: nextPath });
-                      markAiChangeSeen(aiSourceKey(nextPath));
+                      trySelectDoc({ kind: 'source', path: nextPath }, aiSourceKey(nextPath));
                     } else if (raw.startsWith('deliverable::')) {
                       const nextPath = raw.slice('deliverable::'.length);
-                      setSelected({
-                        kind: 'deliverable',
-                        path: nextPath,
-                      });
-                      markAiChangeSeen(aiDeliverableKey(nextPath));
+                      trySelectDoc(
+                        { kind: 'deliverable', path: nextPath },
+                        aiDeliverableKey(nextPath)
+                      );
                     }
                   }}
                 >
@@ -927,6 +978,7 @@ export function DocsView() {
                 path={selected.path}
                 entry={selectedSourceEntry}
                 onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+                onDirtyChange={setEditorDirty}
               />
             ) : (
               <DeliverableAuditEditor
@@ -935,6 +987,7 @@ export function DocsView() {
                 path={selected.path}
                 allowDelete
                 onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+                onDirtyChange={setEditorDirty}
                 testId="docs-deliverable-editor"
               />
             )}
