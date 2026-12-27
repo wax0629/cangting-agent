@@ -15,6 +15,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -304,6 +305,7 @@ export function DeliverableAuditEditor({
     saveProjectDoc,
     deleteProjectDoc,
     reviewDeliverable,
+    prefillCopilotPrompt,
     pushToast,
   } = useWorkbench();
 
@@ -677,6 +679,22 @@ export function DeliverableAuditEditor({
                 <ShieldCheck className="size-3.5" />
               )}
               {reviewing ? '审校中…' : '重新过审'}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="ask-copilot-deliverable"
+              className="text-muted-foreground hover:text-foreground"
+              disabled={saving || reviewing || deleting}
+              onClick={() =>
+                prefillCopilotPrompt(`请帮我调整草稿「${pathBasename(path)}」：`, {
+                  projectId,
+                })
+              }
+            >
+              <Sparkles className="size-3.5" />
+              让助手处理
             </Button>
 
             {allowDelete && !confirmDelete && (

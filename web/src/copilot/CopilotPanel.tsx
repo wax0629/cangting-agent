@@ -63,10 +63,16 @@ export function CopilotPanel() {
     submitPrompt,
     abortRun,
     openSidePeek,
+    setActiveView,
+    navigateToPerson,
+    copilotDraftPrefill,
+    consumeCopilotDraftPrefill,
     pushToast,
   } = useWorkbench();
 
   const [input, setInput] = React.useState('');
+  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const lastPrefillSeqRef = React.useRef(0);
   const [sendingProjects, setSendingProjects] = React.useState<ReadonlySet<string>>(
     () => new Set()
   );
@@ -142,6 +148,27 @@ export function CopilotPanel() {
       prevSessionIdentityRef.current = { projectId: selectedProjectId, sessionId };
     }
   }, [explicitResetVersion, selectedProjectId, sessionId]);
+
+  React.useEffect(() => {
+    if (!copilotDraftPrefill) return;
+    if (copilotDraftPrefill.seq === lastPrefillSeqRef.current) return;
+    if (activeProjectId && copilotDraftPrefill.projectId !== activeProjectId) return;
+    lastPrefillSeqRef.current = copilotDraftPrefill.seq;
+    setInput(copilotDraftPrefill.text);
+    consumeCopilotDraftPrefill(copilotDraftPrefill.seq);
+    const focusTextarea = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange?.(len, len);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(focusTextarea);
+    } else {
+      focusTextarea();
+    }
+  }, [copilotDraftPrefill, activeProjectId, consumeCopilotDraftPrefill]);
 
   const handleSend = React.useCallback(
     async (rawPrompt: string, options?: { clearInput?: boolean }) => {
@@ -290,6 +317,7 @@ export function CopilotPanel() {
       <MessageList
         projectId={activeProjectId}
         projectName={projectDetail?.project.name}
+        projectDetail={projectDetail}
         messages={session?.messages ?? []}
         actions={mergedSessionActions}
         runs={session?.runs ?? []}
@@ -298,10 +326,13 @@ export function CopilotPanel() {
         isRunning={isRunning}
         scrollToBottomSignal={scrollToBottomSignal}
         onOpenSidePeek={openSidePeek}
+        onNavigateView={setActiveView}
+        onNavigatePerson={navigateToPerson}
       />
 
       <Composer
         input={input}
+        textareaRef={textareaRef}
         onInputChange={setInput}
         onSend={handleSend}
         onAbort={handleAbort}

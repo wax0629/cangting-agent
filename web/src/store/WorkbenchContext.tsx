@@ -54,6 +54,12 @@ export interface LiveActionOverlay {
   data: ActionEventData;
 }
 
+export interface CopilotDraftPrefill {
+  projectId: string;
+  text: string;
+  seq: number;
+}
+
 export interface WorkbenchContextValue {
   projects: ProjectSummary[];
   projectsLoading: boolean;
@@ -74,6 +80,12 @@ export interface WorkbenchContextValue {
 
   activeView: WorkbenchView;
   setActiveView: (view: WorkbenchView) => void;
+  focusedPersonId: string | null;
+  focusedPersonSeq: number;
+  navigateToPerson: (personId: string) => void;
+  copilotDraftPrefill: CopilotDraftPrefill | null;
+  prefillCopilotPrompt: (prompt: string, options?: { projectId?: string }) => void;
+  consumeCopilotDraftPrefill: (seq: number) => void;
   leftSidebarCollapsed: boolean;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
   toggleLeftSidebar: () => void;
@@ -360,6 +372,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [explicitResetVersion, setExplicitResetVersion] = React.useState(0);
 
   const [activeView, setActiveView] = React.useState<WorkbenchView>('board');
+  const [focusedPersonId, setFocusedPersonId] = React.useState<string | null>(null);
+  const [focusedPersonSeq, setFocusedPersonSeq] = React.useState(0);
+  const [copilotDraftPrefill, setCopilotDraftPrefill] =
+    React.useState<CopilotDraftPrefill | null>(null);
+  const copilotPrefillSeqRef = React.useRef(0);
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = React.useState(false);
   const [rightPanelOpen, setRightPanelOpen] = React.useState(true);
   const [rightPanelWidth, setRightPanelWidthState] = React.useState(
@@ -1756,6 +1773,33 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeekSeq((s) => s + 1);
   }, []);
 
+  const navigateToPerson = React.useCallback((personId: string) => {
+    setSidePeek(null);
+    setActiveView('people');
+    setFocusedPersonId(personId);
+    setFocusedPersonSeq((s) => s + 1);
+  }, []);
+
+  const prefillCopilotPrompt = React.useCallback(
+    (prompt: string, options?: { projectId?: string }) => {
+      const targetProjectId = options?.projectId ?? selectedProjectIdRef.current ?? '';
+      if (!targetProjectId) return;
+      copilotPrefillSeqRef.current += 1;
+      const nextSeq = copilotPrefillSeqRef.current;
+      setRightPanelOpen(true);
+      setCopilotDraftPrefill({
+        projectId: targetProjectId,
+        text: prompt,
+        seq: nextSeq,
+      });
+    },
+    []
+  );
+
+  const consumeCopilotDraftPrefill = React.useCallback((seq: number) => {
+    setCopilotDraftPrefill((prev) => (prev && prev.seq === seq ? null : prev));
+  }, []);
+
   const closeSidePeek = React.useCallback(() => {
     setSidePeek(null);
   }, []);
@@ -1789,6 +1833,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
       activeView,
       setActiveView,
+      focusedPersonId,
+      focusedPersonSeq,
+      navigateToPerson,
+      copilotDraftPrefill,
+      prefillCopilotPrompt,
+      consumeCopilotDraftPrefill,
       leftSidebarCollapsed,
       setLeftSidebarCollapsed,
       toggleLeftSidebar,
@@ -1856,6 +1906,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       createProject,
       resetWorkspace,
       activeView,
+      focusedPersonId,
+      focusedPersonSeq,
+      navigateToPerson,
+      copilotDraftPrefill,
+      prefillCopilotPrompt,
+      consumeCopilotDraftPrefill,
       leftSidebarCollapsed,
       toggleLeftSidebar,
       rightPanelOpen,

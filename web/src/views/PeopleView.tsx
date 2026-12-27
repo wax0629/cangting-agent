@@ -11,6 +11,7 @@ import {
   Plus,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -145,7 +146,15 @@ function readStoredCollapse(key: string): boolean {
  * linked board items, and outbound deliverables) with 409-safe CRUD.
  */
 export function PeopleView() {
-  const { projectDetail, openSidePeek, mutatePeople, pushToast } = useWorkbench();
+  const {
+    projectDetail,
+    openSidePeek,
+    focusedPersonId,
+    focusedPersonSeq,
+    prefillCopilotPrompt,
+    mutatePeople,
+    pushToast,
+  } = useWorkbench();
 
   const [directoryCollapsed, setDirectoryCollapsed] = React.useState<boolean>(() =>
     readStoredCollapse(PEOPLE_DIR_COLLAPSED_KEY)
@@ -195,6 +204,16 @@ export function PeopleView() {
       setRoleFilter('all');
     }
   }, [peopleList, roleFilter]);
+
+  React.useEffect(() => {
+    if (!focusedPersonId || focusedPersonSeq === 0 || !peopleList) return;
+    if (!peopleList.some((p) => p.id === focusedPersonId)) return;
+    setRoleFilter('all');
+    setSelectedPersonId(focusedPersonId);
+    setConfirmDeleteId(null);
+    setQuickRulePersonId(null);
+    setPageError(null);
+  }, [focusedPersonId, focusedPersonSeq, peopleList]);
 
   const people = projectDetail?.people.people ?? [];
   const effectiveRoleFilter =
@@ -767,6 +786,20 @@ export function PeopleView() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid="ask-copilot-person"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={() =>
+                      prefillCopilotPrompt(`关于「${activePerson.name}」的沟通，请帮我`, {
+                        projectId: projectDetail.project.id,
+                      })
+                    }
+                  >
+                    <Sparkles className="size-3.5" />
+                    让助手处理
+                  </Button>
                   <Button
                     variant="outline"
                     size="xs"

@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { Loader2, Send, Sparkles, Square } from 'lucide-react';
 import type { ModelInfo } from '../api/types';
 import { Button, Textarea } from '../components/ui';
@@ -33,6 +34,7 @@ export const QUICK_PROMPT_CAPSULES: readonly QuickPromptCapsule[] = [
 
 export interface ComposerProps {
   input: string;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   onInputChange: (value: string) => void;
   onSend: (prompt: string, options?: { clearInput?: boolean }) => Promise<void>;
   onAbort: () => Promise<void>;
@@ -48,6 +50,7 @@ export interface ComposerProps {
 
 export function Composer({
   input,
+  textareaRef,
   onInputChange,
   onSend,
   onAbort,
@@ -103,6 +106,7 @@ export function Composer({
 
       <div className="rounded-xl border border-border bg-white shadow-2xs focus-within:border-foreground/30">
         <Textarea
+          ref={textareaRef}
           value={input}
           onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={(e) => {

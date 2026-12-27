@@ -1703,4 +1703,208 @@ describe('CopilotPanel integration', () => {
     expect(copilot.querySelector('[data-testid="copilot-model-unavailable"]')).toBeNull();
     expect(copilot.textContent).not.toContain('服务暂未配置模型凭证');
   });
+
+  it('consolidates multi-step assistant replies into one cohesive turn with collapsible work process, footer links, and safe inline entity navigation', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-u-multi',
+          seq: 1,
+          run_id: 'run-multi',
+          step_no: 0,
+          role: 'user',
+          content: [{ type: 'text', text: '请帮我核对邱工的口径并更新看板与待发草稿' }],
+          created_at: '2026-04-10T10:00:00Z',
+        },
+        {
+          id: 'm-a-step1',
+          seq: 2,
+          run_id: 'run-multi',
+          step_no: 1,
+          role: 'assistant',
+          content: [
+            { type: 'thinking', text: '先查看现场资料和公司产品手册。' },
+            { type: 'text', text: '我先去查一下现场纪要和手册。' },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-m-1',
+              tool_name: 'read',
+              tool_input: { path: 'projects/CT-26114/sources/2026-04-10-visit.md' },
+            },
+          ],
+          created_at: '2026-04-10T10:00:01Z',
+        },
+        {
+          id: 'm-a-step2',
+          seq: 3,
+          run_id: 'run-multi',
+          step_no: 2,
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-m-2',
+              tool_name: 'write',
+              tool_input: { path: 'projects/CT-26114/board.json' },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-m-3',
+              tool_name: 'edit',
+              tool_input: { path: 'projects/CT-26114/deliverables/person-qiu/reply.md' },
+            },
+          ],
+          created_at: '2026-04-10T10:00:02Z',
+        },
+        {
+          id: 'm-a-step3',
+          seq: 4,
+          run_id: 'run-multi',
+          step_no: 3,
+          role: 'assistant',
+          content: [
+            {
+              type: 'text',
+              text: [
+                '已根据《公司产品手册》完成核对，给 邱工 的草稿 `deliverables/person-qiu/reply.md` 已过审。',
+                '',
+                '外部参考：[官网链接](https://example.com)',
+                '',
+                '```txt',
+                '邱工 deliverables/person-qiu/reply.md',
+                '```',
+              ].join('\n'),
+            },
+          ],
+          created_at: '2026-04-10T10:00:04Z',
+        },
+      ],
+      actions: [
+        {
+          id: 'act-m-read',
+          run_id: 'run-multi',
+          message_id: 'm-a-step1',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'tu-m-1',
+          tool_name: 'read',
+          resolved_target: 'workspace:projects/CT-26114/sources/2026-04-10-visit.md',
+          side_effect: false,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:00:01Z',
+        },
+        {
+          id: 'act-m-board',
+          run_id: 'run-multi',
+          message_id: 'm-a-step2',
+          step_no: 2,
+          action_index: 0,
+          tool_use_id: 'tu-m-2',
+          tool_name: 'write',
+          resolved_target: 'workspace:projects/CT-26114/board.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:00:02Z',
+        },
+        {
+          id: 'act-m-deliv',
+          run_id: 'run-multi',
+          message_id: 'm-a-step2',
+          step_no: 2,
+          action_index: 1,
+          tool_use_id: 'tu-m-3',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (1 check)',
+          created_at: '2026-04-10T10:00:03Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      await import('../components/ui/markdown-renderer');
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const copilot = container.querySelector('[data-testid="copilot-panel"]')!;
+
+    // 3 consecutive assistant steps consolidate into ONE assistant turn block (not 3 boxes).
+    const assistantTurns = copilot.querySelectorAll('[data-testid="copilot-assistant-message"]');
+    expect(assistantTurns).toHaveLength(1);
+
+    // Work process disclosure starts collapsed with a concise natural Chinese summary.
+    const processToggle = copilot.querySelector(
+      '[data-testid="copilot-work-process-toggle"]'
+    ) as HTMLButtonElement;
+    expect(processToggle).not.toBeNull();
+    expect(processToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(processToggle.textContent).toContain('已查阅 1 份资料');
+    expect(processToggle.textContent).toContain('更新看板');
+    expect(processToggle.textContent).toContain('1 份草稿已过审');
+
+    // Main answer only contains the final conclusion (step 1 transition text stays tucked inside work process).
+    const answerEl = copilot.querySelector('[data-testid="copilot-turn-answer"]')!;
+    expect(answerEl.textContent).toContain('完成核对');
+    expect(answerEl.textContent).not.toContain('我先去查一下现场纪要和手册');
+
+    // Expanding work process reveals step 1 transition note and full ActionTrace.
+    await act(async () => {
+      processToggle.click();
+    });
+    expect(processToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(copilot.querySelector('[data-testid="copilot-intermediate-note"]')?.textContent).toContain(
+      '我先去查一下现场纪要和手册'
+    );
+    expect(copilot.querySelectorAll('[data-testid="action-trace-row"]')).toHaveLength(3);
+
+    // Grounded turn footer shortcut links navigate directly to deliverable SidePeek and board view.
+    const linksBar = copilot.querySelector('[data-testid="copilot-turn-links"]')!;
+    expect(linksBar).not.toBeNull();
+    const delivShortcut = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-deliverable"]'
+    ) as HTMLButtonElement;
+    expect(delivShortcut.textContent).toContain('reply.md');
+    await act(async () => {
+      delivShortcut.click();
+    });
+    await flushUi(30);
+    expect(
+      container.querySelector('[data-testid="side-peek-drawer"]')?.getAttribute('data-peek-kind')
+    ).toBe('deliverable');
+
+    // Inline entities in Markdown navigate safely without breaking <a> links or fenced <pre><code>.
+    const externalAnchor = answerEl.querySelector('a[href="https://example.com"]');
+    expect(externalAnchor).not.toBeNull();
+    expect(externalAnchor?.querySelector('[data-testid="copilot-entity-link"]')).toBeNull();
+    const fencedPre = answerEl.querySelector('pre');
+    expect(fencedPre).not.toBeNull();
+    expect(fencedPre?.querySelector('[data-testid="copilot-entity-link"]')).toBeNull();
+
+    // Clicking inline stakeholder name navigates to PeopleView and selects 邱工.
+    const entityButtons = Array.from(
+      answerEl.querySelectorAll('[data-testid="copilot-entity-link"]')
+    ) as HTMLButtonElement[];
+    const personEntityBtn = entityButtons.find((b) => b.textContent === '邱工');
+    expect(personEntityBtn).toBeDefined();
+    await act(async () => {
+      personEntityBtn!.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="people-view"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="person-card-person-qiu"]')).not.toBeNull();
+
+    // Clicking inline 《公司产品手册》 opens company manual modal.
+    const manualEntityBtn = entityButtons.find((b) => b.textContent === '《公司产品手册》');
+    expect(manualEntityBtn).toBeDefined();
+    await act(async () => {
+      manualEntityBtn!.click();
+    });
+    await flushUi(30);
+    expect(
+      document.querySelector('[data-testid="doc-modal-dialog"]')?.getAttribute('data-peek-kind')
+    ).toBe('company_manual');
+  });
 });

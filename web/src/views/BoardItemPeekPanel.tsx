@@ -11,6 +11,7 @@ import {
   Quote,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   User,
   X,
@@ -71,6 +72,7 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     projectDetail,
     openSidePeek,
     closeSidePeekIf,
+    prefillCopilotPrompt,
     mutateBoard,
     transferBoardItem,
     pushToast,
@@ -424,6 +426,21 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   移回待推进
                 </Button>
               )}
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="ask-copilot-board-item"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={saving}
+                onClick={() =>
+                  prefillCopilotPrompt(`针对事项「${item.title}」，请帮我`, {
+                    projectId: projectDetail.project.id,
+                  })
+                }
+              >
+                <Sparkles className="size-3.5" />
+                让助手处理
+              </Button>
               <Button
                 variant="outline"
                 size="xs"

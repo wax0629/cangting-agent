@@ -10,6 +10,7 @@ import {
   Save,
   Scale,
   ShieldAlert,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -74,6 +75,7 @@ export function ProjectCardView() {
     patchProject,
     mutateProject,
     decideCardUpdate,
+    prefillCopilotPrompt,
     pushToast,
   } = useWorkbench();
 
@@ -534,36 +536,53 @@ export function ProjectCardView() {
                       )}
                     </div>
 
-                    {cu.status === 'pending' && (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          data-testid={`dismiss-update-${cu.id}`}
-                          disabled={decidingId !== null}
-                          className="text-muted-foreground hover:text-foreground"
-                          onClick={() => void handleDecision(cu, 'dismissed')}
-                        >
-                          <X className="size-3.5" />
-                          忽略
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          data-testid={`confirm-update-${cu.id}`}
-                          disabled={decidingId !== null}
-                          className="border-emerald-200 bg-emerald-50/50 text-emerald-800 hover:bg-emerald-100/70 hover:text-emerald-900"
-                          onClick={() => void handleDecision(cu, 'confirmed')}
-                        >
-                          {isDeciding ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Check className="size-3.5 text-emerald-600" />
-                          )}
-                          采纳确认
-                        </Button>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        data-testid={`ask-copilot-update-${cu.id}`}
+                        className="text-muted-foreground hover:text-foreground"
+                        onClick={() =>
+                          prefillCopilotPrompt(
+                            `针对项目卡「${cu.field}」的变更，请帮我`,
+                            { projectId: project.id }
+                          )
+                        }
+                      >
+                        <Sparkles className="size-3" />
+                        让助手处理
+                      </Button>
+                      {cu.status === 'pending' && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            data-testid={`dismiss-update-${cu.id}`}
+                            disabled={decidingId !== null}
+                            className="text-muted-foreground hover:text-foreground"
+                            onClick={() => void handleDecision(cu, 'dismissed')}
+                          >
+                            <X className="size-3.5" />
+                            忽略
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            data-testid={`confirm-update-${cu.id}`}
+                            disabled={decidingId !== null}
+                            className="border-emerald-200 bg-emerald-50/50 text-emerald-800 hover:bg-emerald-100/70 hover:text-emerald-900"
+                            onClick={() => void handleDecision(cu, 'confirmed')}
+                          >
+                            {isDeciding ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Check className="size-3.5 text-emerald-600" />
+                            )}
+                            采纳确认
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_auto_1fr] md:items-stretch">
@@ -1112,6 +1131,21 @@ export function ProjectCardView() {
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold text-foreground">{conflict.topic}</h4>
                   <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="xxs"
+                      data-testid={`ask-copilot-conflict-${conflict.id}`}
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        prefillCopilotPrompt(
+                          `针对口径分歧「${conflict.topic}」，请帮我`,
+                          { projectId: project.id }
+                        )
+                      }
+                    >
+                      <Sparkles className="size-3" />
+                      让助手处理
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon-xs"
