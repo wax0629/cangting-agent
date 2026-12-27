@@ -1629,6 +1629,22 @@ func TestHarnessBlankWorkspaceFrozenSourcesAndAbortOnTimeout(t *testing.T) {
 		t.Fatalf("PUT people status = %d, want 200", putPeopleResp.StatusCode)
 	}
 
+	// Create the shared deliverable before referencing it in board.json (deliverable existence is enforced on PUT /board).
+	delivPayload, _ := json.Marshal(map[string]any{
+		"path":    "deliverables/_shared/附件.md",
+		"content": "# 共享附件\n\n测试正文。\n",
+	})
+	putDocReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, h.BaseURL+"/api/projects/"+scC.CreateReq.ID+"/docs", strings.NewReader(string(delivPayload)))
+	putDocReq.Header.Set("Content-Type", "application/json")
+	putDocResp, err := h.Client.Do(putDocReq)
+	if err != nil {
+		t.Fatalf("PUT deliverable doc failed: %v", err)
+	}
+	_ = putDocResp.Body.Close()
+	if putDocResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT deliverable doc status = %d, want 200", putDocResp.StatusCode)
+	}
+
 	boardPayload, _ := json.Marshal(BoardFile{
 		Items: []BoardItem{
 			{
