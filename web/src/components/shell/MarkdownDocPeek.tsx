@@ -42,6 +42,7 @@ export function MarkdownDocPeek({
     projectLoading,
     workspaceResetVersion,
     saveProjectDoc,
+    notifyCompanyManualUpdated,
     pushToast,
   } = useWorkbenchCore();
 
@@ -59,6 +60,8 @@ export function MarkdownDocPeek({
   const [staleNotice, setStaleNotice] = React.useState(false);
 
   const serverContentRef = React.useRef('');
+  const serverVersionRef = React.useRef('');
+  const editBaseVersionRef = React.useRef('');
   const manualLoadedRef = React.useRef(false);
   const manualFetchSeqRef = React.useRef(0);
   const loadedAgentProjectRef = React.useRef<string | null>(null);
@@ -107,8 +110,10 @@ export function MarkdownDocPeek({
         const wasInitial = !manualLoadedRef.current;
         manualLoadedRef.current = true;
         serverContentRef.current = res.content;
+        serverVersionRef.current = res.version ?? '';
         setServerContent(res.content);
         if (wasInitial || !isDirtyRef.current) {
+          editBaseVersionRef.current = res.version ?? '';
           setDraft(res.content);
           setStaleNotice(false);
         } else if (changedOnServer) {
@@ -161,9 +166,12 @@ export function MarkdownDocPeek({
     }
 
     const latestAgentMD = matchedDetail.agent_md;
+    const latestAgentVersion = matchedDetail.agent_md_version ?? '';
     if (switchingProject) {
       loadedAgentProjectRef.current = projectId;
       serverContentRef.current = latestAgentMD;
+      serverVersionRef.current = latestAgentVersion;
+      editBaseVersionRef.current = latestAgentVersion;
       setServerContent(latestAgentMD);
       setDraft(latestAgentMD);
       setEditing(false);
@@ -174,12 +182,24 @@ export function MarkdownDocPeek({
     }
 
     setLoading(false);
-    if (latestAgentMD === serverContentRef.current) return;
+    if (latestAgentMD === serverContentRef.current) {
+      if (latestAgentVersion) {
+        serverVersionRef.current = latestAgentVersion;
+        if (!isDirtyRef.current) {
+          editBaseVersionRef.current = latestAgentVersion;
+        }
+      }
+      return;
+    }
     serverContentRef.current = latestAgentMD;
+    if (latestAgentVersion) {
+      serverVersionRef.current = latestAgentVersion;
+    }
     setServerContent(latestAgentMD);
     if (isDirtyRef.current) {
       setStaleNotice(true);
     } else {
+      editBaseVersionRef.current = latestAgentVersion;
       setDraft(latestAgentMD);
       setStaleNotice(false);
     }
@@ -194,23 +214,32 @@ export function MarkdownDocPeek({
     try {
       if (targetMode === 'company_manual') {
         manualFetchSeqRef.current += 1;
-        const res = await apiClient.putCompanyManual({ content: submittedDraft });
+        const res = await apiClient.putCompanyManual({
+          content: submittedDraft,
+          expected_version: editBaseVersionRef.current || undefined,
+        });
         if (activeModeRef.current === 'company_manual') {
           serverContentRef.current = res.content;
+          serverVersionRef.current = res.version ?? '';
+          editBaseVersionRef.current = res.version ?? '';
           setServerContent(res.content);
           setDraft(res.content);
           setEditing(false);
           setStaleNotice(false);
         }
+        notifyCompanyManualUpdated();
       } else if (targetProjectId) {
         const res = await saveProjectDoc('AGENT.md', submittedDraft, {
           projectId: targetProjectId,
+          expectedVersion: editBaseVersionRef.current || undefined,
         });
         if (
           activeModeRef.current === 'agent_md' &&
           activeProjectIdRef.current === targetProjectId
         ) {
           serverContentRef.current = res.content;
+          serverVersionRef.current = res.version ?? '';
+          editBaseVersionRef.current = res.version ?? '';
           setServerContent(res.content);
           setDraft(res.content);
           setEditing(false);
@@ -308,7 +337,10 @@ export function MarkdownDocPeek({
       <Button
         variant="outline"
         size="xs"
-        onClick={() => setEditing(true)}
+        onClick={() => {
+          editBaseVersionRef.current = serverVersionRef.current;
+          setEditing(true);
+        }}
         disabled={loading || (mode === 'agent_md' && !projectId)}
       >
         <Pencil className="size-3.5" />
@@ -373,8 +405,10 @@ export function MarkdownDocPeek({
               size="xxs"
               className="mt-1.5"
               onClick={() => {
+                editBaseVersionRef.current = serverVersionRef.current;
                 setDraft(serverContent);
                 setStaleNotice(false);
+                setError(null);
               }}
             >
               <RefreshCw className="size-3" />

@@ -91,6 +91,7 @@ export function SidePeekDrawer() {
     sidePeekSeq,
     openSidePeek,
     closeSidePeek,
+    setSidePeekDirty,
     setActiveView,
     selectedProjectId,
     refreshVersion,
@@ -104,11 +105,30 @@ export function SidePeekDrawer() {
 
   const hasOpenModal = createProjectModalOpen || addSourceModalOpen || resetDialogOpen;
   const isDocModal = isModalDocPeek(sidePeek);
-  const peekKind = sidePeek?.kind ?? null;
+  const peekIdentity = !sidePeek
+    ? ''
+    : sidePeek.kind === 'deliverable'
+      ? `deliverable:${sidePeek.path}`
+      : sidePeek.kind === 'board_item'
+        ? `board_item:${sidePeek.itemId}`
+        : sidePeek.kind === 'evidence'
+          ? `evidence:${sidePeek.sourcePath}`
+          : sidePeek.kind;
 
   React.useEffect(() => {
     setDocDirty(false);
-  }, [peekKind]);
+    setSidePeekDirty(false);
+  }, [peekIdentity, selectedProjectId, setSidePeekDirty]);
+
+  React.useEffect(() => {
+    setSidePeekDirty(docDirty);
+  }, [docDirty, setSidePeekDirty]);
+
+  React.useEffect(() => {
+    return () => {
+      setSidePeekDirty(false);
+    };
+  }, [setSidePeekDirty]);
 
   const warnUnsavedDocEdit = React.useCallback(() => {
     pushToast({
@@ -117,6 +137,14 @@ export function SidePeekDrawer() {
       description: '请先点击「保存」或「取消」退出编辑后再关闭窗口。',
     });
   }, [pushToast]);
+
+  const handleRequestPeekClose = React.useCallback(() => {
+    if (docDirty) {
+      warnUnsavedDocEdit();
+      return;
+    }
+    closeSidePeek();
+  }, [closeSidePeek, docDirty, warnUnsavedDocEdit]);
 
   React.useEffect(() => {
     if (!sidePeek || isDocModal) return;
@@ -131,13 +159,13 @@ export function SidePeekDrawer() {
         return;
       }
       event.preventDefault();
-      closeSidePeek();
+      handleRequestPeekClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sidePeek, isDocModal, hasOpenModal, closeSidePeek]);
+  }, [sidePeek, isDocModal, hasOpenModal, handleRequestPeekClose]);
 
   if (!sidePeek) {
     return null;
@@ -207,7 +235,7 @@ export function SidePeekDrawer() {
       <div
         data-testid="side-peek-backdrop"
         aria-hidden="true"
-        onClick={closeSidePeek}
+        onClick={handleRequestPeekClose}
         className="absolute inset-0 z-10 bg-black/[0.03] transition-opacity"
       />
       <aside
@@ -224,9 +252,13 @@ export function SidePeekDrawer() {
                 variant="ghost"
                 size="icon-xs"
                 data-testid="side-peek-back-to-diff"
-                onClick={() =>
-                  openSidePeek({ kind: 'ai_diff', diff: sidePeek.returnDiff! })
-                }
+                onClick={() => {
+                  if (docDirty) {
+                    warnUnsavedDocEdit();
+                    return;
+                  }
+                  openSidePeek({ kind: 'ai_diff', diff: sidePeek.returnDiff! });
+                }}
                 aria-label="返回本轮改动对比"
                 title="返回本轮改动对比"
               >
@@ -266,7 +298,7 @@ export function SidePeekDrawer() {
             <Button
               variant="ghost"
               size="icon-xs"
-              onClick={closeSidePeek}
+              onClick={handleRequestPeekClose}
               aria-label="关闭侧边抽屉"
               title="关闭 (ESC)"
             >
@@ -291,11 +323,15 @@ export function SidePeekDrawer() {
               projectId={selectedProjectId}
               path={sidePeek.path}
               aiDiff={sidePeek.aiDiff}
+              onDirtyChange={setDocDirty}
             />
           )}
 
           {sidePeek.kind === 'board_item' && (
-            <BoardItemPeekPanel itemId={sidePeek.itemId} />
+            <BoardItemPeekPanel
+              itemId={sidePeek.itemId}
+              onDirtyChange={setDocDirty}
+            />
           )}
 
           {sidePeek.kind === 'ai_diff' && (

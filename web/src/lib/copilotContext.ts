@@ -76,6 +76,17 @@ export function buildBoardItemContext(
   };
 }
 
+export function isDeliverableAlignedWithRecipient(
+  relPath: string,
+  targetPersonId?: string
+): boolean {
+  if (!targetPersonId || !relPath) return true;
+  const parts = relPath.split('/');
+  if (parts.length < 3) return true;
+  const bucket = parts[1];
+  return bucket === '_shared' || bucket === targetPersonId;
+}
+
 export function buildDeliverableContext(
   projectId: string,
   relPath: string,
@@ -84,9 +95,11 @@ export function buildDeliverableContext(
   const filename = pathBasename(relPath);
   const failedCount = audit ? audit.checks.filter((c) => !c.passed).length : 0;
   const auditLabel = audit
-    ? audit.passed
-      ? '已过审'
-      : `审校拦截（${failedCount} 项待修）`
+    ? audit.stale
+      ? '规则或正文已变更 · 待重审'
+      : audit.passed
+        ? '已过审'
+        : `审校拦截（${failedCount} 项待修）`
     : '待审校';
   const contextLine = `[交付草稿] ${filename}（路径：${relPath} · 状态：${auditLabel}）`;
   return {

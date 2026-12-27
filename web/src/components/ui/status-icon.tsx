@@ -95,16 +95,17 @@ export function ProjectStatusDot({
   );
 }
 
-export type FirewallBadgeState = 'pass' | 'block' | 'unreviewed';
+export type FirewallBadgeState = 'pass' | 'stale' | 'block' | 'unreviewed';
 
 export function getFirewallBadgeState(
   audit?: FirewallAuditRecord | null
 ): FirewallBadgeState {
   if (!audit) return 'unreviewed';
+  if (audit.stale) return 'stale';
   return audit.passed ? 'pass' : 'block';
 }
 
-/** Outbound firewall audit shield badge (`pass` green / `block` red / `unreviewed` muted). */
+/** Outbound firewall audit shield badge (`pass` green / `stale` amber / `block` red / `unreviewed` muted). */
 export function FirewallShieldBadge({
   audit,
   state,
@@ -129,6 +130,22 @@ export function FirewallShieldBadge({
       >
         <ShieldCheck className="size-3 shrink-0" />
         {!compact && <span>已过审</span>}
+      </span>
+    );
+  }
+
+  if (resolved === 'stale') {
+    return (
+      <span
+        data-firewall-state="stale"
+        title={audit?.stale_reason ?? '正文或适用规则已变更，需重新审校'}
+        className={cn(
+          'inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-200/90 bg-amber-50/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800',
+          className
+        )}
+      >
+        <ShieldAlert className="size-3 shrink-0" />
+        {!compact && <span>规则变更 · 待重审</span>}
       </span>
     );
   }

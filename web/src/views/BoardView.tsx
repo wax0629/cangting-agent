@@ -39,7 +39,7 @@ import {
   TooltipTrigger,
 } from '../components/ui';
 import { aiBoardKey, aiDeliverableKey } from '../lib/aiChangeTracker';
-import { BOARD_DRAG_MIME } from '../lib/copilotContext';
+import { BOARD_DRAG_MIME, isDeliverableAlignedWithRecipient } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
@@ -52,17 +52,46 @@ const COLUMN_DROP_HINT: Record<BoardColumn, string> = {
   resolved: '松开标为已解决并锁定',
 };
 
+function isDeliverableAllowedForPerson(relPath: string, targetPersonId: string): boolean {
+  if (!targetPersonId) return true;
+  const parts = relPath.split('/');
+  const bucket = parts.length >= 3 ? parts[1] : '';
+  return bucket === '_shared' || bucket === targetPersonId;
+}
+
 function extractOptionalTime(remainder: string): string {
   const timeMatch = remainder.match(
-    /^(?:\s*(?:T|\s|上午|下午|中午|晚上)?\s*)(\d{1,2}):(\d{2})(?::(\d{2}))?/
+    /^\s*(?:T|\s)?(凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/
   );
   if (timeMatch) {
-    const hh = Number(timeMatch[1]);
-    const mm = Number(timeMatch[2]);
-    const ss = Number(timeMatch[3] ?? '0');
+    const period = timeMatch[1] ?? '';
+    let hh = Number(timeMatch[2]);
+    const mm = Number(timeMatch[3]);
+    const ss = Number(timeMatch[4] ?? '0');
+    if ((period === '下午' || period === '傍晚' || period === '晚上') && hh >= 1 && hh <= 11) {
+      hh += 12;
+    } else if (period === '中午' && hh >= 1 && hh <= 6) {
+      hh += 12;
+    } else if ((period === '凌晨' || period === '上午') && hh === 12) {
+      hh = 0;
+    }
     if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59) {
       return `0-${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
     }
+  }
+  const periodOnly = remainder.match(/^\s*(凌晨|早上|上午|中午|下午|傍晚|晚上|晚)/);
+  if (periodOnly) {
+    const periodRank: Record<string, string> = {
+      凌晨: '05:59:59',
+      早上: '09:00:00',
+      上午: '11:59:59',
+      中午: '12:59:59',
+      下午: '17:59:59',
+      傍晚: '18:59:59',
+      晚上: '23:59:59',
+      晚: '23:59:59',
+    };
+    return `0-${periodRank[periodOnly[1]] ?? '23:59:59'}`;
   }
   return '1-99:99:99';
 }
@@ -639,9 +668,27 @@ export function BoardView() {
                     const targetPerson = item.target_person_id
                       ? peopleById.get(item.target_person_id)
                       : undefined;
-                    const audit = item.deliverable_path
+                    const deliverableAligned = item.deliverable_path
+                      ? isDeliverableAlignedWithRecipient(
+                          item.deliverable_path,
+                          item.target_person_id
+                        )
+                      : true;
+                    const rawAudit = item.deliverable_path
                       ? projectDetail.audits.records[item.deliverable_path]
                       : undefined;
+                    const audit = !item.deliverable_path
+                      ? undefined
+                      : !deliverableAligned
+                        ? {
+                            checked_at: rawAudit?.checked_at ?? '',
+                            recipient_id: rawAudit?.recipient_id ?? '',
+                            passed: false,
+                            stale: true,
+                            stale_reason: '该草稿所属收件人与当前跟进对象不一致，请勿直接按他方审校结论外发',
+                            checks: [],
+                          }
+                        : rawAudit;
                     const firewallState = item.deliverable_path
                       ? getFirewallBadgeState(audit)
                       : null;
@@ -668,9 +715,15 @@ export function BoardView() {
                     const deliverableToneClass =
                       firewallState === 'block'
                         ? 'border-red-200/90 bg-red-50/60 text-red-950 hover:border-red-300 hover:bg-red-50'
-                        : 'border-border/80 bg-muted/35 text-foreground/85 hover:border-foreground/25 hover:bg-muted/65';
+                        : firewallState === 'stale'
+                          ? 'border-amber-200/90 bg-amber-50/60 text-amber-950 hover:border-amber-300 hover:bg-amber-50'
+                          : 'border-border/80 bg-muted/35 text-foreground/85 hover:border-foreground/25 hover:bg-muted/65';
                     const deliverableIconTone =
-                      firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
+                      firewallState === 'block'
+                        ? 'text-red-600'
+                        : firewallState === 'stale'
+                          ? 'text-amber-600'
+                          : 'text-muted-foreground';
 
                     const isDragging = draggingItemId === item.id;
                     const aiBadge = aiChanges.unseenByKey.get(aiBoardKey(item.id));
@@ -1103,9 +1156,18 @@ export function BoardView() {
                 <Select
                   id="new-board-person"
                   value={newDraft.targetPersonId}
-                  onChange={(e) =>
-                    setNewDraft((d) => ({ ...d, targetPersonId: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextPerson = e.target.value;
+                    setNewDraft((d) => ({
+                      ...d,
+                      targetPersonId: nextPerson,
+                      deliverablePath:
+                        !d.deliverablePath ||
+                        isDeliverableAllowedForPerson(d.deliverablePath, nextPerson)
+                          ? d.deliverablePath
+                          : '',
+                    }));
+                  }}
                 >
                   <option value="">不指定人物</option>
                   {projectDetail.people.people.map((p) => (
@@ -1142,11 +1204,15 @@ export function BoardView() {
                   }
                 >
                   <option value="">无关联草稿</option>
-                  {projectDetail.deliverables.map((entry) => (
-                    <option key={entry.rel_path} value={entry.rel_path}>
-                      {entry.rel_path}
-                    </option>
-                  ))}
+                  {projectDetail.deliverables
+                    .filter((entry) =>
+                      isDeliverableAllowedForPerson(entry.rel_path, newDraft.targetPersonId)
+                    )
+                    .map((entry) => (
+                      <option key={entry.rel_path} value={entry.rel_path}>
+                        {entry.rel_path}
+                      </option>
+                    ))}
                 </Select>
               </div>
             </div>
