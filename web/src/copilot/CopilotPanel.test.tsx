@@ -2133,11 +2133,11 @@ describe('CopilotPanel integration', () => {
     expect(diffPeek.textContent).toContain('严禁向邱工提及口头估算 16 万');
     expect(diffPeek.querySelector('.line-through')).toBeNull();
 
-    // 4. Clicking mutated board.json capsule opens card-driven board diff grouped by card
+    // 4. Clicking mutated board.json capsule opens card-driven board diff with GitHub-style +/~/- breakdown
     const boardBtn = linksBar.querySelector(
       '[data-testid="copilot-turn-link-board"]'
     ) as HTMLButtonElement;
-    expect(boardBtn.textContent).toContain('1 项改动');
+    expect(boardBtn.textContent).toContain('~1');
     await act(async () => {
       boardBtn.click();
     });
@@ -2149,5 +2149,8 @@ describe('CopilotPanel integration', () => {
     expect(boardDiffCard.textContent).toContain('待推进');
     expect(boardDiffCard.textContent).toContain('已确认 16 万非水深');
     expect(boardDiffCard.querySelector('.line-through')).toBeNull();
+    expect(container.querySelector('[data-testid="ai-diff-filter-modified"]')?.textContent).toContain(
+      '~1 修改'
+    );
   });
 });

@@ -47,6 +47,12 @@ export interface BoardCardDiffEntry {
   fieldChanges: StructuredDiffEntry[];
 }
 
+export interface DiffChangeCounts {
+  added: number;
+  modified: number;
+  removed: number;
+}
+
 export interface AiFileDiff {
   path: string;
   title: string;
@@ -56,6 +62,7 @@ export interface AiFileDiff {
   hunks: DiffHunk[];
   structuredEntries: StructuredDiffEntry[];
   boardCardDiffs: BoardCardDiffEntry[];
+  changeCounts?: DiffChangeCounts;
   addedLines: number;
   removedLines: number;
 }
@@ -320,14 +327,22 @@ export function computeInlineHighlight(
   };
 }
 
-/** Strips optional line-number prefixes produced by Eri's read tool so diffs match raw content. */
-function cleanReadToolOutput(raw: string): string {
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.split('\n');
-  const nonEmpty = lines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length === 0) return normalized;
+/** Strips Eri read-tool metadata headers (`target: ...\n...\n---\n`) and optional line numbers. */
+export function cleanReadToolOutput(raw: string): string {
+  let body = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
-  const numberedPattern = /^\s*\d+(?:\t|: |\s\|\s)(.*)$/;
+  if (body.startsWith('target:')) {
+    const sepIdx = body.indexOf('\n---\n');
+    if (sepIdx >= 0) {
+      body = body.slice(sepIdx + '\n---\n'.length);
+    }
+  }
+
+  const lines = body.split('\n');
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return body;
+
+  const numberedPattern = /^\s*\d+(?:\t|: |\s?\|\s?)(.*)$/;
   const matchedCount = nonEmpty.filter((l) => numberedPattern.test(l)).length;
   if (matchedCount / nonEmpty.length >= 0.8) {
     return lines
@@ -337,7 +352,7 @@ function cleanReadToolOutput(raw: string): string {
       })
       .join('\n');
   }
-  return normalized;
+  return body;
 }
 
 function humanizeJsonValue(
@@ -779,13 +794,49 @@ function mergeBoardCardDiffEntries(entries: readonly BoardCardDiffEntry[]): Boar
   return Array.from(byKey.values());
 }
 
+function computeBoardChangeCounts(entries: readonly BoardCardDiffEntry[]): DiffChangeCounts {
+  let added = 0;
+  let modified = 0;
+  let removed = 0;
+  for (const e of entries) {
+    if (e.kind === 'added') added += 1;
+    else if (e.kind === 'removed') removed += 1;
+    else modified += 1;
+  }
+  return { added, modified, removed };
+}
+
+function computeStructuredChangeCounts(
+  entries: readonly StructuredDiffEntry[]
+): DiffChangeCounts {
+  let added = 0;
+  let modified = 0;
+  let removed = 0;
+  for (const e of entries) {
+    if (e.kind === 'added') added += 1;
+    else if (e.kind === 'removed') removed += 1;
+    else modified += 1;
+  }
+  return { added, modified, removed };
+}
+
+function sortBoardCardDiffs(entries: readonly BoardCardDiffEntry[]): BoardCardDiffEntry[] {
+  const rank = (kind: BoardCardDiffEntry['kind']) =>
+    kind === 'added' ? 0 : kind === 'moved' || kind === 'updated' ? 1 : 2;
+  return entries
+    .map((entry, idx) => ({ entry, idx }))
+    .sort((a, b) => rank(a.entry.kind) - rank(b.entry.kind) || a.idx - b.idx)
+    .map((x) => x.entry);
+}
+
 function extractBoardCardDiffsFromAction(
   act: SessionActionView,
   args: Record<string, unknown>,
   hunk: DiffHunk,
   priorWriteContent: string | null,
   projectDetail: ProjectDetailResponse | null | undefined,
-  personNamesById: ReadonlyMap<string, string>
+  personNamesById: ReadonlyMap<string, string>,
+  isLatestBoardMutationTurn: boolean
 ): BoardCardDiffEntry[] {
   const currentItems = projectDetail?.board.items ?? [];
 
@@ -793,8 +844,43 @@ function extractBoardCardDiffsFromAction(
     const content = getStringProp(args, ['content', 'text']) ?? '';
     const afterItems = extractBoardItemsFromJsonText(content);
     const beforeItems = priorWriteContent ? extractBoardItemsFromJsonText(priorWriteContent) : [];
-    if (afterItems.length > 0 || beforeItems.length > 0) {
+
+    if (beforeItems.length > 0) {
       return compareBoardItemLists(beforeItems, afterItems, personNamesById);
+    }
+
+    // When AI overwrote board.json via write without a readable prior snapshot in history,
+    // use `.last_diff.json` transitions when available instead of flagging every existing card as added.
+    const transitions =
+      isLatestBoardMutationTurn ? projectDetail?.last_diff?.board_transitions ?? [] : [];
+    if (transitions.length > 0) {
+      const afterById = new Map(afterItems.map((it) => [it.id, it]));
+      return transitions.map((tr): BoardCardDiffEntry => {
+        const matched = afterById.get(tr.item_id) ?? currentItems.find((it) => it.id === tr.item_id);
+        if (tr.from_column === '') {
+          return {
+            itemId: tr.item_id,
+            title: matched?.title ?? tr.title,
+            kind: 'added',
+            toColumn: tr.to_column,
+            summaryLines: matched ? buildBoardItemSummaryLines(matched, personNamesById) : [],
+            fieldChanges: [],
+          };
+        }
+        return {
+          itemId: tr.item_id,
+          title: matched?.title ?? tr.title,
+          kind: 'moved',
+          fromColumn: tr.from_column,
+          toColumn: tr.to_column,
+          summaryLines: [],
+          fieldChanges: [],
+        };
+      });
+    }
+
+    if (afterItems.length > 0) {
+      return compareBoardItemLists([], afterItems, personNamesById);
     }
     return [];
   }
@@ -876,6 +962,20 @@ function findPriorContentForWrite(
 ): string | null {
   if (!allMessages.length) return null;
   const targetLower = targetNormPath.toLowerCase();
+
+  // Fallback index of tool_result outputs by tool_use_id in case step_no differs between tool_use and tool_result.
+  const outputByToolUseId = new Map<string, { output: string; isError?: boolean }>();
+  for (const msg of allMessages) {
+    for (const block of msg.content ?? []) {
+      if (block.type === 'tool_result' && block.tool_use_id && typeof block.tool_output === 'string') {
+        outputByToolUseId.set(block.tool_use_id, {
+          output: block.tool_output,
+          isError: block.is_error,
+        });
+      }
+    }
+  }
+
   let priorContent: string | null = null;
 
   for (const msg of allMessages) {
@@ -902,9 +1002,9 @@ function findPriorContentForWrite(
           priorContent = written;
         }
       } else if (block.tool_name === 'read') {
-        const ctx = toolContextMap?.get(
-          makeToolUseKey(msg.run_id, msg.step_no, block.tool_use_id)
-        );
+        const ctx =
+          toolContextMap?.get(makeToolUseKey(msg.run_id, msg.step_no, block.tool_use_id)) ??
+          outputByToolUseId.get(block.tool_use_id);
         if (ctx?.output && !ctx.isError) {
           priorContent = cleanReadToolOutput(ctx.output);
         }
@@ -922,6 +1022,7 @@ export interface ExtractTurnFileDiffsParams {
   toolContextMap?: ReadonlyMap<string, ToolContextEntry>;
   projectDetail?: ProjectDetailResponse | null;
   projectId: string | null;
+  isLatestBoardMutationTurn?: boolean;
 }
 
 /**
@@ -935,6 +1036,7 @@ export function extractTurnFileDiffs({
   toolContextMap,
   projectDetail,
   projectId,
+  isLatestBoardMutationTurn = false,
 }: ExtractTurnFileDiffsParams): Map<string, AiFileDiff> {
   const result = new Map<string, AiFileDiff>();
   const personNamesById = new Map<string, string>(
@@ -1006,7 +1108,8 @@ export function extractTurnFileDiffs({
           hunk,
           priorWriteContent,
           projectDetail,
-          personNamesById
+          personNamesById,
+          isLatestBoardMutationTurn
         )
       : [];
 
@@ -1022,13 +1125,29 @@ export function extractTurnFileDiffs({
         );
       }
       if (cardDiffs.length > 0) {
-        existing.boardCardDiffs = mergeBoardCardDiffEntries([
-          ...existing.boardCardDiffs,
-          ...cardDiffs,
-        ]);
+        existing.boardCardDiffs = sortBoardCardDiffs(
+          mergeBoardCardDiffEntries([...existing.boardCardDiffs, ...cardDiffs])
+        );
       }
+      existing.changeCounts =
+        existing.boardCardDiffs.length > 0
+          ? computeBoardChangeCounts(existing.boardCardDiffs)
+          : existing.structuredEntries.length > 0
+            ? computeStructuredChangeCounts(existing.structuredEntries)
+            : undefined;
     } else {
       const hunks = [hunk];
+      const structuredEntries =
+        meta.fileKind === 'json'
+          ? extractStructuredJsonEntries(hunks, personNamesById)
+          : [];
+      const boardCardDiffs = sortBoardCardDiffs(mergeBoardCardDiffEntries(cardDiffs));
+      const changeCounts =
+        boardCardDiffs.length > 0
+          ? computeBoardChangeCounts(boardCardDiffs)
+          : structuredEntries.length > 0
+            ? computeStructuredChangeCounts(structuredEntries)
+            : undefined;
       result.set(pathKey, {
         path: normalizedPath,
         title: meta.title,
@@ -1036,11 +1155,9 @@ export function extractTurnFileDiffs({
         targetView: meta.targetView,
         mode: hunk.kind,
         hunks,
-        structuredEntries:
-          meta.fileKind === 'json'
-            ? extractStructuredJsonEntries(hunks, personNamesById)
-            : [],
-        boardCardDiffs: mergeBoardCardDiffEntries(cardDiffs),
+        structuredEntries,
+        boardCardDiffs,
+        changeCounts,
         addedLines: hunk.addedCount,
         removedLines: hunk.removedCount,
       });

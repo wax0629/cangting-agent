@@ -244,7 +244,13 @@ describe('aiDiff engine', () => {
         run_id: 'run-b',
         step_no: 1,
         role: 'tool_result',
-        content: [{ type: 'tool_result', tool_use_id: 'tu-rb', tool_output: beforeBoard }],
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-rb',
+            tool_output: `target: workspace:projects/CT-26114/board.json\nversion: sha256:abc\nlines: 1-20 of 20\n---\n${beforeBoard}`,
+          },
+        ],
         created_at: '2026-04-10T10:00:01Z',
       },
       {
@@ -323,26 +329,28 @@ describe('aiDiff engine', () => {
     const boardDiff = diffs.get('projects/ct-26114/board.json');
     expect(boardDiff).toBeDefined();
     expect(boardDiff?.boardCardDiffs).toHaveLength(2);
+    expect(boardDiff?.changeCounts).toEqual({ added: 1, modified: 1, removed: 0 });
+    // Sorted GitHub-style: added first, then modified/moved
     expect(boardDiff?.boardCardDiffs[0]).toMatchObject({
+      itemId: 'bi-new',
+      title: '发邱主任复查资料清单',
+      kind: 'added',
+      toColumn: 'todo',
+    });
+    expect(boardDiff?.boardCardDiffs[0].summaryLines[0]).toEqual({
+      label: '关联人物',
+      value: '邱主任',
+    });
+    expect(boardDiff?.boardCardDiffs[1]).toMatchObject({
       itemId: 'bi-1',
       title: '核实进水口真实水深',
       kind: 'moved',
       fromColumn: 'blocked',
       toColumn: 'todo',
     });
-    expect(boardDiff?.boardCardDiffs[0].fieldChanges.map((f) => f.fieldLabel)).toEqual([
+    expect(boardDiff?.boardCardDiffs[1].fieldChanges.map((f) => f.fieldLabel)).toEqual([
       '事项说明',
       '截止时间',
     ]);
-    expect(boardDiff?.boardCardDiffs[1]).toMatchObject({
-      itemId: 'bi-new',
-      title: '发邱主任复查资料清单',
-      kind: 'added',
-      toColumn: 'todo',
-    });
-    expect(boardDiff?.boardCardDiffs[1].summaryLines[0]).toEqual({
-      label: '关联人物',
-      value: '邱主任',
-    });
   });
 });

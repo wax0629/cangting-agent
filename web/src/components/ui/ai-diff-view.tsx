@@ -212,12 +212,28 @@ function BoardCardDiffItem({
 }) {
   const kindMeta =
     entry.kind === 'added'
-      ? { label: '新增事项', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' }
+      ? {
+          symbol: '+',
+          label: '新增',
+          cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+        }
       : entry.kind === 'removed'
-        ? { label: '移除事项', cls: 'bg-rose-50 text-rose-700 border-rose-200/80' }
+        ? {
+            symbol: '-',
+            label: '删除',
+            cls: 'bg-rose-50 text-rose-700 border-rose-200/80',
+          }
         : entry.kind === 'moved'
-          ? { label: '状态流转', cls: 'bg-blue-50 text-blue-700 border-blue-200/80' }
-          : { label: '内容更新', cls: 'bg-muted text-foreground/80 border-border/80' };
+          ? {
+              symbol: '~',
+              label: '修改 · 流转',
+              cls: 'bg-amber-50 text-amber-700 border-amber-200/80',
+            }
+          : {
+              symbol: '~',
+              label: '修改',
+              cls: 'bg-amber-50 text-amber-700 border-amber-200/80',
+            };
 
   return (
     <div
@@ -230,11 +246,12 @@ function BoardCardDiffItem({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                'inline-flex shrink-0 items-center rounded border px-1.5 py-0 text-[10px] font-medium leading-4',
+                'inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0 text-[10px] font-medium leading-4',
                 kindMeta.cls
               )}
             >
-              {kindMeta.label}
+              <span className="font-mono font-semibold">{kindMeta.symbol}</span>
+              <span>{kindMeta.label}</span>
             </span>
             {entry.kind === 'added' && entry.toColumn && (
               <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -318,33 +335,137 @@ function BoardCardDiffItem({
   );
 }
 
+type DiffFilterKind = 'all' | 'added' | 'modified' | 'removed';
+
 /**
  * Clean, sales-friendly diff viewer for AI edits to Markdown documents (AGENT.md, deliverables),
  * card-driven Kanban board diffs, and structured JSON files (project card/guardrails, people).
  */
 export function AiDiffView({ diff, onOpenBoardItem, className }: AiDiffViewProps) {
   const [showRawJsonLines, setShowRawJsonLines] = React.useState(false);
+  const [filterKind, setFilterKind] = React.useState<DiffFilterKind>('all');
+
+  React.useEffect(() => {
+    setFilterKind('all');
+  }, [diff]);
 
   const hasBoardCards = diff.boardCardDiffs.length > 0;
   const hasStructured =
     !hasBoardCards && diff.fileKind === 'json' && diff.structuredEntries.length > 0;
+  const counts = diff.changeCounts;
+
+  const activeCategoryCount = counts
+    ? Number(counts.added > 0) + Number(counts.modified > 0) + Number(counts.removed > 0)
+    : 0;
+
+  const visibleBoardCards = React.useMemo(() => {
+    if (!hasBoardCards || filterKind === 'all') return diff.boardCardDiffs;
+    return diff.boardCardDiffs.filter((entry) => {
+      if (filterKind === 'added') return entry.kind === 'added';
+      if (filterKind === 'removed') return entry.kind === 'removed';
+      return entry.kind === 'moved' || entry.kind === 'updated';
+    });
+  }, [diff.boardCardDiffs, filterKind, hasBoardCards]);
+
+  const visibleStructured = React.useMemo(() => {
+    if (!hasStructured || filterKind === 'all') return diff.structuredEntries;
+    return diff.structuredEntries.filter((entry) => {
+      if (filterKind === 'added') return entry.kind === 'added';
+      if (filterKind === 'removed') return entry.kind === 'removed';
+      return entry.kind === 'changed';
+    });
+  }, [diff.structuredEntries, filterKind, hasStructured]);
 
   const modeLabel = hasBoardCards
     ? `本轮涉及 ${diff.boardCardDiffs.length} 张看板事项`
-    : diff.mode === 'write_new'
-      ? '本轮新写入内容'
-      : diff.mode === 'write_diff'
-        ? '重写前后对比'
-        : '本轮局部修改';
+    : hasStructured
+      ? `本轮共 ${diff.structuredEntries.length} 项变更`
+      : diff.mode === 'write_new'
+        ? '本轮新写入内容'
+        : diff.mode === 'write_diff'
+          ? '重写前后对比'
+          : '本轮局部修改';
 
   return (
     <div data-testid="ai-diff-view" className={cn('space-y-3', className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs">
+      <div
+        data-testid="ai-diff-summary-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs"
+      >
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
           <FileDiff className="size-3.5 text-muted-foreground" />
           <span>{modeLabel}</span>
         </span>
-        {!hasBoardCards && (
+        {counts && (hasBoardCards || hasStructured) ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
+            {activeCategoryCount > 1 && (
+              <button
+                type="button"
+                data-testid="ai-diff-filter-all"
+                onClick={() => setFilterKind('all')}
+                className={cn(
+                  'rounded px-1.5 py-0.5 transition-colors cursor-pointer',
+                  filterKind === 'all'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-white/80 text-muted-foreground hover:text-foreground'
+                )}
+              >
+                全部
+              </button>
+            )}
+            {counts.added > 0 && (
+              <button
+                type="button"
+                data-testid="ai-diff-filter-added"
+                onClick={() =>
+                  setFilterKind((prev) => (prev === 'added' ? 'all' : 'added'))
+                }
+                className={cn(
+                  'rounded border px-1.5 py-0.5 transition-colors cursor-pointer',
+                  filterKind === 'added'
+                    ? 'border-emerald-500 bg-emerald-600 text-white'
+                    : 'border-emerald-200/80 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80'
+                )}
+              >
+                +{counts.added} 新增
+              </button>
+            )}
+            {counts.modified > 0 && (
+              <button
+                type="button"
+                data-testid="ai-diff-filter-modified"
+                onClick={() =>
+                  setFilterKind((prev) => (prev === 'modified' ? 'all' : 'modified'))
+                }
+                className={cn(
+                  'rounded border px-1.5 py-0.5 transition-colors cursor-pointer',
+                  filterKind === 'modified'
+                    ? 'border-amber-500 bg-amber-600 text-white'
+                    : 'border-amber-200/80 bg-amber-50 text-amber-700 hover:bg-amber-100/80'
+                )}
+              >
+                ~{counts.modified} 修改
+              </button>
+            )}
+            {counts.removed > 0 && (
+              <button
+                type="button"
+                data-testid="ai-diff-filter-removed"
+                onClick={() =>
+                  setFilterKind((prev) => (prev === 'removed' ? 'all' : 'removed'))
+                }
+                className={cn(
+                  'rounded border px-1.5 py-0.5 transition-colors cursor-pointer',
+                  filterKind === 'removed'
+                    ? 'border-rose-500 bg-rose-600 text-white'
+                    : 'border-rose-200/80 bg-rose-50 text-rose-700 hover:bg-rose-100/80'
+                )}
+              >
+                -{counts.removed} 删除
+              </button>
+            )}
+          </div>
+        ) : (
           <div className="flex items-center gap-2 text-[11px] font-medium tabular-nums">
             {diff.addedLines > 0 && (
               <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
@@ -362,7 +483,7 @@ export function AiDiffView({ diff, onOpenBoardItem, className }: AiDiffViewProps
 
       {hasBoardCards ? (
         <div className="space-y-2.5">
-          {diff.boardCardDiffs.map((entry, idx) => (
+          {visibleBoardCards.map((entry, idx) => (
             <BoardCardDiffItem
               key={entry.itemId ?? `${entry.title}-${idx}`}
               entry={entry}
@@ -400,7 +521,7 @@ export function AiDiffView({ diff, onOpenBoardItem, className }: AiDiffViewProps
         </div>
       ) : hasStructured ? (
         <div className="space-y-2">
-          {diff.structuredEntries.map((entry, idx) => (
+          {visibleStructured.map((entry, idx) => (
             <div
               key={idx}
               data-testid="ai-structured-diff-item"
@@ -410,19 +531,24 @@ export function AiDiffView({ diff, onOpenBoardItem, className }: AiDiffViewProps
                 <span className="font-medium text-foreground/85">{entry.fieldLabel}</span>
                 <span
                   className={cn(
-                    'rounded px-1.5 py-0 text-[10px] font-medium',
+                    'inline-flex items-center gap-0.5 rounded border px-1.5 py-0 text-[10px] font-medium leading-4',
                     entry.kind === 'added'
-                      ? 'bg-emerald-50 text-emerald-700'
+                      ? 'border-emerald-200/80 bg-emerald-50 text-emerald-700'
                       : entry.kind === 'removed'
-                        ? 'bg-rose-50 text-rose-700'
-                        : 'bg-muted text-muted-foreground'
+                        ? 'border-rose-200/80 bg-rose-50 text-rose-700'
+                        : 'border-amber-200/80 bg-amber-50 text-amber-700'
                   )}
                 >
-                  {entry.kind === 'added'
-                    ? '新增'
-                    : entry.kind === 'removed'
-                      ? '移除'
-                      : '已调整'}
+                  <span className="font-mono font-semibold">
+                    {entry.kind === 'added' ? '+' : entry.kind === 'removed' ? '-' : '~'}
+                  </span>
+                  <span>
+                    {entry.kind === 'added'
+                      ? '新增'
+                      : entry.kind === 'removed'
+                        ? '删除'
+                        : '修改'}
+                  </span>
                 </span>
               </div>
 

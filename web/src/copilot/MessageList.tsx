@@ -739,24 +739,41 @@ const AssistantTurnBlock = React.memo(function AssistantTurnBlock({
               {renderRelatedLinkIcon(link)}
               <span className="max-w-[200px] truncate">{link.label}</span>
               {link.diffStats &&
-                (link.diffStats.cardCount ||
+                ((link.diffStats.changeCounts &&
+                  (link.diffStats.changeCounts.added > 0 ||
+                    link.diffStats.changeCounts.modified > 0 ||
+                    link.diffStats.changeCounts.removed > 0)) ||
                   link.diffStats.added > 0 ||
                   link.diffStats.removed > 0) && (
                   <span
                     data-testid="copilot-turn-link-diff-stats"
-                    className="inline-flex shrink-0 items-center gap-1 pl-0.5 text-[10px] font-normal tabular-nums"
+                    className="inline-flex shrink-0 items-center gap-1 pl-0.5 text-[10px] font-medium tabular-nums"
                   >
-                    {link.diffStats.cardCount ? (
-                      <span className="text-muted-foreground">
-                        {link.diffStats.cardCount} 项改动
-                      </span>
+                    {link.diffStats.changeCounts ? (
+                      <>
+                        {link.diffStats.changeCounts.added > 0 && (
+                          <span className="text-emerald-700" title={`新增 ${link.diffStats.changeCounts.added} 项`}>
+                            +{link.diffStats.changeCounts.added}
+                          </span>
+                        )}
+                        {link.diffStats.changeCounts.modified > 0 && (
+                          <span className="text-amber-600" title={`修改 ${link.diffStats.changeCounts.modified} 项`}>
+                            ~{link.diffStats.changeCounts.modified}
+                          </span>
+                        )}
+                        {link.diffStats.changeCounts.removed > 0 && (
+                          <span className="text-rose-600" title={`删除 ${link.diffStats.changeCounts.removed} 项`}>
+                            -{link.diffStats.changeCounts.removed}
+                          </span>
+                        )}
+                      </>
                     ) : (
                       <>
                         {link.diffStats.added > 0 && (
                           <span className="text-emerald-700">+{link.diffStats.added}</span>
                         )}
                         {link.diffStats.removed > 0 && (
-                          <span className="text-rose-700">-{link.diffStats.removed}</span>
+                          <span className="text-rose-600">-{link.diffStats.removed}</span>
                         )}
                       </>
                     )}

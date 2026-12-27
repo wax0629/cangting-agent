@@ -33,7 +33,11 @@ export interface TurnRelatedLink {
     | 'agent_md';
   mutated: boolean;
   auditState?: FirewallBadgeState;
-  diffStats?: { added: number; removed: number; cardCount?: number };
+  diffStats?: {
+    added: number;
+    removed: number;
+    changeCounts?: { added: number; modified: number; removed: number };
+  };
   title: string;
   action: CopilotNavAction;
 }
@@ -272,6 +276,7 @@ export function extractTurnRelatedLinks({
     toolContextMap,
     projectDetail,
     projectId,
+    isLatestBoardMutationTurn,
   });
 
   for (let i = 0; i < actions.length; i += 1) {
@@ -289,7 +294,7 @@ export function extractTurnRelatedLinks({
       ? {
           added: fileDiff.addedLines,
           removed: fileDiff.removedLines,
-          cardCount: fileDiff.boardCardDiffs.length || undefined,
+          changeCounts: fileDiff.changeCounts,
         }
       : undefined;
 
