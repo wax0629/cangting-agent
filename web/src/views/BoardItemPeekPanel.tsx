@@ -27,7 +27,10 @@ import {
   StatusIcon,
   Textarea,
 } from '../components/ui';
-import { buildBoardItemContext } from '../lib/copilotContext';
+import {
+  buildBoardItemContext,
+  isDeliverableAlignedWithRecipient,
+} from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META } from './viewShared';
@@ -80,6 +83,7 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
     projects,
     projectDetail,
     openSidePeek,
+    forceCloseSidePeek,
     closeSidePeekIf,
     attachCopilotContext,
     mutateBoard,
@@ -133,6 +137,52 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
   }, [itemId, currentProjectId]);
 
   if (!projectDetail || !item) {
+    if (editing && isDirty && form) {
+      const localSummary = `标题：${form.title}\n说明：${form.description}${form.deadline ? `\n截止时间：${form.deadline}` : ''}${form.resolutionNote ? `\n解决说明：${form.resolutionNote}` : ''}`;
+      return (
+        <div className="space-y-3 p-4" data-testid="board-item-peek-panel">
+          <Banner
+            tone="warning"
+            data-testid="board-item-deleted-recovery-banner"
+            title="该看板事项已在后台被删除"
+            description="已为您保留当前未保存的编辑内容，可先复制备份，再放弃修改并关闭抽屉。"
+          />
+          <pre className="whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-3 font-sans text-xs text-foreground">
+            {localSummary}
+          </pre>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                  void navigator.clipboard.writeText(localSummary);
+                  pushToast({ tone: 'success', title: '已复制未保存内容' });
+                }
+              }}
+            >
+              复制未保存内容
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              data-testid="abandon-deleted-board-item-btn"
+              onClick={() => {
+                setEditing(false);
+                setForm(null);
+                setEditBaseline(null);
+                onDirtyChange?.(false);
+                forceCloseSidePeek();
+              }}
+            >
+              放弃并关闭
+            </Button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="p-4" data-testid="board-item-peek-panel">
         <Banner tone="warning" title="未找到该看板事项" description={`事项 ID: ${itemId}`} />
@@ -141,9 +191,24 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
   }
 
   const person = projectDetail.people.people.find((p) => p.id === item.target_person_id);
-  const audit = item.deliverable_path
+  const deliverableAligned = item.deliverable_path
+    ? isDeliverableAlignedWithRecipient(item.deliverable_path, item.target_person_id)
+    : true;
+  const rawAudit = item.deliverable_path
     ? projectDetail.audits.records[item.deliverable_path]
     : undefined;
+  const audit = !item.deliverable_path
+    ? undefined
+    : !deliverableAligned
+      ? {
+          checked_at: rawAudit?.checked_at ?? '',
+          recipient_id: rawAudit?.recipient_id ?? '',
+          passed: false,
+          stale: true,
+          stale_reason: '该草稿所属收件人与当前跟进对象不一致，请勿按他方审校结论外发',
+          checks: [],
+        }
+      : rawAudit;
   const otherProjects = projects.filter((p) => p.id !== projectDetail.project.id);
   const crossTargetProject = item.cross_project
     ? projects.find((p) => p.id === item.cross_project?.target_project_id)
@@ -263,18 +328,16 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
 
           let mergedCrossProject = latest.cross_project;
           if (crossUserChanged) {
-            if (crossBgChanged) {
+            if (latest.cross_project?.transferred) {
+              conflicts.push('跨项目归属（已转出不可改派）');
+            } else if (crossBgChanged) {
               conflicts.push('跨项目归属');
             } else {
               mergedCrossProject = normalizedForm.isCrossProject
                 ? {
                     target_project_id: normalizedForm.crossTargetProjectId,
                     reason: normalizedForm.crossReason,
-                    transferred:
-                      latest.cross_project?.target_project_id ===
-                      normalizedForm.crossTargetProjectId
-                        ? latest.cross_project.transferred
-                        : false,
+                    transferred: false,
                   }
                 : undefined;
             }
@@ -703,11 +766,16 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
                           }
                       )
                     }
-                    disabled={saving}
+                    disabled={saving || Boolean(item.cross_project?.transferred)}
                     className="size-3.5 rounded accent-brand"
                   />
                   <span>跨项目归属标记</span>
                 </label>
+                {item.cross_project?.transferred && (
+                  <p className="text-[11px] text-muted-foreground" data-testid="cross-project-locked-note">
+                    该事项已转入「{crossTargetLabel}」，归属项目已锁定不可改派。
+                  </p>
+                )}
                 {form.isCrossProject && (
                   <div className="space-y-2 pt-1">
                     <Select
@@ -718,7 +786,7 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
                           (prev) => prev && { ...prev, crossTargetProjectId: e.target.value }
                         )
                       }
-                      disabled={saving}
+                      disabled={saving || Boolean(item.cross_project?.transferred)}
                     >
                       {otherProjects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -731,7 +799,7 @@ export function BoardItemPeekPanel({ itemId, onDirtyChange }: BoardItemPeekPanel
                       onChange={(e) =>
                         setForm((prev) => prev && { ...prev, crossReason: e.target.value })
                       }
-                      disabled={saving}
+                      disabled={saving || Boolean(item.cross_project?.transferred)}
                       placeholder="填写跨项目归属原因"
                     />
                   </div>

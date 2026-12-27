@@ -101,12 +101,13 @@ function mergePersonBoundaries(
   baselineRules: RuleItem[],
   editedRules: RuleItem[],
   latestRules: RuleItem[]
-): RuleItem[] {
+): { merged: RuleItem[]; conflicts: string[] } {
   const baselineById = new Map(baselineRules.map((r) => [r.id, r]));
   const latestById = new Map(latestRules.map((r) => [r.id, r]));
   const editedIds = new Set(editedRules.map((r) => r.id));
 
   const merged: RuleItem[] = [];
+  const conflicts: string[] = [];
   for (const rule of editedRules) {
     const base = baselineById.get(rule.id);
     const latest = latestById.get(rule.id);
@@ -122,6 +123,13 @@ function mergePersonBoundaries(
       }
       // If `latest` is absent, the boundary was removed in the background while untouched by user; do not resurrect it.
     } else {
+      const removedInBg = !latest;
+      const modifiedInBg =
+        Boolean(latest) && (latest!.level !== base.level || latest!.content !== base.content);
+      if (removedInBg || modifiedInBg) {
+        conflicts.push(`沟通边界「${rule.content.slice(0, 18)}」已在后台被${removedInBg ? '删除' : '更新'}`);
+        continue;
+      }
       merged.push({
         ...rule,
         evidence: rule.evidence ?? latest?.evidence,
@@ -134,7 +142,7 @@ function mergePersonBoundaries(
       merged.push(latest);
     }
   }
-  return merged;
+  return { merged, conflicts };
 }
 
 const PEOPLE_DIR_COLLAPSED_KEY = 'cangting.peopleDirectoryCollapsed';
@@ -378,6 +386,17 @@ export function PeopleView() {
             });
           }
 
+          const boundaryMerge = mergePersonBoundaries(
+            base.boundaries,
+            cleanedBoundaries,
+            latestPerson.boundaries
+          );
+          if (boundaryMerge.conflicts.length > 0) {
+            throw new Error(
+              `${boundaryMerge.conflicts.join('；')}，请关闭弹窗刷新最新档案后再核对保存。`
+            );
+          }
+
           const baseConcernsText = base.concerns.join('\n');
           const editedConcernsText = concerns.join('\n');
           const mergedPerson: Person = {
@@ -389,11 +408,7 @@ export function PeopleView() {
               (titleValue ?? '') === (base.title ?? '') ? latestPerson.title : titleValue,
             concerns:
               editedConcernsText === baseConcernsText ? latestPerson.concerns : concerns,
-            boundaries: mergePersonBoundaries(
-              base.boundaries,
-              cleanedBoundaries,
-              latestPerson.boundaries
-            ),
+            boundaries: boundaryMerge.merged,
           };
           return latestPeople.map((p) => (p.id === personId ? mergedPerson : p));
         },

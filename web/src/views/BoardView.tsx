@@ -39,7 +39,7 @@ import {
   TooltipTrigger,
 } from '../components/ui';
 import { aiBoardKey, aiDeliverableKey } from '../lib/aiChangeTracker';
-import { BOARD_DRAG_MIME } from '../lib/copilotContext';
+import { BOARD_DRAG_MIME, isDeliverableAlignedWithRecipient } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
@@ -668,9 +668,27 @@ export function BoardView() {
                     const targetPerson = item.target_person_id
                       ? peopleById.get(item.target_person_id)
                       : undefined;
-                    const audit = item.deliverable_path
+                    const deliverableAligned = item.deliverable_path
+                      ? isDeliverableAlignedWithRecipient(
+                          item.deliverable_path,
+                          item.target_person_id
+                        )
+                      : true;
+                    const rawAudit = item.deliverable_path
                       ? projectDetail.audits.records[item.deliverable_path]
                       : undefined;
+                    const audit = !item.deliverable_path
+                      ? undefined
+                      : !deliverableAligned
+                        ? {
+                            checked_at: rawAudit?.checked_at ?? '',
+                            recipient_id: rawAudit?.recipient_id ?? '',
+                            passed: false,
+                            stale: true,
+                            stale_reason: '该草稿所属收件人与当前跟进对象不一致，请勿直接按他方审校结论外发',
+                            checks: [],
+                          }
+                        : rawAudit;
                     const firewallState = item.deliverable_path
                       ? getFirewallBadgeState(audit)
                       : null;

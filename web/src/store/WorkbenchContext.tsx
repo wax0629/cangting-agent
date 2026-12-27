@@ -16,6 +16,7 @@ import type {
   BoardItem,
   CreateProjectInput,
   DeleteProjectDocResponse,
+  FirewallAuditRecord,
   ModelInfo,
   PatchProjectRequest,
   PeopleFile,
@@ -130,10 +131,13 @@ export interface WorkbenchCoreContextValue {
   sidePeekSeq: number;
   openSidePeek: (target: SidePeekTarget) => void;
   closeSidePeek: () => void;
+  forceCloseSidePeek: () => void;
+  setSidePeekDirty: (dirty: boolean) => void;
   closeSidePeekIf: (
     projectId: string,
     matcher: (current: SidePeekTarget) => boolean
   ) => void;
+  notifyCompanyManualUpdated: () => void;
   createProjectModalOpen: boolean;
   setCreateProjectModalOpen: (open: boolean) => void;
   addSourceModalOpen: boolean;
@@ -532,6 +536,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const detailAbortRef = React.useRef<AbortController | null>(null);
   const inFlightDetailProjectIdRef = React.useRef<string | null>(null);
   const inFlightSilentRefreshRef = React.useRef(false);
+  const pendingSilentRetryOnErrorRef = React.useRef(false);
+  const sidePeekDirtyRef = React.useRef(false);
+  const sidePeekRef = React.useRef<SidePeekTarget | null>(null);
+  sidePeekRef.current = sidePeek;
   const projectListFetchSeqRef = React.useRef(0);
   const projectListAbortRef = React.useRef<AbortController | null>(null);
   const sseSeqCounterRef = React.useRef(0);
@@ -661,6 +669,18 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
       const { silent = false, retryOnError = false } = options;
+      // A background silent refresh must never abort an in-flight foreground load for the same project.
+      if (
+        silent &&
+        inFlightDetailProjectIdRef.current === projectId &&
+        !inFlightSilentRefreshRef.current
+      ) {
+        if (retryOnError) {
+          pendingSilentRetryOnErrorRef.current = true;
+        }
+        return null;
+      }
+      const effectiveRetry = retryOnError || pendingSilentRetryOnErrorRef.current;
       cancelPendingDetailRefresh();
       detailAbortRef.current?.abort();
       const controller = new AbortController();
@@ -689,6 +709,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
         reconnectRetryAttemptRef.current = 0;
+        pendingSilentRetryOnErrorRef.current = false;
         const normalized = normalizeProjectDetail(raw);
         let committed = normalized;
 
@@ -862,10 +883,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           if (silent && isApiError(err) && err.code === 'not_found') {
             // Selected project was removed externally (e.g. remote /api/reset); reconcile list & selection.
             void refreshProjectsRef.current({ reconcileSelection: true }).catch(() => {});
-          } else if (silent && retryOnError) {
+          } else if (silent && effectiveRetry) {
             const attempt = reconnectRetryAttemptRef.current;
             if (attempt < 5) {
               reconnectRetryAttemptRef.current = attempt + 1;
+              pendingSilentRetryOnErrorRef.current = true;
               const delayMs = Math.min(1000 * 2 ** attempt, 15000);
               const retryGen = selectionGenRef.current;
               reconnectRetryTimerRef.current = setTimeout(() => {
@@ -879,6 +901,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
                 }
                 void loadProjectDetail(projectId, { silent: true, retryOnError: true });
               }, delayMs);
+            } else {
+              pendingSilentRetryOnErrorRef.current = false;
+              pushToast({
+                tone: 'warning',
+                title: '项目状态同步暂时失败',
+                description: '断线后多次自动同步未成功，请点击页面刷新重试。',
+              });
             }
           } else if (!silent) {
             const errorObj = err instanceof Error ? err : new Error(String(err));
@@ -1002,6 +1031,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (includeProjectList) {
         scheduleProjectListRefresh(reconcileSelection);
       }
+      if (retryOnError) {
+        pendingSilentRetryOnErrorRef.current = true;
+      }
       if (silentRefreshTimerRef.current !== null) {
         return;
       }
@@ -1010,7 +1042,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         if (!mountedRef.current) return;
         const currentId = selectedProjectIdRef.current;
         if (currentId) {
-          void loadProjectDetail(currentId, { silent: true, retryOnError });
+          const shouldRetry = retryOnError || pendingSilentRetryOnErrorRef.current;
+          void loadProjectDetail(currentId, { silent: true, retryOnError: shouldRetry });
         }
       }, SILENT_REFRESH_DEBOUNCE_MS);
     },
@@ -1026,7 +1059,17 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       ) {
         return;
       }
+      if (sidePeekDirtyRef.current && sidePeekRef.current?.kind !== 'company_manual') {
+        pushToast({
+          tone: 'warning',
+          title: '当前抽屉有未保存的修改',
+          description: '请先保存或取消当前编辑后再切换项目。',
+        });
+        return;
+      }
       selectionGenRef.current += 1;
+      pendingSilentRetryOnErrorRef.current = false;
+      reconnectRetryAttemptRef.current = 0;
       selectedProjectIdRef.current = projectId;
       // Clear stale project detail immediately so the UI cannot display or mutate project A while project B is loading/failing.
       projectDetailRef.current = null;
@@ -1036,7 +1079,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setSidePeek((prev) => (prev?.kind === 'company_manual' ? prev : null));
       void loadProjectDetail(projectId, { silent: false });
     },
-    [loadProjectDetail]
+    [loadProjectDetail, pushToast]
   );
 
   // Initial bootstrap: load projects + selectable models.
@@ -1543,13 +1586,56 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     return res;
   }, [scheduleSilentRefresh]);
 
+  const markAuditsStaleLocally = React.useCallback(
+    (projectId: string, predicate: (relPath: string) => boolean, reason: string) => {
+      setProjectDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        let changed = false;
+        const nextRecords: Record<string, FirewallAuditRecord> = {};
+        for (const [relPath, rec] of Object.entries(prev.audits.records)) {
+          if (predicate(relPath) && !rec.stale) {
+            nextRecords[relPath] = { ...rec, stale: true, stale_reason: reason };
+            changed = true;
+          } else {
+            nextRecords[relPath] = rec;
+          }
+        }
+        if (!changed) return prev;
+        const next: ProjectDetailResponse = {
+          ...prev,
+          audits: { records: nextRecords },
+        };
+        projectDetailRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const notifyCompanyManualUpdated = React.useCallback(() => {
+    const currentId = selectedProjectIdRef.current;
+    if (!currentId) return;
+    markAuditsStaleLocally(
+      currentId,
+      () => true,
+      '公司产品手册已更新，旧签章已失效，正在同步最新审校状态'
+    );
+    scheduleSilentRefresh(false);
+  }, [markAuditsStaleLocally, scheduleSilentRefresh]);
+
   const applyProjectResult = React.useCallback(
     (
       projectId: string,
       res: ProjectResponse,
-      originatingGen: number
+      originatingGen: number,
+      options?: { mayAffectAudits?: boolean }
     ) => {
       const updated = res.project;
+      setProjects((prev) => upsertProjectSummary(prev, summarizeProject(updated)));
+      if (selectedProjectIdRef.current === projectId && originatingGen !== selectionGenRef.current) {
+        scheduleSilentRefresh(false);
+        return;
+      }
       latestProjectByProjectRef.current.set(projectId, updated);
       if (res.version) {
         latestProjectVersionRef.current.set(projectId, res.version);
@@ -1557,14 +1643,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (res.card_update_versions) {
         latestCardUpdateVersionsRef.current.set(projectId, res.card_update_versions);
       }
-      setProjects((prev) => upsertProjectSummary(prev, summarizeProject(updated)));
       if (selectedProjectIdRef.current !== projectId) {
         return;
       }
-      const abortedSilent =
-        originatingGen === selectionGenRef.current
-          ? invalidateInFlightDetailFetch(projectId, { silentOnly: true })
-          : false;
+      const abortedSilent = invalidateInFlightDetailFetch(projectId, { silentOnly: true });
       setProjectDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
         const next: ProjectDetailResponse = {
@@ -1576,11 +1658,18 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         projectDetailRef.current = next;
         return next;
       });
-      if (abortedSilent) {
+      if (options?.mayAffectAudits) {
+        markAuditsStaleLocally(
+          projectId,
+          () => true,
+          '项目守则或基础信息已变更，旧签章已失效，正在同步最新审校状态'
+        );
+        scheduleSilentRefresh(false);
+      } else if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
     },
-    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+    [invalidateInFlightDetailFetch, markAuditsStaleLocally, scheduleSilentRefresh]
   );
 
   const handleVersionConflict = React.useCallback(
@@ -1612,7 +1701,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             ...patch,
             ...(expectedVersion ? { expected_version: expectedVersion } : {}),
           });
-          applyProjectResult(projectId, res, originatingGen);
+          const mayAffectAudits = Boolean(
+            patch.guardrails !== undefined ||
+              patch.name !== undefined ||
+              patch.client_org !== undefined ||
+              patch.partner_org !== undefined ||
+              patch.summary !== undefined
+          );
+          applyProjectResult(projectId, res, originatingGen, { mayAffectAudits });
           return res.project;
         } catch (err) {
           handleVersionConflict(projectId, err);
@@ -1646,7 +1742,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             ...patch,
             ...(expectedVersion ? { expected_version: expectedVersion } : {}),
           });
-          applyProjectResult(projectId, res, originatingGen);
+          const mayAffectAudits = Boolean(
+            patch.guardrails !== undefined ||
+              patch.name !== undefined ||
+              patch.client_org !== undefined ||
+              patch.partner_org !== undefined ||
+              patch.summary !== undefined
+          );
+          applyProjectResult(projectId, res, originatingGen, { mayAffectAudits });
           return res.project;
         } catch (err) {
           handleVersionConflict(projectId, err);
@@ -1691,6 +1794,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const applyPeopleResult = React.useCallback(
     (projectId: string, saved: PeopleFile, originatingGen: number) => {
+      if (selectedProjectIdRef.current === projectId && originatingGen !== selectionGenRef.current) {
+        scheduleSilentRefresh(false);
+        return;
+      }
+      const prevPeople = latestPeopleByProjectRef.current.get(projectId) ?? [];
       latestPeopleByProjectRef.current.set(projectId, saved.people);
       if (saved.version) {
         latestPeopleVersionRef.current.set(projectId, saved.version);
@@ -1698,10 +1806,17 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (selectedProjectIdRef.current !== projectId) {
         return;
       }
-      const abortedSilent =
-        originatingGen === selectionGenRef.current
-          ? invalidateInFlightDetailFetch(projectId, { silentOnly: true })
-          : false;
+      const prevById = new Map(prevPeople.map((p) => [p.id, JSON.stringify(p)]));
+      const nextById = new Map(saved.people.map((p) => [p.id, JSON.stringify(p)]));
+      const changedPersonIds = new Set<string>();
+      for (const [id, serialized] of nextById) {
+        if (prevById.get(id) !== serialized) changedPersonIds.add(id);
+      }
+      for (const id of prevById.keys()) {
+        if (!nextById.has(id)) changedPersonIds.add(id);
+      }
+
+      const abortedSilent = invalidateInFlightDetailFetch(projectId, { silentOnly: true });
       setProjectDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
         const next: ProjectDetailResponse = {
@@ -1712,11 +1827,21 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         projectDetailRef.current = next;
         return next;
       });
+      if (changedPersonIds.size > 0) {
+        markAuditsStaleLocally(
+          projectId,
+          (relPath) => {
+            const parts = relPath.split('/');
+            return parts.length >= 3 && changedPersonIds.has(parts[1]);
+          },
+          '对应接收人档案或沟通边界已变更，旧签章已失效，正在同步最新审校状态'
+        );
+      }
       if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
     },
-    [invalidateInFlightDetailFetch, scheduleSilentRefresh]
+    [invalidateInFlightDetailFetch, markAuditsStaleLocally, scheduleSilentRefresh]
   );
 
   const mutatePeople = React.useCallback(
@@ -1764,6 +1889,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const applyBoardResult = React.useCallback(
     (projectId: string, saved: BoardFile, originatingGen: number) => {
+      if (selectedProjectIdRef.current === projectId && originatingGen !== selectionGenRef.current) {
+        scheduleSilentRefresh(false);
+        return;
+      }
       latestBoardByProjectRef.current.set(projectId, saved.items);
       if (saved.version) {
         latestBoardVersionRef.current.set(projectId, saved.version);
@@ -1771,10 +1900,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (selectedProjectIdRef.current !== projectId) {
         return;
       }
-      const abortedSilent =
-        originatingGen === selectionGenRef.current
-          ? invalidateInFlightDetailFetch(projectId, { silentOnly: true })
-          : false;
+      const abortedSilent = invalidateInFlightDetailFetch(projectId, { silentOnly: true });
       setProjectDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
         const next: ProjectDetailResponse = {
@@ -1801,13 +1927,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (!projectId) throw new Error('未选择当前项目');
       const originatingGen = selectionGenRef.current;
       return enqueueKeyed(boardQueueRef.current, projectId, async () => {
-        const latest =
+        let latest =
           latestBoardByProjectRef.current.get(projectId) ??
           (projectDetailRef.current?.project.id === projectId
             ? projectDetailRef.current.board.items
             : []);
+        let expectedVersion = latestBoardVersionRef.current.get(projectId);
+        // Never send an unversioned board overwrite when our local version cache was cleared (e.g. after transfer).
+        if (!expectedVersion && projectDetailRef.current?.board_version) {
+          const fresh = normalizeProjectDetail(await apiClient.getProject(projectId));
+          latest = fresh.board.items;
+          expectedVersion = fresh.board_version;
+          latestBoardByProjectRef.current.set(projectId, latest);
+          if (expectedVersion) {
+            latestBoardVersionRef.current.set(projectId, expectedVersion);
+          }
+        }
         const nextItems = updater(latest);
-        const expectedVersion = latestBoardVersionRef.current.get(projectId);
         try {
           const saved = await apiClient.putBoard(projectId, {
             items: nextItems,
@@ -1851,23 +1987,44 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           latestBoardByProjectRef.current.delete(targetId);
           latestBoardVersionRef.current.delete(targetId);
         }
-        latestBoardVersionRef.current.delete(projectId);
-        const prevItems =
-          latestBoardByProjectRef.current.get(projectId) ??
-          (projectDetailRef.current?.project.id === projectId
-            ? projectDetailRef.current.board.items
-            : []);
-        const patchedItems = prevItems.map((entry) =>
-          entry.id === res.source_item.id ? res.source_item : entry
-        );
-        applyBoardResult(projectId, { items: patchedItems }, originatingGen);
-        if (selectedProjectIdRef.current === projectId) {
-          await loadProjectDetail(projectId, { silent: true });
+        // Re-fetch authoritative board + board_version inside the serialized board queue so the very next
+        // board mutation always runs against the latest items and version instead of dropping concurrent adds.
+        try {
+          const fresh = normalizeProjectDetail(await apiClient.getProject(projectId));
+          latestBoardByProjectRef.current.set(projectId, fresh.board.items);
+          if (fresh.board_version) {
+            latestBoardVersionRef.current.set(projectId, fresh.board_version);
+          } else {
+            latestBoardVersionRef.current.delete(projectId);
+          }
+          if (selectedProjectIdRef.current === projectId && originatingGen === selectionGenRef.current) {
+            setProjectDetail((prev) => {
+              if (!prev || prev.project.id !== projectId) return prev;
+              const next: ProjectDetailResponse = {
+                ...prev,
+                board: fresh.board,
+                board_version: fresh.board_version ?? prev.board_version,
+              };
+              projectDetailRef.current = next;
+              return next;
+            });
+          }
+        } catch {
+          latestBoardVersionRef.current.delete(projectId);
+          const prevItems =
+            latestBoardByProjectRef.current.get(projectId) ??
+            (projectDetailRef.current?.project.id === projectId
+              ? projectDetailRef.current.board.items
+              : []);
+          const patchedItems = prevItems.map((entry) =>
+            entry.id === res.source_item.id ? res.source_item : entry
+          );
+          applyBoardResult(projectId, { items: patchedItems }, originatingGen);
         }
         return res;
       });
     },
-    [applyBoardResult, loadProjectDetail]
+    [applyBoardResult]
   );
 
   const saveProjectDoc = React.useCallback(
@@ -1903,6 +2060,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               projectDetailRef.current = next;
               return next;
             });
+            markAuditsStaleLocally(
+              projectId,
+              () => true,
+              '项目记忆 AGENT.md 已更新，旧签章已失效，正在同步最新审校状态'
+            );
           } else if (isDeliverable) {
             setProjectDetail((prev) => {
               if (!prev || prev.project.id !== projectId) return prev;
@@ -1990,7 +2152,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         projectDetailRef.current = next;
         return next;
       });
-      setRefreshVersion((v) => v + 1);
       if (abortedSilent) {
         scheduleSilentRefresh(false);
       }
@@ -2105,8 +2266,35 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const setSidePeekDirty = React.useCallback((dirty: boolean) => {
+    sidePeekDirtyRef.current = dirty;
+  }, []);
+
   const openSidePeek = React.useCallback(
     (target: SidePeekTarget) => {
+      const current = sidePeekRef.current;
+      const sameTarget =
+        current !== null &&
+        current.kind === target.kind &&
+        ((current.kind === 'deliverable' &&
+          target.kind === 'deliverable' &&
+          current.path === target.path) ||
+          (current.kind === 'board_item' &&
+            target.kind === 'board_item' &&
+            current.itemId === target.itemId) ||
+          (current.kind === 'evidence' &&
+            target.kind === 'evidence' &&
+            current.sourcePath === target.sourcePath) ||
+          current.kind === 'company_manual' ||
+          current.kind === 'agent_md');
+      if (sidePeekDirtyRef.current && !sameTarget) {
+        pushToast({
+          tone: 'warning',
+          title: '当前抽屉有未保存的修改',
+          description: '请先保存或取消当前编辑后再打开其他内容。',
+        });
+        return;
+      }
       setSidePeek(target);
       setSidePeekSeq((s) => s + 1);
       if (target.kind === 'board_item') {
@@ -2119,7 +2307,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         markAiChangeSeen(AI_AGENT_MD_KEY);
       }
     },
-    [markAiChangeSeen]
+    [markAiChangeSeen, pushToast]
   );
 
   const navigateToPerson = React.useCallback((personId: string) => {
@@ -2181,6 +2369,11 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeek(null);
   }, []);
 
+  const forceCloseSidePeek = React.useCallback(() => {
+    sidePeekDirtyRef.current = false;
+    setSidePeek(null);
+  }, []);
+
   const closeSidePeekIf = React.useCallback(
     (projectId: string, matcher: (current: SidePeekTarget) => boolean) => {
       if (selectedProjectIdRef.current !== projectId) return;
@@ -2236,7 +2429,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidePeekSeq,
       openSidePeek,
       closeSidePeek,
+      forceCloseSidePeek,
+      setSidePeekDirty,
       closeSidePeekIf,
+      notifyCompanyManualUpdated,
       createProjectModalOpen,
       setCreateProjectModalOpen,
       addSourceModalOpen,
@@ -2313,7 +2509,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       sidePeekSeq,
       openSidePeek,
       closeSidePeek,
+      forceCloseSidePeek,
+      setSidePeekDirty,
       closeSidePeekIf,
+      notifyCompanyManualUpdated,
       createProjectModalOpen,
       addSourceModalOpen,
       resetDialogOpen,

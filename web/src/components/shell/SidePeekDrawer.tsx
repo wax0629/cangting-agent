@@ -91,6 +91,7 @@ export function SidePeekDrawer() {
     sidePeekSeq,
     openSidePeek,
     closeSidePeek,
+    setSidePeekDirty,
     setActiveView,
     selectedProjectId,
     refreshVersion,
@@ -116,7 +117,18 @@ export function SidePeekDrawer() {
 
   React.useEffect(() => {
     setDocDirty(false);
-  }, [peekIdentity, selectedProjectId]);
+    setSidePeekDirty(false);
+  }, [peekIdentity, selectedProjectId, setSidePeekDirty]);
+
+  React.useEffect(() => {
+    setSidePeekDirty(docDirty);
+  }, [docDirty, setSidePeekDirty]);
+
+  React.useEffect(() => {
+    return () => {
+      setSidePeekDirty(false);
+    };
+  }, [setSidePeekDirty]);
 
   const warnUnsavedDocEdit = React.useCallback(() => {
     pushToast({

@@ -10,6 +10,7 @@ import type {
   ProjectListResponse,
 } from './api/types';
 import { App } from './App';
+import { buildDeliverableContext } from './lib/copilotContext';
 
 class MockEventSource {
   static CONNECTING = 0;
@@ -719,5 +720,335 @@ describe('Hardening regressions (#2, #3, #5, #8, #13-#16, #19)', () => {
       (container.querySelector('textarea[aria-label="交付草稿 Markdown 正文"]') as HTMLTextAreaElement)
         ?.value
     ).toBe('# 未保存的重要草稿修改');
+  });
+
+  it('#65-2 keeps latest board items and board_version synced across transfer so next resolve preserves concurrent additions', async () => {
+    const initial = makeDetail('CT-26114');
+    initial.board.items.push({
+      id: 'bi-cross',
+      title: '跨项目事项',
+      description: '归属桥梁',
+      column: 'todo',
+      cross_project: { target_project_id: 'CT-26110', reason: '属桥梁', transferred: false },
+    });
+    const afterTransfer = makeDetail('CT-26114');
+    afterTransfer.board_version = 'sha256:board-after-transfer-v2';
+    afterTransfer.board.items = [
+      ...initial.board.items.map((item) =>
+        item.id === 'bi-cross'
+          ? {
+              ...item,
+              cross_project: { ...item.cross_project!, transferred: true },
+            }
+          : item
+      ),
+      {
+        id: 'bi-concurrent-11',
+        title: '另一窗口新增第 11 条',
+        description: '并发新增事项',
+        column: 'todo',
+      },
+    ];
+
+    let getCalls = 0;
+    vi.spyOn(apiClient, 'getProject').mockImplementation(async () => {
+      getCalls += 1;
+      return getCalls === 1 ? initial : afterTransfer;
+    });
+    vi.spyOn(apiClient, 'transferBoardItem').mockResolvedValue({
+      source_item: afterTransfer.board.items.find((i) => i.id === 'bi-cross')!,
+      target_item: {
+        id: 'transferred-CT-26114-bi-cross',
+        title: '跨项目事项',
+        description: '归属桥梁',
+        column: 'todo',
+      },
+      already_applied: false,
+    });
+    const putBoardSpy = vi.spyOn(apiClient, 'putBoard').mockImplementation(async (_pid, req) => ({
+      items: req.items,
+      version: 'sha256:board-v3',
+    }));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flush();
+
+    const transferBtn = container.querySelector(
+      '[data-testid="transfer-item-bi-cross"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      transferBtn.click();
+    });
+    await flush();
+
+    const resolveBtn = container.querySelector(
+      '[data-testid="resolve-item-bi-am"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      resolveBtn.click();
+    });
+    await flush();
+
+    expect(putBoardSpy).toHaveBeenCalledTimes(1);
+    const req = putBoardSpy.mock.calls[0][1];
+    expect(req.expected_version).toBe('sha256:board-after-transfer-v2');
+    expect(req.items.some((i) => i.id === 'bi-concurrent-11')).toBe(true);
+  });
+
+  it('#65-3 keeps editBaseVersion pinned across background refresh and 409 conflicts until user reloads latest', async () => {
+    const detail = makeDetail('CT-26114');
+    vi.spyOn(apiClient, 'getProject').mockResolvedValue(detail);
+
+    let docGets = 0;
+    vi.spyOn(apiClient, 'getProjectDoc').mockImplementation(async (_pid, relPath) => {
+      docGets += 1;
+      if (docGets === 1) {
+        return {
+          path: relPath,
+          content: '# 初始正文 A',
+          version: 'sha256:verA',
+          latest_audit: detail.audits.records[relPath] ?? null,
+        } satisfies ProjectDocResponse;
+      }
+      return {
+        path: relPath,
+        content: '# 后台他人保存的正文 B',
+        version: 'sha256:verB',
+        latest_audit: null,
+      } satisfies ProjectDocResponse;
+    });
+
+    const putDocSpy = vi.spyOn(apiClient, 'putProjectDoc').mockRejectedValue(
+      new ApiError(409, 'version_conflict', '后台版本已更新')
+    );
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flush();
+
+    const docsNav = findButtonByText(container, '资料库与交付件');
+    await act(async () => {
+      docsNav.click();
+    });
+    await flush();
+
+    const editBtn = container.querySelector(
+      '[data-testid="edit-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      editBtn.click();
+    });
+    await flush();
+
+    const editorArea = container.querySelector(
+      'textarea[aria-label="交付草稿 Markdown 正文"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(editorArea, '# 用户 A 的本地编辑');
+    });
+
+    // First save fails with 409 and triggers background refresh fetching verB.
+    const saveBtn = container.querySelector(
+      '[data-testid="save-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flush();
+
+    // User clicks Save a second time WITHOUT clicking "载入最新版本": must STILL send verA, NEVER verB!
+    await act(async () => {
+      saveBtn.click();
+    });
+    await flush();
+
+    expect(putDocSpy).toHaveBeenCalledTimes(2);
+    expect(putDocSpy.mock.calls[0][1].expected_version).toBe('sha256:verA');
+    expect(putDocSpy.mock.calls[1][1].expected_version).toBe('sha256:verA');
+  });
+
+  it('#65-4 reflects stale status in Copilot deliverable context and marks board audits stale after adding guardrail', async () => {
+    const staleCtx = buildDeliverableContext('CT-26114', 'deliverables/person-qiu/清单.md', {
+      checked_at: '2026-12-25T10:00:00Z',
+      recipient_id: 'person-qiu',
+      passed: true,
+      stale: true,
+      stale_reason: '规则变更',
+      checks: [],
+    });
+    expect(staleCtx.contextLine).toContain('待重审');
+    expect(staleCtx.contextLine).not.toContain('已过审');
+
+    const freshDetail = makeDetail('CT-26114');
+    freshDetail.audits.records['deliverables/person-qiu/清单.md'].stale = false;
+    freshDetail.board.items[0].deliverable_path = 'deliverables/person-qiu/清单.md';
+    freshDetail.board.items[0].target_person_id = 'person-qiu';
+
+    vi.spyOn(apiClient, 'getProject').mockResolvedValue(freshDetail);
+    vi.spyOn(apiClient, 'patchProject').mockImplementation(async (_pid, patch) => ({
+      project: { ...freshDetail.project, ...patch },
+      version: 'sha256:proj-v2',
+    }));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flush();
+
+    const cardNav = findButtonByText(container, '项目卡与守则');
+    await act(async () => {
+      cardNav.click();
+    });
+    await flush();
+
+    const addRuleBtn = container.querySelector(
+      '[data-testid="add-guardrail-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addRuleBtn.click();
+    });
+    await flush();
+    const guardrailsSection = container.querySelector('[data-testid="guardrails-section"]')!;
+    const ruleInput = guardrailsSection.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(ruleInput, '禁止向邱主任提及未定方案');
+    });
+    const saveRuleBtn = container.querySelector(
+      '[data-testid="save-new-guardrail-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveRuleBtn.click();
+    });
+    await flush();
+
+    const boardNav = findButtonByText(container, '推进看板');
+    await act(async () => {
+      boardNav.click();
+    });
+    await flush();
+
+    expect(container.querySelector('[data-firewall-state="stale"]')).not.toBeNull();
+  });
+
+  it('#65-6 & #65-P2-5 preserves unsaved edits when server deletes doc and blocks project switch while drawer is dirty', async () => {
+    vi.useFakeTimers();
+    const detail = makeDetail('CT-26114');
+    detail.board.items[0].deliverable_path = 'deliverables/person-qiu/清单.md';
+    detail.board.items[0].target_person_id = 'person-qiu';
+
+    const detailAfterDelete = makeDetail('CT-26114');
+    detailAfterDelete.deliverables = detail.deliverables.filter(
+      (d) => d.rel_path !== 'deliverables/person-qiu/清单.md'
+    );
+
+    let currentDetail = detail;
+    vi.spyOn(apiClient, 'getProject').mockImplementation(async (id) =>
+      id === 'CT-26114' ? currentDetail : makeDetail(id)
+    );
+    vi.spyOn(apiClient, 'getProjectDoc').mockResolvedValue({
+      path: 'deliverables/person-qiu/清单.md',
+      content: '# 原正文',
+      version: 'sha256:ver1',
+      latest_audit: null,
+    });
+    vi.spyOn(apiClient, 'putProjectDoc').mockImplementation(async () => {
+      currentDetail = detailAfterDelete;
+      throw new ApiError(409, 'version_conflict', '文档已被删除');
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flush();
+
+    // 1. Open SidePeek deliverable, make it dirty, try switching to CT-26110 -> blocked!
+    const pill = container.querySelector(
+      '[data-testid="deliverable-pill-bi-pm"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      pill.click();
+    });
+    await flush();
+
+    const peekEdit = container.querySelector(
+      '[data-testid="side-peek-drawer"] [data-testid="edit-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      peekEdit.click();
+    });
+    await flush();
+
+    const peekArea = container.querySelector(
+      '[data-testid="side-peek-drawer"] textarea[aria-label="交付草稿 Markdown 正文"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(peekArea, '# 抽屉未保存文本');
+    });
+
+    const otherProjectBtn = findButtonByText(container, '北洄河桥梁巡查');
+    await act(async () => {
+      otherProjectBtn.click();
+    });
+    await flush();
+
+    // Project must remain CT-26114 with drawer text intact.
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).not.toBeNull();
+    expect(peekArea.value).toBe('# 抽屉未保存文本');
+
+    // Cancel & close drawer, then test DocsView deleted-on-server recovery.
+    const cancelPeekBtn = findButtonByText(
+      container.querySelector('[data-testid="side-peek-drawer"]')!,
+      '取消'
+    );
+    await act(async () => {
+      cancelPeekBtn.click();
+    });
+    await flush();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flush();
+
+    const docsNav = findButtonByText(container, '资料库与交付件');
+    await act(async () => {
+      docsNav.click();
+    });
+    await flush();
+
+    const docsEdit = container.querySelector(
+      '[data-testid="edit-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      docsEdit.click();
+    });
+    await flush();
+
+    const docsArea = container.querySelector(
+      'textarea[aria-label="交付草稿 Markdown 正文"]'
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(docsArea, '# 不能丢掉的重要正文');
+    });
+
+    const docsSave = container.querySelector(
+      '[data-testid="save-deliverable-btn"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      docsSave.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    await flush();
+
+    // Even after detail refreshed without the deleted deliverable, DocsView keeps the dirty editor & shows recovery banner!
+    expect(container.querySelector('[data-testid="doc-deleted-recovery-banner"]')).not.toBeNull();
+    expect(
+      (container.querySelector('textarea[aria-label="交付草稿 Markdown 正文"]') as HTMLTextAreaElement)
+        ?.value
+    ).toBe('# 不能丢掉的重要正文');
   });
 });

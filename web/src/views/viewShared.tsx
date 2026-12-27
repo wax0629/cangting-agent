@@ -294,7 +294,9 @@ export interface DeliverableAuditEditorProps {
   aiDiff?: AiFileDiff;
   compact?: boolean;
   allowDelete?: boolean;
+  deletedOnServer?: boolean;
   onDeleted?: (relPath: string) => void;
+  onAbandonDeleted?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   testId?: string;
 }
@@ -310,7 +312,9 @@ export function DeliverableAuditEditor({
   aiDiff,
   compact = false,
   allowDelete = false,
+  deletedOnServer = false,
   onDeleted,
+  onAbandonDeleted,
   onDirtyChange,
   testId,
 }: DeliverableAuditEditorProps) {
@@ -337,6 +341,7 @@ export function DeliverableAuditEditor({
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [reviewing, setReviewing] = React.useState(false);
+  const [syncingAfterReview, setSyncingAfterReview] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
@@ -354,6 +359,9 @@ export function DeliverableAuditEditor({
   activeDocKeyRef.current = `${projectId}::${path}`;
   const serverContentRef = React.useRef('');
   const serverVersionRef = React.useRef('');
+  const editBaseVersionRef = React.useRef('');
+  const docFetchSeqRef = React.useRef(0);
+  const docAbortRef = React.useRef<AbortController | null>(null);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
@@ -368,17 +376,66 @@ export function DeliverableAuditEditor({
     return () => {
       mountedRef.current = false;
       onDirtyChange?.(false);
+      docAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
       }
     };
   }, [onDirtyChange]);
 
+  const fetchLatestDoc = React.useCallback(
+    async (options: { isTargetChange?: boolean; expectedAuditFallback?: FirewallAuditRecord | null } = {}) => {
+      const targetKey = `${projectId}::${path}`;
+      docAbortRef.current?.abort();
+      const controller = new AbortController();
+      docAbortRef.current = controller;
+      docFetchSeqRef.current += 1;
+      const seq = docFetchSeqRef.current;
+
+      const res = await apiClient.getProjectDoc(projectId, path, { signal: controller.signal });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== docFetchSeqRef.current ||
+        activeDocKeyRef.current !== targetKey
+      ) {
+        return null;
+      }
+
+      const changedOnServer = res.content !== serverContentRef.current;
+      loadedKeyRef.current = targetKey;
+      serverContentRef.current = res.content;
+      serverVersionRef.current = res.version ?? '';
+      setServerContent(res.content);
+      setServerVersion(res.version ?? '');
+      const resolvedAudit = res.latest_audit ?? options.expectedAuditFallback ?? null;
+      setAudit(resolvedAudit);
+      if (resolvedAudit && (!resolvedAudit.passed || resolvedAudit.stale)) {
+        setChecksExpanded(true);
+      }
+      if (resolvedAudit) {
+        setEditedPendingReview(false);
+      }
+      if (options.isTargetChange || !isDirtyRef.current) {
+        editBaseVersionRef.current = res.version ?? '';
+        setDraft(res.content);
+        setStaleNotice(false);
+      } else if (changedOnServer) {
+        setStaleNotice(true);
+      }
+      setLoadError(null);
+      setLoading(false);
+      return res;
+    },
+    [path, projectId]
+  );
+
   React.useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
     const docKey = `${projectId}::${path}`;
     const isTargetChange = loadedKeyRef.current !== docKey;
+    if (deletedOnServer && !isTargetChange && isDirtyRef.current) {
+      return;
+    }
 
     if (isTargetChange) {
       setLoading(true);
@@ -387,6 +444,7 @@ export function DeliverableAuditEditor({
       setEditing(false);
       setSaving(false);
       setReviewing(false);
+      setSyncingAfterReview(false);
       setDeleting(false);
       setCopied(false);
       if (copyTimerRef.current !== null) {
@@ -398,46 +456,27 @@ export function DeliverableAuditEditor({
       setStaleNotice(false);
       setChecksExpanded(false);
       serverVersionRef.current = '';
+      editBaseVersionRef.current = '';
       setServerVersion('');
     }
 
-    void apiClient
-      .getProjectDoc(projectId, path, { signal: controller.signal })
-      .then((res) => {
-        if (!active) return;
-        const changedOnServer = res.content !== serverContentRef.current;
-        loadedKeyRef.current = docKey;
-        serverContentRef.current = res.content;
-        serverVersionRef.current = res.version ?? '';
-        setServerContent(res.content);
-        setServerVersion(res.version ?? '');
-        setAudit(res.latest_audit);
-        if (res.latest_audit && (!res.latest_audit.passed || res.latest_audit.stale)) {
-          setChecksExpanded(true);
-        }
-        if (res.latest_audit) {
-          setEditedPendingReview(false);
-        }
-        if (isTargetChange || !isDirtyRef.current) {
-          setDraft(res.content);
-          setStaleNotice(false);
-        } else if (changedOnServer) {
-          setStaleNotice(true);
-        }
-        setLoadError(null);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!active || controller.signal.aborted) return;
-        setLoadError(formatErrorMessage(err));
-        setLoading(false);
-      });
+    const reqSeq = docFetchSeqRef.current + 1;
+    void fetchLatestDoc({ isTargetChange }).catch((err) => {
+      if (!mountedRef.current || docFetchSeqRef.current !== reqSeq || activeDocKeyRef.current !== docKey) {
+        return;
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (isDirtyRef.current) {
+        return;
+      }
+      setLoadError(formatErrorMessage(err));
+      setLoading(false);
+    });
 
     return () => {
-      active = false;
-      controller.abort();
+      docAbortRef.current?.abort();
     };
-  }, [projectId, path, refreshVersion]);
+  }, [deletedOnServer, fetchLatestDoc, path, projectId, refreshVersion]);
 
   const recipientBucket = React.useMemo(() => {
     const parts = path.split('/');
@@ -486,11 +525,12 @@ export function DeliverableAuditEditor({
     try {
       const res = await saveProjectDoc(path, submittedDraft, {
         projectId,
-        expectedVersion: serverVersionRef.current || undefined,
+        expectedVersion: editBaseVersionRef.current || undefined,
       });
       if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       serverContentRef.current = res.content;
       serverVersionRef.current = res.version ?? '';
+      editBaseVersionRef.current = res.version ?? '';
       setServerContent(res.content);
       setServerVersion(res.version ?? '');
       setDraft(res.content);
@@ -534,26 +574,39 @@ export function DeliverableAuditEditor({
       if (res.stale || !mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       const reviewedVersion = res.content_version || res.audit.content_version || '';
       if (reviewedVersion && serverVersionRef.current && reviewedVersion !== serverVersionRef.current) {
-        // The server reviewed a newer body than currently displayed; fetch the matching body before exposing the pass badge.
+        // The server reviewed a newer body than currently displayed; fetch the matching body through
+        // the single sequenced loader before exposing the pass badge or allowing one-click copy.
+        setSyncingAfterReview(true);
         try {
-          const latestDoc = await apiClient.getProjectDoc(projectId, path);
-          if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
-          serverContentRef.current = latestDoc.content;
-          serverVersionRef.current = latestDoc.version ?? '';
-          setServerContent(latestDoc.content);
-          setServerVersion(latestDoc.version ?? '');
-          if (!isDirtyRef.current) {
-            setDraft(latestDoc.content);
-          }
-          setAudit(latestDoc.latest_audit ?? res.audit);
+          const latestDoc = await fetchLatestDoc({ expectedAuditFallback: res.audit });
+          if (!latestDoc || !mountedRef.current || activeDocKeyRef.current !== targetKey) return;
           setEditedPendingReview(false);
           setStaleNotice(false);
+          const effectiveAfterSync = latestDoc.latest_audit ?? res.audit;
+          setChecksExpanded(
+            !effectiveAfterSync.passed ||
+              Boolean(effectiveAfterSync.stale) ||
+              effectiveAfterSync.checks.some((c) => Boolean(c.note))
+          );
+          pushToast({
+            tone: effectiveAfterSync.passed && !effectiveAfterSync.stale ? 'success' : 'warning',
+            title:
+              effectiveAfterSync.passed && !effectiveAfterSync.stale
+                ? '已同步最新正文，防火墙审校通过'
+                : '草稿或适用规则有变动，请核查最新状态',
+            description: pathBasename(path),
+          });
         } catch {
+          if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
           setAudit({
             ...res.audit,
             stale: true,
             stale_reason: '草稿正文在后台发生了更新，请刷新同步最新正文后再复制发送',
           });
+        } finally {
+          if (mountedRef.current && activeDocKeyRef.current === targetKey) {
+            setSyncingAfterReview(false);
+          }
         }
         return;
       }
@@ -634,15 +687,23 @@ export function DeliverableAuditEditor({
     audit?.content_version && serverVersion && audit.content_version !== serverVersion
   );
   const effectiveAudit: FirewallAuditRecord | null = audit
-    ? versionMismatched
+    ? versionMismatched || syncingAfterReview
       ? {
           ...audit,
           stale: true,
-          stale_reason: '当前展示的正文版本与最近审校版本不一致，请刷新或重新过审',
+          stale_reason: syncingAfterReview
+            ? '正在同步与审校结果对应的最新草稿正文，请稍候…'
+            : '当前展示的正文版本与最近审校版本不一致，请刷新或重新过审',
         }
       : audit
     : null;
   const auditIsStale = Boolean(effectiveAudit?.stale);
+  const copyBlockedByReviewSync = reviewing || syncingAfterReview || versionMismatched;
+  const copilotAuditForContext: FirewallAuditRecord | undefined = effectiveAudit
+    ? isDirty || editedPendingReview
+      ? { ...effectiveAudit, stale: true }
+      : effectiveAudit
+    : undefined;
   const failedChecks = effectiveAudit ? effectiveAudit.checks.filter((c) => !c.passed) : [];
   const passedChecksCount = effectiveAudit
     ? effectiveAudit.checks.filter((c) => c.passed).length
@@ -680,7 +741,12 @@ export function DeliverableAuditEditor({
               variant="outline"
               size="xs"
               data-testid="copy-deliverable-btn"
-              title="复制纯净正文，可直接粘贴发送"
+              disabled={copyBlockedByReviewSync}
+              title={
+                copyBlockedByReviewSync
+                  ? '正在核对或同步最新审校正文，完成后可复制'
+                  : '复制纯净正文，可直接粘贴发送'
+              }
               onClick={() => void handleCopyPureMarkdown()}
             >
               {copied ? (
@@ -697,6 +763,7 @@ export function DeliverableAuditEditor({
                   variant="ghost"
                   size="xs"
                   onClick={() => {
+                    editBaseVersionRef.current = serverVersionRef.current;
                     setDraft(serverContent);
                     setEditing(false);
                     setStaleNotice(false);
@@ -712,7 +779,7 @@ export function DeliverableAuditEditor({
                   size="xs"
                   data-testid="save-deliverable-btn"
                   onClick={() => void handleSave()}
-                  disabled={saving}
+                  disabled={saving || deletedOnServer}
                 >
                   {saving ? (
                     <Loader2 className="size-3.5 animate-spin" />
@@ -728,11 +795,12 @@ export function DeliverableAuditEditor({
                 size="xs"
                 data-testid="edit-deliverable-btn"
                 onClick={() => {
+                  editBaseVersionRef.current = serverVersionRef.current;
                   setDraft(serverContent);
                   setEditing(true);
                   setActionError(null);
                 }}
-                disabled={reviewing || deleting}
+                disabled={reviewing || deleting || deletedOnServer}
               >
                 <Pencil className="size-3.5" />
                 编辑
@@ -747,15 +815,15 @@ export function DeliverableAuditEditor({
                 !(audit && !audit.passed) && 'text-muted-foreground hover:text-foreground'
               )}
               onClick={() => void handleReview()}
-              disabled={reviewing || saving || deleting || isDirty}
+              disabled={reviewing || syncingAfterReview || saving || deleting || isDirty || deletedOnServer}
               title={isDirty ? '请先保存修改后再重新过审' : '调用独立防火墙重新审校该草稿'}
             >
-              {reviewing ? (
+              {reviewing || syncingAfterReview ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <ShieldCheck className="size-3.5" />
               )}
-              {reviewing ? '审校中…' : '重新过审'}
+              {reviewing ? '审校中…' : syncingAfterReview ? '同步正文中…' : '重新过审'}
             </Button>
 
             <Button
@@ -763,10 +831,10 @@ export function DeliverableAuditEditor({
               size="xs"
               data-testid="ask-copilot-deliverable"
               className="text-muted-foreground hover:text-foreground"
-              disabled={saving || reviewing || deleting}
+              disabled={saving || reviewing || syncingAfterReview || deleting || deletedOnServer}
               onClick={() =>
                 attachCopilotContext(
-                  buildDeliverableContext(projectId, path, audit ?? undefined)
+                  buildDeliverableContext(projectId, path, copilotAuditForContext)
                 )
               }
             >
@@ -982,7 +1050,42 @@ export function DeliverableAuditEditor({
           />
         )}
 
-        {staleNotice && (
+        {deletedOnServer && (
+          <Banner
+            tone="warning"
+            data-testid="doc-deleted-recovery-banner"
+            title="该草稿已在后台被删除"
+            description="已为您保留当前未保存正文，建议先复制备份，再放弃本地草稿并切换其他文档。"
+          >
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="xxs"
+                onClick={() => void handleCopyPureMarkdown()}
+              >
+                <Copy className="size-3" />
+                复制本地正文
+              </Button>
+              {onAbandonDeleted && (
+                <Button
+                  variant="destructive"
+                  size="xxs"
+                  data-testid="abandon-deleted-doc-btn"
+                  onClick={() => {
+                    setEditing(false);
+                    setDraft(serverContent);
+                    onDirtyChange?.(false);
+                    onAbandonDeleted();
+                  }}
+                >
+                  放弃并退出
+                </Button>
+              )}
+            </div>
+          </Banner>
+        )}
+
+        {staleNotice && !deletedOnServer && (
           <Banner
             tone="warning"
             title="草稿已在后台更新"
@@ -993,8 +1096,10 @@ export function DeliverableAuditEditor({
               size="xxs"
               className="mt-1.5"
               onClick={() => {
+                editBaseVersionRef.current = serverVersionRef.current;
                 setDraft(serverContent);
                 setStaleNotice(false);
+                setActionError(null);
               }}
             >
               <RefreshCw className="size-3" />

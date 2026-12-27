@@ -84,7 +84,9 @@ interface SourceDocEditorProps {
   projectId: string;
   path: string;
   entry?: FileEntry;
+  deletedOnServer?: boolean;
   onDeleted: (relPath: string) => void;
+  onAbandonDeleted?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -92,7 +94,9 @@ function SourceDocEditor({
   projectId,
   path,
   entry,
+  deletedOnServer = false,
   onDeleted,
+  onAbandonDeleted,
   onDirtyChange,
 }: SourceDocEditorProps) {
   const { refreshVersion, openSidePeek, saveProjectDoc, deleteProjectDoc, pushToast } =
@@ -117,6 +121,7 @@ function SourceDocEditor({
   activeDocKeyRef.current = `${projectId}::${path}`;
   const serverContentRef = React.useRef('');
   const serverVersionRef = React.useRef('');
+  const editBaseVersionRef = React.useRef('');
   const isDirty = editing && draft !== serverContent;
   const isDirtyRef = React.useRef(isDirty);
   isDirtyRef.current = isDirty;
@@ -138,6 +143,9 @@ function SourceDocEditor({
     const controller = new AbortController();
     const docKey = `${projectId}::${path}`;
     const isTargetChange = loadedKeyRef.current !== docKey;
+    if (deletedOnServer && !isTargetChange && isDirtyRef.current) {
+      return;
+    }
 
     if (isTargetChange) {
       setLoading(true);
@@ -149,6 +157,7 @@ function SourceDocEditor({
       setConfirmDelete(false);
       setStaleNotice(false);
       serverVersionRef.current = '';
+      editBaseVersionRef.current = '';
     }
 
     void apiClient
@@ -161,6 +170,7 @@ function SourceDocEditor({
         serverVersionRef.current = res.version ?? '';
         setServerContent(res.content);
         if (isTargetChange || !isDirtyRef.current) {
+          editBaseVersionRef.current = res.version ?? '';
           setDraft(res.content);
           setStaleNotice(false);
         } else if (changedOnServer) {
@@ -171,6 +181,7 @@ function SourceDocEditor({
       })
       .catch((err) => {
         if (!active || controller.signal.aborted) return;
+        if (isDirtyRef.current) return;
         setLoadError(formatErrorMessage(err));
         setLoading(false);
       });
@@ -179,7 +190,7 @@ function SourceDocEditor({
       active = false;
       controller.abort();
     };
-  }, [projectId, path, refreshVersion]);
+  }, [deletedOnServer, projectId, path, refreshVersion]);
 
   const handleSave = async () => {
     if (!draft.trim()) {
@@ -193,11 +204,12 @@ function SourceDocEditor({
     try {
       const res = await saveProjectDoc(path, submittedDraft, {
         projectId,
-        expectedVersion: serverVersionRef.current || undefined,
+        expectedVersion: editBaseVersionRef.current || undefined,
       });
       if (!mountedRef.current || activeDocKeyRef.current !== targetKey) return;
       serverContentRef.current = res.content;
       serverVersionRef.current = res.version ?? '';
+      editBaseVersionRef.current = res.version ?? '';
       setServerContent(res.content);
       setDraft(res.content);
       setEditing(false);
@@ -335,11 +347,12 @@ function SourceDocEditor({
                 size="xs"
                 data-testid="edit-source-btn"
                 onClick={() => {
+                  editBaseVersionRef.current = serverVersionRef.current;
                   setDraft(serverContent);
                   setEditing(true);
                   setActionError(null);
                 }}
-                disabled={deleting}
+                disabled={deleting || deletedOnServer}
               >
                 <Pencil className="size-3.5" />
                 编辑
@@ -402,7 +415,46 @@ function SourceDocEditor({
           />
         )}
 
-        {staleNotice && (
+        {deletedOnServer && (
+          <Banner
+            tone="warning"
+            data-testid="doc-deleted-recovery-banner"
+            title="该原始资料已在后台被删除"
+            description="已为您保留当前未保存内容，请复制备份后再放弃并切换其他文档。"
+          >
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="xxs"
+                onClick={() => {
+                  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    void navigator.clipboard.writeText(draft);
+                    pushToast({ tone: 'success', title: '已复制本地编辑内容' });
+                  }
+                }}
+              >
+                复制本地内容
+              </Button>
+              {onAbandonDeleted && (
+                <Button
+                  variant="destructive"
+                  size="xxs"
+                  data-testid="abandon-deleted-doc-btn"
+                  onClick={() => {
+                    setEditing(false);
+                    setDraft(serverContent);
+                    onDirtyChange?.(false);
+                    onAbandonDeleted();
+                  }}
+                >
+                  放弃并退出
+                </Button>
+              )}
+            </div>
+          </Banner>
+        )}
+
+        {staleNotice && !deletedOnServer && (
           <Banner
             tone="warning"
             title="资料已在后台更新"
@@ -413,8 +465,10 @@ function SourceDocEditor({
               size="xxs"
               className="mt-1.5"
               onClick={() => {
+                editBaseVersionRef.current = serverVersionRef.current;
                 setDraft(serverContent);
                 setStaleNotice(false);
+                setActionError(null);
               }}
             >
               <RefreshCw className="size-3" />
@@ -475,6 +529,9 @@ export function DocsView() {
   );
   const [selected, setSelected] = React.useState<SelectedDoc | null>(null);
   const [editorDirty, setEditorDirty] = React.useState(false);
+  const editorDirtyRef = React.useRef(editorDirty);
+  editorDirtyRef.current = editorDirty;
+  const lastProjectIdRef = React.useRef<string | null>(null);
 
   const trySelectDoc = React.useCallback(
     (next: SelectedDoc, aiKeyToMark?: string) => {
@@ -517,19 +574,21 @@ export function DocsView() {
   const activeProjectIdRef = React.useRef<string | null>(projectId);
   activeProjectIdRef.current = projectId;
 
-  // Keep selected document valid across project switches and deletions.
+  // Keep selected document valid across project switches and deletions without discarding unsaved edits.
   React.useEffect(() => {
+    const switchingProject = lastProjectIdRef.current !== projectId;
+    lastProjectIdRef.current = projectId;
     if (!projectDetail) {
       setSelected(null);
       return;
     }
     setSelected((prev) => {
-      if (prev) {
+      if (prev && !switchingProject) {
         const exists =
           prev.kind === 'source'
             ? projectDetail.sources.some((s) => s.rel_path === prev.path)
             : projectDetail.deliverables.some((d) => d.rel_path === prev.path);
-        if (exists) return prev;
+        if (exists || editorDirtyRef.current) return prev;
       }
       if (projectDetail.deliverables.length > 0) {
         return { kind: 'deliverable', path: projectDetail.deliverables[0].rel_path };
@@ -977,7 +1036,19 @@ export function DocsView() {
                 projectId={projectDetail.project.id}
                 path={selected.path}
                 entry={selectedSourceEntry}
+                deletedOnServer={!selectedSourceEntry}
                 onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+                onAbandonDeleted={() => {
+                  setEditorDirty(false);
+                  editorDirtyRef.current = false;
+                  setSelected(
+                    projectDetail.deliverables[0]
+                      ? { kind: 'deliverable', path: projectDetail.deliverables[0].rel_path }
+                      : projectDetail.sources[0]
+                        ? { kind: 'source', path: projectDetail.sources[0].rel_path }
+                        : null
+                  );
+                }}
                 onDirtyChange={setEditorDirty}
               />
             ) : (
@@ -986,7 +1057,21 @@ export function DocsView() {
                 projectId={projectDetail.project.id}
                 path={selected.path}
                 allowDelete
+                deletedOnServer={
+                  !projectDetail.deliverables.some((d) => d.rel_path === selected.path)
+                }
                 onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+                onAbandonDeleted={() => {
+                  setEditorDirty(false);
+                  editorDirtyRef.current = false;
+                  setSelected(
+                    projectDetail.deliverables[0]
+                      ? { kind: 'deliverable', path: projectDetail.deliverables[0].rel_path }
+                      : projectDetail.sources[0]
+                        ? { kind: 'source', path: projectDetail.sources[0].rel_path }
+                        : null
+                  );
+                }}
                 onDirtyChange={setEditorDirty}
                 testId="docs-deliverable-editor"
               />
