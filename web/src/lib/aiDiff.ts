@@ -1,4 +1,10 @@
-import type { SessionActionView, SessionMessageView } from '../api/types';
+import type {
+  BoardColumn,
+  BoardItem,
+  ProjectDetailResponse,
+  SessionActionView,
+  SessionMessageView,
+} from '../api/types';
 import {
   normalizeWorkspacePath,
   type ActionDisplaySummary,
@@ -31,6 +37,16 @@ export interface StructuredDiffEntry {
   kind: 'added' | 'removed' | 'changed';
 }
 
+export interface BoardCardDiffEntry {
+  itemId?: string;
+  title: string;
+  kind: 'added' | 'moved' | 'updated' | 'removed';
+  fromColumn?: BoardColumn;
+  toColumn?: BoardColumn;
+  summaryLines: { label: string; value: string }[];
+  fieldChanges: StructuredDiffEntry[];
+}
+
 export interface AiFileDiff {
   path: string;
   title: string;
@@ -39,6 +55,7 @@ export interface AiFileDiff {
   mode: 'edit' | 'write_diff' | 'write_new';
   hunks: DiffHunk[];
   structuredEntries: StructuredDiffEntry[];
+  boardCardDiffs: BoardCardDiffEntry[];
   addedLines: number;
   removedLines: number;
 }
@@ -50,6 +67,12 @@ export interface InlineHighlightSegment {
 
 const MAX_LCS_CELLS = 160_000;
 const CONTEXT_RADIUS = 2;
+
+export const BOARD_COLUMN_TEXT: Record<BoardColumn, string> = {
+  blocked: '待核实卡点',
+  todo: '待推进',
+  resolved: '已解决',
+};
 
 const JSON_FIELD_LABELS: Record<string, string> = {
   name: '项目名称',
@@ -207,7 +230,6 @@ export function computeLineDiff(
     return { lines: raw, addedCount, removedCount };
   }
 
-  // Collapse long unchanged context spans, keeping CONTEXT_RADIUS lines around changes.
   const keep = new Uint8Array(raw.length);
   for (let idx = 0; idx < raw.length; idx += 1) {
     if (raw[idx].kind !== 'context') {
@@ -274,7 +296,6 @@ export function computeInlineHighlight(
   }
   const unchangedChars = prefix + suffix;
   const maxLen = Math.max(aChars.length, bChars.length);
-  // Skip noisy inline highlights when the entire sentence was rewritten.
   if (unchangedChars === 0 || unchangedChars / maxLen < 0.2) {
     return {
       beforeSegs: [{ text: before, emphasized: false }],
@@ -306,7 +327,6 @@ function cleanReadToolOutput(raw: string): string {
   const nonEmpty = lines.filter((l) => l.trim().length > 0);
   if (nonEmpty.length === 0) return normalized;
 
-  // Match patterns like "1: text", "  12\ttext", "12 | text"
   const numberedPattern = /^\s*\d+(?:\t|: |\s\|\s)(.*)$/;
   const matchedCount = nonEmpty.filter((l) => numberedPattern.test(l)).length;
   if (matchedCount / nonEmpty.length >= 0.8) {
@@ -320,25 +340,36 @@ function cleanReadToolOutput(raw: string): string {
   return normalized;
 }
 
-function humanizeJsonValue(rawVal: string): string {
+function humanizeJsonValue(
+  rawVal: string,
+  fieldKey?: string,
+  personNamesById?: ReadonlyMap<string, string>
+): string {
   const trimmed = rawVal.trim().replace(/,$/, '').trim();
+  let val = trimmed;
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
     try {
       const parsed = JSON.parse(trimmed);
       if (typeof parsed === 'string') {
-        return ENUM_VALUE_LABELS[parsed] ?? parsed;
+        val = parsed;
       }
     } catch {
-      const inner = trimmed.slice(1, -1);
-      return ENUM_VALUE_LABELS[inner] ?? inner;
+      val = trimmed.slice(1, -1);
     }
   }
-  return ENUM_VALUE_LABELS[trimmed] ?? trimmed;
+  if (fieldKey === 'target_person_id' && personNamesById?.has(val)) {
+    return personNamesById.get(val)!;
+  }
+  if (fieldKey === 'deliverable_path' && val.includes('/')) {
+    return pathBasename(val);
+  }
+  return ENUM_VALUE_LABELS[val] ?? val;
 }
 
 function parseJsonKeyValueLine(
-  line: string
-): { fieldKey: string; fieldLabel: string; value: string } | null {
+  line: string,
+  personNamesById?: ReadonlyMap<string, string>
+): { fieldKey: string; fieldLabel: string; rawValue: string; value: string } | null {
   const m = /^\s*"([a-zA-Z0-9_]+)"\s*:\s*(.+?)\s*,?\s*$/.exec(line);
   if (!m) return null;
   const fieldKey = m[1];
@@ -354,7 +385,8 @@ function parseJsonKeyValueLine(
   return {
     fieldKey,
     fieldLabel,
-    value: humanizeJsonValue(rawVal),
+    rawValue: humanizeJsonValue(rawVal),
+    value: humanizeJsonValue(rawVal, fieldKey, personNamesById),
   };
 }
 
@@ -367,7 +399,10 @@ function parseStandaloneQuotedLine(line: string): string | null {
 }
 
 /** Extracts human-readable Chinese field/sentence diffs from JSON edit/write hunks. */
-export function extractStructuredJsonEntries(hunks: readonly DiffHunk[]): StructuredDiffEntry[] {
+export function extractStructuredJsonEntries(
+  hunks: readonly DiffHunk[],
+  personNamesById?: ReadonlyMap<string, string>
+): StructuredDiffEntry[] {
   const entries: StructuredDiffEntry[] = [];
 
   for (const hunk of hunks) {
@@ -378,7 +413,7 @@ export function extractStructuredJsonEntries(hunks: readonly DiffHunk[]): Struct
 
     for (const line of hunk.lines) {
       if (line.kind !== 'remove' && line.kind !== 'add') continue;
-      const kv = parseJsonKeyValueLine(line.text);
+      const kv = parseJsonKeyValueLine(line.text, personNamesById);
       if (kv) {
         if (line.kind === 'remove') {
           removedFields.push({ key: kv.fieldKey, label: kv.fieldLabel, value: kv.value });
@@ -397,7 +432,6 @@ export function extractStructuredJsonEntries(hunks: readonly DiffHunk[]): Struct
       }
     }
 
-    // Pair removed & added entries sharing the same JSON field key in order.
     for (const rem of removedFields) {
       const match = addedFields.find((add) => !add.matched && add.key === rem.key);
       if (match) {
@@ -451,6 +485,360 @@ export function extractStructuredJsonEntries(hunks: readonly DiffHunk[]): Struct
   return entries;
 }
 
+function isBoardColumn(val: unknown): val is BoardColumn {
+  return val === 'blocked' || val === 'todo' || val === 'resolved';
+}
+
+function isBoardItemLike(obj: unknown): obj is BoardItem {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const rec = obj as Record<string, unknown>;
+  return typeof rec.id === 'string' && typeof rec.title === 'string' && isBoardColumn(rec.column);
+}
+
+/** Extracts top-level BoardItem objects from either a full board.json or a JSON edit snippet. */
+function extractBoardItemsFromJsonText(raw: string): BoardItem[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      if (Array.isArray(rec.items)) {
+        return rec.items.filter(isBoardItemLike);
+      }
+      if (isBoardItemLike(parsed)) {
+        return [parsed];
+      }
+    } else if (Array.isArray(parsed)) {
+      return parsed.filter(isBoardItemLike);
+    }
+  } catch {
+    // Partial JSON snippet: fall through to balanced-brace scanning
+  }
+
+  const found: BoardItem[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escape = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        const candidate = raw.slice(start, i + 1);
+        try {
+          const parsed: unknown = JSON.parse(candidate);
+          if (isBoardItemLike(parsed)) {
+            found.push(parsed);
+          }
+        } catch {
+          // ignore non-item fragment
+        }
+        start = -1;
+      } else if (depth < 0) {
+        depth = 0;
+        start = -1;
+      }
+    }
+  }
+
+  return found;
+}
+
+function buildBoardItemSummaryLines(
+  item: BoardItem,
+  personNamesById: ReadonlyMap<string, string>
+): { label: string; value: string }[] {
+  const lines: { label: string; value: string }[] = [];
+  if (item.target_person_id) {
+    lines.push({
+      label: '关联人物',
+      value: personNamesById.get(item.target_person_id) ?? item.target_person_id,
+    });
+  }
+  if (item.deadline) {
+    lines.push({ label: '截止时间', value: item.deadline });
+  }
+  if (item.deliverable_path) {
+    lines.push({ label: '关联草稿', value: pathBasename(item.deliverable_path) });
+  }
+  if (item.description) {
+    lines.push({ label: '事项说明', value: item.description });
+  }
+  if (item.resolution_note) {
+    lines.push({ label: '解决说明', value: item.resolution_note });
+  }
+  return lines;
+}
+
+function diffBoardItemPair(
+  before: BoardItem,
+  after: BoardItem,
+  personNamesById: ReadonlyMap<string, string>
+): BoardCardDiffEntry | null {
+  const fieldChanges: StructuredDiffEntry[] = [];
+
+  const compareText = (label: string, prev?: string, next?: string) => {
+    const a = (prev ?? '').trim();
+    const b = (next ?? '').trim();
+    if (a === b) return;
+    if (!a && b) {
+      fieldChanges.push({ fieldLabel: label, after: b, kind: 'added' });
+    } else if (a && !b) {
+      fieldChanges.push({ fieldLabel: label, before: a, kind: 'removed' });
+    } else {
+      fieldChanges.push({ fieldLabel: label, before: a, after: b, kind: 'changed' });
+    }
+  };
+
+  compareText('标题', before.title, after.title);
+  compareText('事项说明', before.description, after.description);
+  compareText(
+    '关联人物',
+    before.target_person_id
+      ? (personNamesById.get(before.target_person_id) ?? before.target_person_id)
+      : '',
+    after.target_person_id
+      ? (personNamesById.get(after.target_person_id) ?? after.target_person_id)
+      : ''
+  );
+  compareText('截止时间', before.deadline, after.deadline);
+  compareText(
+    '关联草稿',
+    before.deliverable_path ? pathBasename(before.deliverable_path) : '',
+    after.deliverable_path ? pathBasename(after.deliverable_path) : ''
+  );
+  compareText('解决说明', before.resolution_note, after.resolution_note);
+
+  const beforeEvCount =
+    (before.raised_evidence?.length ?? 0) + (before.resolved_evidence?.length ?? 0);
+  const afterEvCount =
+    (after.raised_evidence?.length ?? 0) + (after.resolved_evidence?.length ?? 0);
+  if (afterEvCount > beforeEvCount) {
+    fieldChanges.push({
+      fieldLabel: '原话证据',
+      after: `补充 ${afterEvCount - beforeEvCount} 条原文依据`,
+      kind: 'added',
+    });
+  }
+
+  const columnChanged = before.column !== after.column;
+  if (!columnChanged && fieldChanges.length === 0) {
+    return null;
+  }
+
+  return {
+    itemId: after.id,
+    title: after.title,
+    kind: columnChanged ? 'moved' : 'updated',
+    fromColumn: before.column,
+    toColumn: after.column,
+    summaryLines: [],
+    fieldChanges,
+  };
+}
+
+function compareBoardItemLists(
+  beforeItems: readonly BoardItem[],
+  afterItems: readonly BoardItem[],
+  personNamesById: ReadonlyMap<string, string>
+): BoardCardDiffEntry[] {
+  const beforeById = new Map(beforeItems.map((it) => [it.id, it]));
+  const afterById = new Map(afterItems.map((it) => [it.id, it]));
+  const entries: BoardCardDiffEntry[] = [];
+
+  for (const after of afterItems) {
+    const before = beforeById.get(after.id);
+    if (!before) {
+      entries.push({
+        itemId: after.id,
+        title: after.title,
+        kind: 'added',
+        toColumn: after.column,
+        summaryLines: buildBoardItemSummaryLines(after, personNamesById),
+        fieldChanges: [],
+      });
+      continue;
+    }
+    const diff = diffBoardItemPair(before, after, personNamesById);
+    if (diff) {
+      entries.push(diff);
+    }
+  }
+
+  for (const before of beforeItems) {
+    if (!afterById.has(before.id)) {
+      entries.push({
+        itemId: before.id,
+        title: before.title,
+        kind: 'removed',
+        fromColumn: before.column,
+        summaryLines: buildBoardItemSummaryLines(before, personNamesById),
+        fieldChanges: [],
+      });
+    }
+  }
+
+  return entries;
+}
+
+function parseRawBoardColumn(rawLineValue: string): BoardColumn | undefined {
+  if (rawLineValue === 'blocked' || rawLineValue === '待核实卡点') return 'blocked';
+  if (rawLineValue === 'todo' || rawLineValue === '待推进') return 'todo';
+  if (rawLineValue === 'resolved' || rawLineValue === '已解决') return 'resolved';
+  return undefined;
+}
+
+function inferBoardItemFromPartialSnippet(
+  oldText: string,
+  newText: string,
+  currentItems: readonly BoardItem[]
+): BoardItem | null {
+  const combined = `${newText}\n${oldText}`;
+  const idMatch = /"id"\s*:\s*"([^"]+)"/.exec(combined);
+  if (idMatch) {
+    const byId = currentItems.find((it) => it.id === idMatch[1]);
+    if (byId) return byId;
+  }
+
+  const fieldCandidates: { key: keyof BoardItem; regex: RegExp }[] = [
+    { key: 'title', regex: /"title"\s*:\s*"([^"]+)"/ },
+    { key: 'description', regex: /"description"\s*:\s*"([^"]+)"/ },
+    { key: 'resolution_note', regex: /"resolution_note"\s*:\s*"([^"]+)"/ },
+    { key: 'deadline', regex: /"deadline"\s*:\s*"([^"]+)"/ },
+    { key: 'deliverable_path', regex: /"deliverable_path"\s*:\s*"([^"]+)"/ },
+  ];
+
+  for (const text of [newText, oldText]) {
+    for (const { key, regex } of fieldCandidates) {
+      const m = regex.exec(text);
+      if (!m) continue;
+      let needle = m[1];
+      try {
+        needle = JSON.parse(`"${m[1]}"`);
+      } catch {
+        // keep raw
+      }
+      const matched = currentItems.find((it) => {
+        const val = it[key];
+        return typeof val === 'string' && val.length > 0 && (val === needle || val.includes(needle));
+      });
+      if (matched) return matched;
+    }
+  }
+
+  return null;
+}
+
+function mergeBoardCardDiffEntries(entries: readonly BoardCardDiffEntry[]): BoardCardDiffEntry[] {
+  const byKey = new Map<string, BoardCardDiffEntry>();
+  for (const entry of entries) {
+    const key = entry.itemId ? `id:${entry.itemId}` : `title:${entry.title}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        ...entry,
+        summaryLines: [...entry.summaryLines],
+        fieldChanges: [...entry.fieldChanges],
+      });
+      continue;
+    }
+    if (entry.toColumn) existing.toColumn = entry.toColumn;
+    if (!existing.fromColumn && entry.fromColumn) existing.fromColumn = entry.fromColumn;
+    if (existing.kind === 'updated' && entry.kind === 'moved') existing.kind = 'moved';
+    for (const fc of entry.fieldChanges) {
+      const dup = existing.fieldChanges.find(
+        (cur) =>
+          cur.fieldLabel === fc.fieldLabel &&
+          cur.before === fc.before &&
+          cur.after === fc.after
+      );
+      if (!dup) existing.fieldChanges.push(fc);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function extractBoardCardDiffsFromAction(
+  act: SessionActionView,
+  args: Record<string, unknown>,
+  hunk: DiffHunk,
+  priorWriteContent: string | null,
+  projectDetail: ProjectDetailResponse | null | undefined,
+  personNamesById: ReadonlyMap<string, string>
+): BoardCardDiffEntry[] {
+  const currentItems = projectDetail?.board.items ?? [];
+
+  if (act.tool_name === 'write') {
+    const content = getStringProp(args, ['content', 'text']) ?? '';
+    const afterItems = extractBoardItemsFromJsonText(content);
+    const beforeItems = priorWriteContent ? extractBoardItemsFromJsonText(priorWriteContent) : [];
+    if (afterItems.length > 0 || beforeItems.length > 0) {
+      return compareBoardItemLists(beforeItems, afterItems, personNamesById);
+    }
+    return [];
+  }
+
+  if (act.tool_name === 'edit') {
+    const oldText = getStringProp(args, ['old_text', 'old_string']) ?? '';
+    const newText = getStringProp(args, ['new_text', 'new_string']) ?? '';
+    const beforeItems = extractBoardItemsFromJsonText(oldText);
+    const afterItems = extractBoardItemsFromJsonText(newText);
+
+    if (beforeItems.length > 0 || afterItems.length > 0) {
+      const compared = compareBoardItemLists(beforeItems, afterItems, personNamesById);
+      if (compared.length > 0) return compared;
+    }
+
+    // Partial snippet edit inside a single board card: resolve which card it belongs to.
+    const rawEntries = extractStructuredJsonEntries([hunk], personNamesById);
+    if (rawEntries.length === 0) return [];
+
+    const colChange = rawEntries.find((e) => e.fieldLabel === '状态列');
+    const fromColumn = colChange?.before ? parseRawBoardColumn(colChange.before) : undefined;
+    const toColumn = colChange?.after ? parseRawBoardColumn(colChange.after) : undefined;
+    const nonColChanges = rawEntries.filter((e) => e.fieldLabel !== '状态列');
+
+    const matchedItem = inferBoardItemFromPartialSnippet(oldText, newText, currentItems);
+    const titleFromChange = rawEntries.find((e) => e.fieldLabel === '标题')?.after;
+    const cardTitle = matchedItem?.title ?? titleFromChange ?? '已更新的看板事项';
+
+    return [
+      {
+        itemId: matchedItem?.id,
+        title: cardTitle,
+        kind: fromColumn && toColumn && fromColumn !== toColumn ? 'moved' : 'updated',
+        fromColumn: fromColumn ?? matchedItem?.column,
+        toColumn: toColumn ?? matchedItem?.column,
+        summaryLines: [],
+        fieldChanges: nonColChanges,
+      },
+    ];
+  }
+
+  return [];
+}
+
 function describeWorkspaceFile(
   normalizedPath: string,
   projectId: string | null
@@ -480,10 +868,6 @@ function describeWorkspaceFile(
   };
 }
 
-/**
- * Finds the most recent prior read/write text of `targetNormPath` from session history
- * occurring before `beforeRunId`/`beforeStepNo` so full `write` overwrites still yield a line diff.
- */
 function findPriorContentForWrite(
   targetNormPath: string,
   beforeAction: SessionActionView,
@@ -536,21 +920,26 @@ export interface ExtractTurnFileDiffsParams {
   summaries: readonly ActionDisplaySummary[];
   allMessages?: readonly SessionMessageView[];
   toolContextMap?: ReadonlyMap<string, ToolContextEntry>;
+  projectDetail?: ProjectDetailResponse | null;
   projectId: string | null;
 }
 
 /**
- * Extracts deterministic line-level and structured diffs for every successfully mutated
- * workspace file within a single AI turn (`edit` old_text->new_text and `write` content).
+ * Extracts deterministic line-level, structured, and card-driven board diffs for every
+ * successfully mutated workspace file within a single AI turn.
  */
 export function extractTurnFileDiffs({
   actions,
   summaries,
   allMessages = [],
   toolContextMap,
+  projectDetail,
   projectId,
 }: ExtractTurnFileDiffsParams): Map<string, AiFileDiff> {
   const result = new Map<string, AiFileDiff>();
+  const personNamesById = new Map<string, string>(
+    (projectDetail?.people.people ?? []).map((p) => [p.id, p.name])
+  );
 
   for (let i = 0; i < actions.length; i += 1) {
     const act = actions[i];
@@ -565,6 +954,8 @@ export function extractTurnFileDiffs({
     if (!args) continue;
 
     let hunk: DiffHunk | null = null;
+    let priorWriteContent: string | null = null;
+
     if (act.tool_name === 'edit') {
       const oldText = getStringProp(args, ['old_text', 'old_string']);
       const newText = getStringProp(args, ['new_text', 'new_string']);
@@ -579,14 +970,14 @@ export function extractTurnFileDiffs({
     } else if (act.tool_name === 'write') {
       const content = getStringProp(args, ['content', 'text']);
       if (content === undefined) continue;
-      const prior = findPriorContentForWrite(
+      priorWriteContent = findPriorContentForWrite(
         normalizedPath,
         act,
         allMessages,
         toolContextMap
       );
-      if (prior !== null) {
-        const computed = computeLineDiff(prior, content, { collapseContext: true });
+      if (priorWriteContent !== null) {
+        const computed = computeLineDiff(priorWriteContent, content, { collapseContext: true });
         hunk = {
           kind: 'write_diff',
           lines: computed.lines,
@@ -606,16 +997,37 @@ export function extractTurnFileDiffs({
 
     if (!hunk) continue;
 
+    const meta = describeWorkspaceFile(normalizedPath, projectId);
+    const isBoardFile = pathBasename(pathKey) === 'board.json';
+    const cardDiffs = isBoardFile
+      ? extractBoardCardDiffsFromAction(
+          act,
+          args,
+          hunk,
+          priorWriteContent,
+          projectDetail,
+          personNamesById
+        )
+      : [];
+
     const existing = result.get(pathKey);
     if (existing) {
       existing.hunks.push(hunk);
       existing.addedLines += hunk.addedCount;
       existing.removedLines += hunk.removedCount;
       if (existing.fileKind === 'json') {
-        existing.structuredEntries = extractStructuredJsonEntries(existing.hunks);
+        existing.structuredEntries = extractStructuredJsonEntries(
+          existing.hunks,
+          personNamesById
+        );
+      }
+      if (cardDiffs.length > 0) {
+        existing.boardCardDiffs = mergeBoardCardDiffEntries([
+          ...existing.boardCardDiffs,
+          ...cardDiffs,
+        ]);
       }
     } else {
-      const meta = describeWorkspaceFile(normalizedPath, projectId);
       const hunks = [hunk];
       result.set(pathKey, {
         path: normalizedPath,
@@ -625,7 +1037,10 @@ export function extractTurnFileDiffs({
         mode: hunk.kind,
         hunks,
         structuredEntries:
-          meta.fileKind === 'json' ? extractStructuredJsonEntries(hunks) : [],
+          meta.fileKind === 'json'
+            ? extractStructuredJsonEntries(hunks, personNamesById)
+            : [],
+        boardCardDiffs: mergeBoardCardDiffEntries(cardDiffs),
         addedLines: hunk.addedCount,
         removedLines: hunk.removedCount,
       });

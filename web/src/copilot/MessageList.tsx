@@ -738,19 +738,30 @@ const AssistantTurnBlock = React.memo(function AssistantTurnBlock({
             >
               {renderRelatedLinkIcon(link)}
               <span className="max-w-[200px] truncate">{link.label}</span>
-              {link.diffStats && (link.diffStats.added > 0 || link.diffStats.removed > 0) && (
-                <span
-                  data-testid="copilot-turn-link-diff-stats"
-                  className="inline-flex shrink-0 items-center gap-1 pl-0.5 text-[10px] font-normal tabular-nums"
-                >
-                  {link.diffStats.added > 0 && (
-                    <span className="text-emerald-700">+{link.diffStats.added}</span>
-                  )}
-                  {link.diffStats.removed > 0 && (
-                    <span className="text-rose-700">-{link.diffStats.removed}</span>
-                  )}
-                </span>
-              )}
+              {link.diffStats &&
+                (link.diffStats.cardCount ||
+                  link.diffStats.added > 0 ||
+                  link.diffStats.removed > 0) && (
+                  <span
+                    data-testid="copilot-turn-link-diff-stats"
+                    className="inline-flex shrink-0 items-center gap-1 pl-0.5 text-[10px] font-normal tabular-nums"
+                  >
+                    {link.diffStats.cardCount ? (
+                      <span className="text-muted-foreground">
+                        {link.diffStats.cardCount} 项改动
+                      </span>
+                    ) : (
+                      <>
+                        {link.diffStats.added > 0 && (
+                          <span className="text-emerald-700">+{link.diffStats.added}</span>
+                        )}
+                        {link.diffStats.removed > 0 && (
+                          <span className="text-rose-700">-{link.diffStats.removed}</span>
+                        )}
+                      </>
+                    )}
+                  </span>
+                )}
             </button>
           ))}
         </div>

@@ -79,6 +79,7 @@ export function SidePeekDrawer() {
   const {
     sidePeek,
     sidePeekSeq,
+    openSidePeek,
     closeSidePeek,
     setActiveView,
     selectedProjectId,
@@ -275,7 +276,13 @@ export function SidePeekDrawer() {
 
           {sidePeek.kind === 'ai_diff' && (
             <div data-testid="ai-diff-peek-panel" className="p-4">
-              <AiDiffView diff={sidePeek.diff} />
+              <AiDiffView
+                diff={sidePeek.diff}
+                onOpenBoardItem={(itemId) => {
+                  setActiveView('board');
+                  openSidePeek({ kind: 'board_item', itemId });
+                }}
+              />
             </div>
           )}
         </div>

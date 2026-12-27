@@ -1992,7 +1992,19 @@ describe('CopilotPanel integration', () => {
                 new_text: '"content": "严禁向邱工提及口头估算 16 万"',
               },
             },
-            { type: 'text', text: '已完成项目记忆、项目卡守则与草稿同步。' },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-board',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/board.json',
+                old_text:
+                  '{\n  "id": "bi-1",\n  "title": "核实进水口水深",\n  "description": "水深待确认",\n  "column": "blocked"\n}',
+                new_text:
+                  '{\n  "id": "bi-1",\n  "title": "核实进水口水深",\n  "description": "已确认 16 万非水深，待现场复核",\n  "column": "todo"\n}',
+              },
+            },
+            { type: 'text', text: '已完成项目记忆、项目卡守则、看板与草稿同步。' },
           ],
           created_at: '2026-04-10T10:10:02Z',
         },
@@ -2038,6 +2050,19 @@ describe('CopilotPanel integration', () => {
           state: 'ACCEPTED',
           created_at: '2026-04-10T10:10:02Z',
         },
+        {
+          id: 'act-d-board',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 3,
+          tool_use_id: 'tu-d-board',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/board.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:03Z',
+        },
       ],
     });
 
@@ -2051,9 +2076,9 @@ describe('CopilotPanel integration', () => {
     expect(linksBar).not.toBeNull();
     expect(
       linksBar.querySelectorAll('[data-testid="copilot-turn-link-diff-stats"]').length
-    ).toBeGreaterThanOrEqual(3);
+    ).toBeGreaterThanOrEqual(4);
 
-    // 1. Clicking mutated AGENT.md capsule opens doc modal directly on "本次改动" diff tab
+    // 1. Clicking mutated AGENT.md capsule opens doc modal directly on "本次改动" diff tab without strikethrough
     const agentBtn = linksBar.querySelector(
       '[data-testid="copilot-turn-link-agent_md"]'
     ) as HTMLButtonElement;
@@ -2067,6 +2092,7 @@ describe('CopilotPanel integration', () => {
     expect(docModal.querySelector('[data-testid="ai-diff-view"]')?.textContent).toContain(
       '水深待吕师傅现场复测'
     );
+    expect(docModal.querySelector('[data-testid="ai-diff-view"] .line-through')).toBeNull();
 
     // Switching to 完整正文 works seamlessly
     await act(async () => {
@@ -2105,5 +2131,23 @@ describe('CopilotPanel integration', () => {
     expect(diffPeek).not.toBeNull();
     expect(diffPeek.textContent).toContain('守则/边界内容');
     expect(diffPeek.textContent).toContain('严禁向邱工提及口头估算 16 万');
+    expect(diffPeek.querySelector('.line-through')).toBeNull();
+
+    // 4. Clicking mutated board.json capsule opens card-driven board diff grouped by card
+    const boardBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-board"]'
+    ) as HTMLButtonElement;
+    expect(boardBtn.textContent).toContain('1 项改动');
+    await act(async () => {
+      boardBtn.click();
+    });
+    await flushUi(30);
+    const boardDiffCard = container.querySelector('[data-testid="ai-board-card-diff"]')!;
+    expect(boardDiffCard).not.toBeNull();
+    expect(boardDiffCard.textContent).toContain('核实进水口水深');
+    expect(boardDiffCard.textContent).toContain('待核实卡点');
+    expect(boardDiffCard.textContent).toContain('待推进');
+    expect(boardDiffCard.textContent).toContain('已确认 16 万非水深');
+    expect(boardDiffCard.querySelector('.line-through')).toBeNull();
   });
 });

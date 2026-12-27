@@ -180,4 +180,169 @@ describe('aiDiff engine', () => {
       kind: 'changed',
     });
   });
+
+  it('builds card-driven board diffs for both full write diffs and partial edit snippets', () => {
+    const beforeBoard = JSON.stringify(
+      {
+        items: [
+          {
+            id: 'bi-1',
+            title: '核实进水口真实水深',
+            description: '水深待确认',
+            column: 'blocked',
+            target_person_id: 'person-lv',
+          },
+        ],
+      },
+      null,
+      2
+    );
+    const afterBoard = JSON.stringify(
+      {
+        items: [
+          {
+            id: 'bi-1',
+            title: '核实进水口真实水深',
+            description: '吕师傅已明确 16 万非水深，待现场复测',
+            column: 'todo',
+            target_person_id: 'person-lv',
+            deadline: '节后现场前',
+          },
+          {
+            id: 'bi-new',
+            title: '发邱主任复查资料清单',
+            description: '周三下午前直发邱主任微信',
+            column: 'todo',
+            target_person_id: 'person-qiu',
+          },
+        ],
+      },
+      null,
+      2
+    );
+
+    const messages: SessionMessageView[] = [
+      {
+        id: 'mb-1',
+        seq: 1,
+        run_id: 'run-b',
+        step_no: 1,
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            tool_use_id: 'tu-rb',
+            tool_name: 'read',
+            tool_input: { path: 'projects/CT-26114/board.json' },
+          },
+        ],
+        created_at: '2026-04-10T10:00:00Z',
+      },
+      {
+        id: 'mb-1-r',
+        seq: 2,
+        run_id: 'run-b',
+        step_no: 1,
+        role: 'tool_result',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-rb', tool_output: beforeBoard }],
+        created_at: '2026-04-10T10:00:01Z',
+      },
+      {
+        id: 'mb-2',
+        seq: 3,
+        run_id: 'run-b',
+        step_no: 2,
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            tool_use_id: 'tu-wb',
+            tool_name: 'write',
+            tool_input: { path: 'projects/CT-26114/board.json', content: afterBoard },
+          },
+        ],
+        created_at: '2026-04-10T10:00:02Z',
+      },
+    ];
+
+    const actions: SessionActionView[] = [
+      {
+        id: 'act-wb',
+        run_id: 'run-b',
+        message_id: 'mb-2',
+        step_no: 2,
+        action_index: 0,
+        tool_use_id: 'tu-wb',
+        tool_name: 'write',
+        resolved_target: 'workspace:projects/CT-26114/board.json',
+        side_effect: true,
+        state: 'ACCEPTED',
+        created_at: '2026-04-10T10:00:02Z',
+      },
+    ];
+
+    const ctxMap = buildToolContextMap(messages, []);
+    const summaries = actions.map((act) =>
+      summarizeSessionAction(act, 'CT-26114', getToolContext(ctxMap, act))
+    );
+    const diffs = extractTurnFileDiffs({
+      actions,
+      summaries,
+      allMessages: messages,
+      toolContextMap: ctxMap,
+      projectDetail: {
+        project: {
+          id: 'CT-26114',
+          name: '砚湖',
+          client_org: '水库',
+          status: 'active',
+          stage: '跟进',
+          summary: '',
+          workstreams: [],
+          card_updates: [],
+          conflicts: [],
+          guardrails: [],
+        },
+        people: {
+          people: [
+            { id: 'person-lv', name: '吕师傅', org: '水库', role: 'client_tech', concerns: [], boundaries: [] },
+            { id: 'person-qiu', name: '邱主任', org: '水库', role: 'client_decision', concerns: [], boundaries: [] },
+          ],
+        },
+        board: { items: [] },
+        audits: { records: {} },
+        last_diff: null,
+        agent_md: '',
+        sources: [],
+        deliverables: [],
+        session: null,
+      },
+      projectId: 'CT-26114',
+    });
+
+    const boardDiff = diffs.get('projects/ct-26114/board.json');
+    expect(boardDiff).toBeDefined();
+    expect(boardDiff?.boardCardDiffs).toHaveLength(2);
+    expect(boardDiff?.boardCardDiffs[0]).toMatchObject({
+      itemId: 'bi-1',
+      title: '核实进水口真实水深',
+      kind: 'moved',
+      fromColumn: 'blocked',
+      toColumn: 'todo',
+    });
+    expect(boardDiff?.boardCardDiffs[0].fieldChanges.map((f) => f.fieldLabel)).toEqual([
+      '事项说明',
+      '截止时间',
+    ]);
+    expect(boardDiff?.boardCardDiffs[1]).toMatchObject({
+      itemId: 'bi-new',
+      title: '发邱主任复查资料清单',
+      kind: 'added',
+      toColumn: 'todo',
+    });
+    expect(boardDiff?.boardCardDiffs[1].summaryLines[0]).toEqual({
+      label: '关联人物',
+      value: '邱主任',
+    });
+  });
 });
