@@ -2414,4 +2414,64 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(document.activeElement).not.toBe(titleButton);
     expect(container.querySelector('[data-testid="board-item-peek-panel"]')).not.toBeNull();
   });
+
+  it('moves dragged board card optimistically on drop before PUT resolves and rolls back on failure', async () => {
+    let rejectPut: ((reason?: unknown) => void) | null = null;
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/projects/CT-26114/board' && (init?.method ?? 'GET').toUpperCase() === 'PUT') {
+        return new Promise((_resolve, reject) => {
+          rejectPut = reject;
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const blockedCol = container.querySelector('[data-testid="board-column-blocked"]')!;
+    const resolvedCol = container.querySelector('[data-testid="board-column-resolved"]')!;
+    const card = blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')!;
+
+    const store = new Map<string, string>();
+    const dt = {
+      effectAllowed: 'all',
+      dropEffect: 'none',
+      get types() {
+        return Array.from(store.keys());
+      },
+      setData(type: string, val: string) {
+        store.set(type, val);
+      },
+      getData(type: string) {
+        return store.get(type) ?? '';
+      },
+    };
+    const fireDrag = (target: Element, type: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      target.dispatchEvent(ev);
+    };
+    await act(async () => {
+      fireDrag(card, 'dragstart');
+      fireDrag(resolvedCol, 'dragover');
+      fireDrag(resolvedCol, 'drop');
+    });
+
+    // Moved immediately on drop before network response settles
+    expect(resolvedCol.querySelector('[data-testid="board-card-bi-blocked"]')).not.toBeNull();
+    expect(blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')).toBeNull();
+
+    // Rolls back cleanly if PUT fails
+    await act(async () => {
+      rejectPut?.(new Error('network down'));
+    });
+    await flushUi(30);
+    expect(blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')).not.toBeNull();
+    expect(resolvedCol.querySelector('[data-testid="board-card-bi-blocked"]')).toBeNull();
+  });
 });

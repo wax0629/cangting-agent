@@ -168,6 +168,9 @@ export function BoardView() {
   const suppressClickRef = React.useRef(false);
   const suppressClickTimerRef = React.useRef<number | null>(null);
   const [boardError, setBoardError] = React.useState<string | null>(null);
+  const [optimisticMoves, setOptimisticMoves] = React.useState<
+    Record<string, { column: BoardColumn; resolved_by_user: boolean }>
+  >({});
 
   const [addModalOpen, setAddModalOpen] = React.useState(false);
   const [newDraft, setNewDraft] = React.useState<NewBoardItemDraft>(() => emptyItemDraft('todo'));
@@ -225,7 +228,15 @@ export function BoardView() {
     resolved: [],
   };
   for (const item of filteredItems) {
-    itemsByCol[item.column]?.push(item);
+    const optimistic = optimisticMoves[`${projectDetail.project.id}:${item.id}`];
+    const displayItem = optimistic
+      ? {
+          ...item,
+          column: optimistic.column,
+          resolved_by_user: optimistic.resolved_by_user,
+        }
+      : item;
+    itemsByCol[displayItem.column]?.push(displayItem);
   }
   itemsByCol.todo = sortTodoByDeadline(itemsByCol.todo);
 
@@ -322,6 +333,14 @@ export function BoardView() {
 
   const handleQuickMove = async (item: BoardItem, nextColumn: BoardColumn) => {
     const targetProjectId = projectDetail.project.id;
+    const optimisticKey = `${targetProjectId}:${item.id}`;
+    setOptimisticMoves((prev) => ({
+      ...prev,
+      [optimisticKey]: {
+        column: nextColumn,
+        resolved_by_user: nextColumn === 'resolved',
+      },
+    }));
     setBusyItemIds((prev) => new Set(prev).add(item.id));
     setBoardError(null);
     try {
@@ -349,6 +368,12 @@ export function BoardView() {
     } catch (err) {
       setBoardError(formatErrorMessage(err));
     } finally {
+      setOptimisticMoves((prev) => {
+        if (!(optimisticKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[optimisticKey];
+        return next;
+      });
       setBusyItemIds((prev) => {
         const next = new Set(prev);
         next.delete(item.id);
@@ -535,10 +560,10 @@ export function BoardView() {
                 : 'border-emerald-500/55 bg-emerald-500/[0.035] ring-2 ring-emerald-500/15';
           const dropHintToneClass =
             colKey === 'blocked'
-              ? 'border-amber-500/45 bg-amber-500/[0.07] text-amber-800'
+              ? 'border-amber-500/45 bg-amber-50/95 text-amber-800'
               : colKey === 'todo'
-                ? 'border-blue-500/45 bg-blue-500/[0.06] text-blue-800'
-                : 'border-emerald-500/45 bg-emerald-500/[0.07] text-emerald-800';
+                ? 'border-blue-500/45 bg-blue-50/95 text-blue-800'
+                : 'border-emerald-500/45 bg-emerald-50/95 text-emerald-800';
           return (
             <section
               key={colKey}
@@ -548,7 +573,7 @@ export function BoardView() {
               onDragLeave={(e) => handleColumnDragLeave(e, colKey)}
               onDrop={(e) => handleColumnDrop(e, colKey)}
               className={cn(
-                'flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden transition-all',
+                'relative flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden transition-colors',
                 isDropActive
                   ? dropHighlightClass
                   : colKey === 'resolved'
@@ -595,17 +620,6 @@ export function BoardView() {
               </header>
 
               <div className="flex-1 space-y-2 overflow-auto p-2.5 workbench-scroll">
-                {isDropActive && (
-                  <div
-                    data-testid={`board-drop-hint-${colKey}`}
-                    className={cn(
-                      'rounded-lg border border-dashed px-3 py-2 text-center text-[11px] font-medium transition-colors',
-                      dropHintToneClass
-                    )}
-                  >
-                    {COLUMN_DROP_HINT[colKey]}
-                  </div>
-                )}
                 {items.length === 0 ? (
                   !isDropActive && (
                     <div className="rounded-lg border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
@@ -668,9 +682,9 @@ export function BoardView() {
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
                         className={cn(
-                          'group relative min-w-0 overflow-hidden rounded-lg transition-all',
+                          'group relative min-w-0 overflow-hidden rounded-lg transition-[border-color,box-shadow,background-color,opacity]',
                           itemActionBusy ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
-                          isDragging && 'opacity-45 scale-[0.985] ring-1 ring-foreground/15',
+                          isDragging && 'opacity-45 ring-1 ring-foreground/15',
                           isPendingCrossProject
                             ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
                             : isResolved
@@ -976,6 +990,17 @@ export function BoardView() {
                   })
                 )}
               </div>
+              {isDropActive && (
+                <div
+                  data-testid={`board-drop-hint-${colKey}`}
+                  className={cn(
+                    'pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 rounded-lg border border-dashed px-3 py-1.5 text-center text-[11px] font-medium shadow-xs backdrop-blur-xs',
+                    dropHintToneClass
+                  )}
+                >
+                  {COLUMN_DROP_HINT[colKey]}
+                </div>
+              )}
             </section>
           );
         })}
