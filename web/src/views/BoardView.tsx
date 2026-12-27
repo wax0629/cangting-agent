@@ -17,7 +17,6 @@ import {
 import type { BoardColumn, BoardItem } from '../api/types';
 import {
   AiChangeDot,
-  AiChangeTag,
   Badge,
   Banner,
   Button,
@@ -701,11 +700,9 @@ export function BoardView() {
                           isDragging && 'opacity-45 ring-1 ring-foreground/15',
                           isPendingCrossProject
                             ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
-                            : aiBadge
-                              ? 'border-rose-300/90 bg-rose-50/[0.16] shadow-[0_1px_4px_rgba(244,63,94,0.09)] hover:border-rose-400/90 hover:bg-card'
-                              : isResolved
-                                ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
-                                : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
+                            : isResolved
+                              ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
+                              : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
                         )}
                       >
                         {aiBadge && (
@@ -882,15 +879,6 @@ export function BoardView() {
                               </button>
                             )}
                           </div>
-
-                          {aiBadge && (
-                            <div className="flex items-center pr-4">
-                              <AiChangeTag
-                                badge={aiBadge}
-                                testId={`ai-change-tag-${item.id}`}
-                              />
-                            </div>
-                          )}
 
                           <button
                             type="button"

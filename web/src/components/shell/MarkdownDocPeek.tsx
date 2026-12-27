@@ -1,8 +1,11 @@
 import * as React from 'react';
-import { Eye, Loader2, Pencil, RefreshCw, Save, X } from 'lucide-react';
+import { Eye, FileDiff, FileText, Loader2, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import type { AiFileDiff } from '../../lib/aiDiff';
+import { cn } from '../../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../../store/WorkbenchContext';
 import { humanizeBusinessText } from '../../views/viewShared';
+import { AiDiffView } from '../ui/ai-diff-view';
 import { Button } from '../ui/button';
 import { DialogDescription, DialogTitle } from '../ui/dialog';
 import { MarkdownContent } from '../ui/markdown';
@@ -12,6 +15,7 @@ import { Banner } from '../ui/toast';
 export interface MarkdownDocPeekProps {
   mode: 'company_manual' | 'agent_md';
   projectId: string | null;
+  aiDiff?: AiFileDiff;
   onDirtyChange?: (dirty: boolean) => void;
   modalHeader?: {
     title: string;
@@ -29,6 +33,7 @@ export interface MarkdownDocPeekProps {
 export function MarkdownDocPeek({
   mode,
   projectId,
+  aiDiff,
   onDirtyChange,
   modalHeader,
 }: MarkdownDocPeekProps) {
@@ -43,7 +48,12 @@ export function MarkdownDocPeek({
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
   const [editing, setEditing] = React.useState(false);
+  const [viewMode, setViewMode] = React.useState<'diff' | 'full'>(aiDiff ? 'diff' : 'full');
   const [loading, setLoading] = React.useState(true);
+
+  React.useEffect(() => {
+    setViewMode(aiDiff ? 'diff' : 'full');
+  }, [aiDiff, mode, projectId]);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [staleNotice, setStaleNotice] = React.useState(false);
@@ -254,15 +264,57 @@ export function MarkdownDocPeek({
       </Button>
     </>
   ) : (
-    <Button
-      variant="outline"
-      size="xs"
-      onClick={() => setEditing(true)}
-      disabled={loading || (mode === 'agent_md' && !projectId)}
-    >
-      <Pencil className="size-3.5" />
-      编辑
-    </Button>
+    <div className="flex items-center gap-1.5">
+      {aiDiff && (
+        <div
+          role="tablist"
+          aria-label="文档查看模式"
+          className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="doc-tab-diff"
+            aria-selected={viewMode === 'diff'}
+            onClick={() => setViewMode('diff')}
+            className={cn(
+              'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
+              viewMode === 'diff'
+                ? 'bg-white text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <FileDiff className="size-3" />
+            <span>本次改动</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="doc-tab-full"
+            aria-selected={viewMode === 'full'}
+            onClick={() => setViewMode('full')}
+            className={cn(
+              'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
+              viewMode === 'full'
+                ? 'bg-white text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <FileText className="size-3" />
+            <span>完整正文</span>
+          </button>
+        </div>
+      )}
+      <Button
+        variant="outline"
+        size="xs"
+        onClick={() => setEditing(true)}
+        disabled={loading || (mode === 'agent_md' && !projectId)}
+      >
+        <Pencil className="size-3.5" />
+        编辑
+      </Button>
+    </div>
   );
 
   return (
@@ -348,6 +400,8 @@ export function MarkdownDocPeek({
             className="min-h-[420px] h-full font-mono text-xs leading-relaxed resize-none"
             placeholder="请输入文档正文…"
           />
+        ) : aiDiff && viewMode === 'diff' ? (
+          <AiDiffView diff={aiDiff} />
         ) : serverContent.trim().length > 0 ? (
           <MarkdownContent
             content={mode === 'agent_md' ? humanizeBusinessText(serverContent) : serverContent}

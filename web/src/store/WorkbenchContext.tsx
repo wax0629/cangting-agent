@@ -45,16 +45,18 @@ import {
   type AiChangeBadge,
   type AiChangeSummary,
 } from '../lib/aiChangeTracker';
+import type { AiFileDiff } from '../lib/aiDiff';
 import type { CopilotContextItem } from '../lib/copilotContext';
 
 export type WorkbenchView = 'board' | 'card' | 'people' | 'docs';
 
 export type SidePeekTarget =
   | { kind: 'evidence'; sourcePath: string; quote?: string; title?: string }
-  | { kind: 'deliverable'; path: string }
+  | { kind: 'deliverable'; path: string; aiDiff?: AiFileDiff }
   | { kind: 'company_manual' }
-  | { kind: 'agent_md' }
-  | { kind: 'board_item'; itemId: string };
+  | { kind: 'agent_md'; aiDiff?: AiFileDiff }
+  | { kind: 'board_item'; itemId: string; returnDiff?: AiFileDiff }
+  | { kind: 'ai_diff'; diff: AiFileDiff };
 
 export interface LiveActionOverlay {
   project_id?: string;

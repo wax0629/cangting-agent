@@ -4,6 +4,7 @@ export {
   type AiChangeDotProps,
   type AiChangeTagProps,
 } from './ai-change-indicator';
+export { AiDiffView, type AiDiffViewProps } from './ai-diff-view';
 export { Badge, badgeVariants, type BadgeProps } from './badge';
 export { Button, buttonVariants, type ButtonProps } from './button';
 export {

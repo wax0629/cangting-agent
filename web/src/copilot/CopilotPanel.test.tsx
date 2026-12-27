@@ -1942,4 +1942,268 @@ describe('CopilotPanel integration', () => {
     expect(userMsg.textContent).toContain('帮我核对一下录音里吕师傅的原话');
     expect(userMsg.textContent).not.toContain('【引用上下文】');
   });
+
+  it('opens line-level AI diff directly when clicking mutated file capsules in a Copilot turn', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-u-diff',
+          seq: 1,
+          run_id: 'run-diff',
+          step_no: 0,
+          role: 'user',
+          content: [{ type: 'text', text: '同步项目记忆、守则与给邱工的草稿' }],
+          created_at: '2026-04-10T10:10:00Z',
+        },
+        {
+          id: 'm-a-diff',
+          seq: 2,
+          run_id: 'run-diff',
+          step_no: 1,
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-agent',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/AGENT.md',
+                old_text: '- 待确认水深 16 米',
+                new_text: '- 水深待吕师傅现场复测（16 万为估价）',
+              },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-deliv',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/deliverables/person-qiu/reply.md',
+                old_text: '附公司简介与 16 万估算。',
+                new_text: '附上复查配合资料清单与拟到场人员。',
+              },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-proj',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/project.json',
+                old_text: '"content": "不要提及价格"',
+                new_text: '"content": "严禁向邱工提及口头估算 16 万"',
+              },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-board',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/board.json',
+                old_text:
+                  '{\n  "id": "bi-1",\n  "title": "核实进水口水深",\n  "description": "水深待确认",\n  "column": "blocked"\n}',
+                new_text:
+                  '{\n  "id": "bi-1",\n  "title": "核实进水口水深",\n  "description": "已确认 16 万非水深，待现场复核",\n  "column": "todo"\n}',
+              },
+            },
+            { type: 'text', text: '已完成项目记忆、项目卡守则、看板与草稿同步。' },
+          ],
+          created_at: '2026-04-10T10:10:02Z',
+        },
+      ],
+      actions: [
+        {
+          id: 'act-d-agent',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'tu-d-agent',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/AGENT.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:01Z',
+        },
+        {
+          id: 'act-d-deliv',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 1,
+          tool_use_id: 'tu-d-deliv',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (1 check)',
+          created_at: '2026-04-10T10:10:02Z',
+        },
+        {
+          id: 'act-d-proj',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 2,
+          tool_use_id: 'tu-d-proj',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/project.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:02Z',
+        },
+        {
+          id: 'act-d-board',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 3,
+          tool_use_id: 'tu-d-board',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/board.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:03Z',
+        },
+      ],
+    });
+    detailPayload.board = {
+      items: [
+        {
+          id: 'bi-1',
+          title: '核实进水口水深',
+          description: '已确认 16 万非水深，待现场复核',
+          column: 'todo',
+          target_person_id: 'person-qiu',
+        },
+      ],
+    };
+    detailPayload.last_diff = {
+      computed_at: '2026-04-10T10:10:03Z',
+      sources_changed: [],
+      card_updates_added: [],
+      people_changed: [],
+      board_transitions: [
+        {
+          item_id: 'bi-1',
+          title: '核实进水口水深',
+          from_column: 'blocked',
+          to_column: 'todo',
+        },
+      ],
+      deliverables_updated: [],
+      agent_md_changed: false,
+    };
+
+    await act(async () => {
+      await import('../components/ui/markdown-renderer');
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const linksBar = container.querySelector('[data-testid="copilot-turn-links"]')!;
+    expect(linksBar).not.toBeNull();
+    expect(
+      linksBar.querySelectorAll('[data-testid="copilot-turn-link-diff-stats"]').length
+    ).toBeGreaterThanOrEqual(4);
+
+    // 1. Clicking mutated AGENT.md capsule opens doc modal directly on "本次改动" diff tab without strikethrough
+    const agentBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-agent_md"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      agentBtn.click();
+    });
+    await flushUi(30);
+    const docModal = document.querySelector('[data-testid="doc-modal-dialog"]')!;
+    expect(docModal.getAttribute('data-peek-kind')).toBe('agent_md');
+    expect(docModal.querySelector('[data-testid="doc-tab-diff"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(docModal.querySelector('[data-testid="ai-diff-view"]')?.textContent).toContain(
+      '水深待吕师傅现场复测'
+    );
+    expect(docModal.querySelector('[data-testid="ai-diff-view"] .line-through')).toBeNull();
+
+    // Switching to 完整正文 works seamlessly
+    await act(async () => {
+      (docModal.querySelector('[data-testid="doc-tab-full"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    expect(docModal.querySelector('[data-testid="ai-diff-view"]')).toBeNull();
+
+    // 2. Clicking mutated deliverable capsule opens SidePeek directly on "本次改动" diff tab
+    const delivBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-deliverable"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      delivBtn.click();
+    });
+    await flushUi(30);
+    const delivPeek = container.querySelector('[data-testid="side-peek-drawer"]')!;
+    expect(delivPeek.getAttribute('data-peek-kind')).toBe('deliverable');
+    expect(
+      delivPeek.querySelector('[data-testid="deliverable-tab-diff"]')?.getAttribute('aria-selected')
+    ).toBe('true');
+    expect(delivPeek.querySelector('[data-testid="ai-diff-view"]')?.textContent).toContain(
+      '附上复查配合资料清单'
+    );
+
+    // 3. Clicking mutated project.json capsule switches to ProjectCardView and opens structured AI diff SidePeek
+    const cardBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-card"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cardBtn.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="project-card-view"]')).not.toBeNull();
+    const diffPeek = container.querySelector('[data-testid="ai-diff-peek-panel"]')!;
+    expect(diffPeek).not.toBeNull();
+    expect(diffPeek.textContent).toContain('守则/边界内容');
+    expect(diffPeek.textContent).toContain('严禁向邱工提及口头估算 16 万');
+    expect(diffPeek.querySelector('.line-through')).toBeNull();
+
+    // 4. Clicking mutated board.json capsule opens card-driven board diff with GitHub-style +/~/- breakdown,
+    // without rendering duplicate `事项 · ...` board_item capsules in the footer.
+    expect(linksBar.querySelector('[data-testid="copilot-turn-link-board_item"]')).toBeNull();
+    const boardBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-board"]'
+    ) as HTMLButtonElement;
+    expect(boardBtn.textContent).toContain('~1');
+    await act(async () => {
+      boardBtn.click();
+    });
+    await flushUi(30);
+    const boardDiffCard = container.querySelector(
+      '[data-testid="ai-board-card-diff"]'
+    ) as HTMLButtonElement;
+    expect(boardDiffCard).not.toBeNull();
+    expect(boardDiffCard.tagName).toBe('BUTTON');
+    expect(boardDiffCard.textContent).not.toContain('查看卡片');
+    expect(boardDiffCard.textContent).toContain('核实进水口水深');
+    expect(boardDiffCard.textContent).toContain('待核实卡点');
+    expect(boardDiffCard.textContent).toContain('待推进');
+    expect(boardDiffCard.textContent).toContain('已确认 16 万非水深');
+    expect(boardDiffCard.querySelector('.line-through')).toBeNull();
+    expect(container.querySelector('[data-testid="ai-diff-filter-modified"]')?.textContent).toContain(
+      '~1 修改'
+    );
+
+    // Clicking the diff card directly opens BoardItemPeekPanel, with a back button returning to the diff list.
+    await act(async () => {
+      boardDiffCard.click();
+    });
+    await flushUi(30);
+    expect(
+      container.querySelector('[data-testid="side-peek-drawer"]')?.getAttribute('data-peek-kind')
+    ).toBe('board_item');
+    const backBtn = container.querySelector(
+      '[data-testid="side-peek-back-to-diff"]'
+    ) as HTMLButtonElement;
+    expect(backBtn).not.toBeNull();
+    await act(async () => {
+      backBtn.click();
+    });
+    await flushUi(20);
+    expect(
+      container.querySelector('[data-testid="side-peek-drawer"]')?.getAttribute('data-peek-kind')
+    ).toBe('ai_diff');
+  });
 });

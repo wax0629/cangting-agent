@@ -539,6 +539,7 @@ interface AssistantTurnBlockProps {
   isSessionRunning: boolean;
   projectId?: string | null;
   projectDetail: ProjectDetailResponse | null;
+  allMessages: SessionMessageView[];
   isLatestBoardMutationTurn: boolean;
   knownToolUseKeys: Set<string>;
   toolContextMap: Map<string, ToolContextEntry>;
@@ -556,6 +557,7 @@ const AssistantTurnBlock = React.memo(function AssistantTurnBlock({
   isSessionRunning,
   projectId,
   projectDetail,
+  allMessages,
   isLatestBoardMutationTurn,
   knownToolUseKeys,
   toolContextMap,
@@ -624,10 +626,19 @@ const AssistantTurnBlock = React.memo(function AssistantTurnBlock({
       extractTurnRelatedLinks({
         actions: turnActions,
         summaries: actionSummaries,
+        allMessages,
+        toolContextMap,
         projectDetail,
         isLatestBoardMutationTurn,
       }),
-    [turnActions, actionSummaries, projectDetail, isLatestBoardMutationTurn]
+    [
+      turnActions,
+      actionSummaries,
+      allMessages,
+      toolContextMap,
+      projectDetail,
+      isLatestBoardMutationTurn,
+    ]
   );
 
   const abortedStep = turn.steps.find((s) => s.stopReason === 'aborted') ?? null;
@@ -727,6 +738,47 @@ const AssistantTurnBlock = React.memo(function AssistantTurnBlock({
             >
               {renderRelatedLinkIcon(link)}
               <span className="max-w-[200px] truncate">{link.label}</span>
+              {link.diffStats &&
+                ((link.diffStats.changeCounts &&
+                  (link.diffStats.changeCounts.added > 0 ||
+                    link.diffStats.changeCounts.modified > 0 ||
+                    link.diffStats.changeCounts.removed > 0)) ||
+                  link.diffStats.added > 0 ||
+                  link.diffStats.removed > 0) && (
+                  <span
+                    data-testid="copilot-turn-link-diff-stats"
+                    className="inline-flex shrink-0 items-center gap-1 pl-0.5 text-[10px] font-medium tabular-nums"
+                  >
+                    {link.diffStats.changeCounts ? (
+                      <>
+                        {link.diffStats.changeCounts.added > 0 && (
+                          <span className="text-emerald-700" title={`新增 ${link.diffStats.changeCounts.added} 项`}>
+                            +{link.diffStats.changeCounts.added}
+                          </span>
+                        )}
+                        {link.diffStats.changeCounts.modified > 0 && (
+                          <span className="text-amber-600" title={`修改 ${link.diffStats.changeCounts.modified} 项`}>
+                            ~{link.diffStats.changeCounts.modified}
+                          </span>
+                        )}
+                        {link.diffStats.changeCounts.removed > 0 && (
+                          <span className="text-rose-600" title={`删除 ${link.diffStats.changeCounts.removed} 项`}>
+                            -{link.diffStats.changeCounts.removed}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {link.diffStats.added > 0 && (
+                          <span className="text-emerald-700">+{link.diffStats.added}</span>
+                        )}
+                        {link.diffStats.removed > 0 && (
+                          <span className="text-rose-600">-{link.diffStats.removed}</span>
+                        )}
+                      </>
+                    )}
+                  </span>
+                )}
             </button>
           ))}
         </div>
@@ -843,6 +895,10 @@ export function MessageList({
           break;
         case 'view':
           onNavigateView(action.view);
+          break;
+        case 'view_with_diff':
+          onNavigateView(action.view);
+          onOpenSidePeek({ kind: 'ai_diff', diff: action.diff });
           break;
         case 'person':
           onNavigatePerson(action.personId);
@@ -1264,6 +1320,7 @@ export function MessageList({
                     isSessionRunning={isRunning}
                     projectId={projectId}
                     projectDetail={projectDetail}
+                    allMessages={messages}
                     isLatestBoardMutationTurn={item.turn.id === latestBoardMutationTurnId}
                     knownToolUseKeys={knownToolUseKeys}
                     toolContextMap={toolContextMap}

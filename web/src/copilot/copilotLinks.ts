@@ -1,18 +1,21 @@
 import type {
   ProjectDetailResponse,
   SessionActionView,
+  SessionMessageView,
 } from '../api/types';
 import {
   getFirewallBadgeState,
   type FirewallBadgeState,
 } from '../components/ui/status-icon';
+import { extractTurnFileDiffs, type AiFileDiff } from '../lib/aiDiff';
 import { pathBasename } from '../lib/utils';
 import type { SidePeekTarget, WorkbenchView } from '../store/WorkbenchContext';
-import type { ActionDisplaySummary } from './actionUtils';
+import type { ActionDisplaySummary, ToolContextEntry } from './actionUtils';
 
 export type CopilotNavAction =
   | { kind: 'side_peek'; target: SidePeekTarget }
   | { kind: 'view'; view: WorkbenchView }
+  | { kind: 'view_with_diff'; view: WorkbenchView; diff: AiFileDiff }
   | { kind: 'person'; personId: string }
   | { kind: 'board_item'; itemId: string };
 
@@ -30,6 +33,11 @@ export interface TurnRelatedLink {
     | 'agent_md';
   mutated: boolean;
   auditState?: FirewallBadgeState;
+  diffStats?: {
+    added: number;
+    removed: number;
+    changeCounts?: { added: number; modified: number; removed: number };
+  };
   title: string;
   action: CopilotNavAction;
 }
@@ -228,11 +236,15 @@ export function buildTurnProcessSummary(
 export function extractTurnRelatedLinks({
   actions,
   summaries,
+  allMessages,
+  toolContextMap,
   projectDetail,
   isLatestBoardMutationTurn,
 }: {
   actions: SessionActionView[];
   summaries: ActionDisplaySummary[];
+  allMessages?: readonly SessionMessageView[];
+  toolContextMap?: ReadonlyMap<string, ToolContextEntry>;
   projectDetail: ProjectDetailResponse | null;
   isLatestBoardMutationTurn: boolean;
 }): TurnRelatedLink[] {
@@ -247,6 +259,7 @@ export function extractTurnRelatedLinks({
               ...link,
               mutated: prev.link.mutated || link.mutated,
               auditState: link.auditState ?? prev.link.auditState,
+              diffStats: link.diffStats ?? prev.link.diffStats,
             }
           : link,
         priority: prev ? Math.min(prev.priority, priority) : priority,
@@ -254,8 +267,16 @@ export function extractTurnRelatedLinks({
     }
   };
 
-  let mutatedBoard = false;
   const projectId = projectDetail?.project.id ?? null;
+  const turnDiffs = extractTurnFileDiffs({
+    actions,
+    summaries,
+    allMessages,
+    toolContextMap,
+    projectDetail,
+    projectId,
+    isLatestBoardMutationTurn,
+  });
 
   for (let i = 0; i < actions.length; i += 1) {
     const act = actions[i];
@@ -267,6 +288,14 @@ export function extractTurnRelatedLinks({
     const normalized = summary.normalizedPath;
     const lower = normalized.toLowerCase();
     const base = pathBasename(lower);
+    const fileDiff = isMutation ? turnDiffs.get(lower) : undefined;
+    const diffStats = fileDiff
+      ? {
+          added: fileDiff.addedLines,
+          removed: fileDiff.removedLines,
+          changeCounts: fileDiff.changeCounts,
+        }
+      : undefined;
 
     if (summary.sidePeekTarget) {
       const target = summary.sidePeekTarget;
@@ -285,8 +314,14 @@ export function extractTurnRelatedLinks({
             category: 'deliverable',
             mutated: isMutation,
             auditState,
-            title: `点击在侧栏审阅「${name}」`,
-            action: { kind: 'side_peek', target },
+            diffStats,
+            title: fileDiff
+              ? `点击查看本轮 AI 对「${name}」的改动对比`
+              : `点击在侧栏审阅「${name}」`,
+            action: {
+              kind: 'side_peek',
+              target: fileDiff ? { ...target, aiDiff: fileDiff } : target,
+            },
           },
           isMutation ? 10 : 50
         );
@@ -309,8 +344,14 @@ export function extractTurnRelatedLinks({
             label: '项目记忆',
             category: 'agent_md',
             mutated: isMutation,
-            title: '点击查阅项目记忆与跟进纪要',
-            action: { kind: 'side_peek', target },
+            diffStats,
+            title: fileDiff
+              ? '点击查看本轮 AI 对项目记忆的改动对比'
+              : '点击查阅项目记忆与跟进纪要',
+            action: {
+              kind: 'side_peek',
+              target: fileDiff ? { ...target, aiDiff: fileDiff } : target,
+            },
           },
           isMutation ? 35 : 55
         );
@@ -322,8 +363,13 @@ export function extractTurnRelatedLinks({
             label: `资料 · ${name}`,
             category: 'source',
             mutated: isMutation,
-            title: `点击预览原始资料「${name}」`,
-            action: { kind: 'side_peek', target },
+            diffStats,
+            title: fileDiff
+              ? `点击查看本轮 AI 对「${name}」的改动对比`
+              : `点击预览原始资料「${name}」`,
+            action: fileDiff
+              ? { kind: 'side_peek', target: { kind: 'ai_diff', diff: fileDiff } }
+              : { kind: 'side_peek', target },
           },
           isMutation ? 38 : 65
         );
@@ -337,15 +383,19 @@ export function extractTurnRelatedLinks({
     if (!belongsToCurrent || !isMutation) continue;
 
     if (base === 'board.json') {
-      mutatedBoard = true;
       upsert(
         {
           key: 'view:board',
           label: '查看推进看板',
           category: 'board',
           mutated: true,
-          title: '切换到推进看板查看最新事项',
-          action: { kind: 'view', view: 'board' },
+          diffStats,
+          title: fileDiff
+            ? '点击查看本轮 AI 对推进看板的改动对比'
+            : '切换到推进看板查看最新事项',
+          action: fileDiff
+            ? { kind: 'view_with_diff', view: 'board', diff: fileDiff }
+            : { kind: 'view', view: 'board' },
         },
         20
       );
@@ -356,8 +406,13 @@ export function extractTurnRelatedLinks({
           label: '查看项目卡与守则',
           category: 'card',
           mutated: true,
-          title: '切换到项目卡与守则审阅变更',
-          action: { kind: 'view', view: 'card' },
+          diffStats,
+          title: fileDiff
+            ? '点击查看本轮 AI 对项目卡与守则的改动对比'
+            : '切换到项目卡与守则审阅变更',
+          action: fileDiff
+            ? { kind: 'view_with_diff', view: 'card', diff: fileDiff }
+            : { kind: 'view', view: 'card' },
         },
         25
       );
@@ -368,36 +423,16 @@ export function extractTurnRelatedLinks({
           label: '查看人物与沟通边界',
           category: 'people',
           mutated: true,
-          title: '切换到人物与沟通边界查看档案',
-          action: { kind: 'view', view: 'people' },
+          diffStats,
+          title: fileDiff
+            ? '点击查看本轮 AI 对人物与沟通边界的改动对比'
+            : '切换到人物与沟通边界查看档案',
+          action: fileDiff
+            ? { kind: 'view_with_diff', view: 'people', diff: fileDiff }
+            : { kind: 'view', view: 'people' },
         },
         30
       );
-    }
-  }
-
-  if (
-    mutatedBoard &&
-    isLatestBoardMutationTurn &&
-    projectDetail?.last_diff?.board_transitions?.length
-  ) {
-    const existingItemIds = new Set(projectDetail.board.items.map((item) => item.id));
-    let addedTransitions = 0;
-    for (const tr of projectDetail.last_diff.board_transitions) {
-      if (addedTransitions >= 2) break;
-      if (!existingItemIds.has(tr.item_id)) continue;
-      upsert(
-        {
-          key: `board_item:${tr.item_id}`,
-          label: `事项 · ${tr.title}`,
-          category: 'board_item',
-          mutated: true,
-          title: `直达看板事项「${tr.title}」`,
-          action: { kind: 'board_item', itemId: tr.item_id },
-        },
-        22 + addedTransitions
-      );
-      addedTransitions += 1;
     }
   }
 
