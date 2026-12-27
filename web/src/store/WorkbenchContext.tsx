@@ -55,7 +55,7 @@ export type SidePeekTarget =
   | { kind: 'deliverable'; path: string; aiDiff?: AiFileDiff }
   | { kind: 'company_manual' }
   | { kind: 'agent_md'; aiDiff?: AiFileDiff }
-  | { kind: 'board_item'; itemId: string }
+  | { kind: 'board_item'; itemId: string; returnDiff?: AiFileDiff }
   | { kind: 'ai_diff'; diff: AiFileDiff };
 
 export interface LiveActionOverlay {

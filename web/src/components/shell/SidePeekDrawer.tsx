@@ -1,5 +1,15 @@
 import * as React from 'react';
-import { BookOpen, Brain, CheckSquare, ExternalLink, FileCheck2, FileDiff, Quote, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Brain,
+  CheckSquare,
+  ExternalLink,
+  FileCheck2,
+  FileDiff,
+  Quote,
+  X,
+} from 'lucide-react';
 import { pathBasename } from '../../lib/utils';
 import { useWorkbenchCore, type SidePeekTarget, type WorkbenchView } from '../../store/WorkbenchContext';
 import { BoardItemPeekPanel, DeliverablePeekPanel } from '../../views';
@@ -209,6 +219,20 @@ export function SidePeekDrawer() {
       >
         <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
           <div className="flex min-w-0 items-center gap-2">
+            {sidePeek.kind === 'board_item' && sidePeek.returnDiff && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                data-testid="side-peek-back-to-diff"
+                onClick={() =>
+                  openSidePeek({ kind: 'ai_diff', diff: sidePeek.returnDiff! })
+                }
+                aria-label="返回本轮改动对比"
+                title="返回本轮改动对比"
+              >
+                <ArrowLeft className="size-3.5" />
+              </Button>
+            )}
             <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted">
               {header.icon}
             </div>
@@ -280,7 +304,11 @@ export function SidePeekDrawer() {
                 diff={sidePeek.diff}
                 onOpenBoardItem={(itemId) => {
                   setActiveView('board');
-                  openSidePeek({ kind: 'board_item', itemId });
+                  openSidePeek({
+                    kind: 'board_item',
+                    itemId,
+                    returnDiff: sidePeek.diff,
+                  });
                 }}
               />
             </div>

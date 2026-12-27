@@ -267,7 +267,6 @@ export function extractTurnRelatedLinks({
     }
   };
 
-  let mutatedBoard = false;
   const projectId = projectDetail?.project.id ?? null;
   const turnDiffs = extractTurnFileDiffs({
     actions,
@@ -384,7 +383,6 @@ export function extractTurnRelatedLinks({
     if (!belongsToCurrent || !isMutation) continue;
 
     if (base === 'board.json') {
-      mutatedBoard = true;
       upsert(
         {
           key: 'view:board',
@@ -435,31 +433,6 @@ export function extractTurnRelatedLinks({
         },
         30
       );
-    }
-  }
-
-  if (
-    mutatedBoard &&
-    isLatestBoardMutationTurn &&
-    projectDetail?.last_diff?.board_transitions?.length
-  ) {
-    const existingItemIds = new Set(projectDetail.board.items.map((item) => item.id));
-    let addedTransitions = 0;
-    for (const tr of projectDetail.last_diff.board_transitions) {
-      if (addedTransitions >= 2) break;
-      if (!existingItemIds.has(tr.item_id)) continue;
-      upsert(
-        {
-          key: `board_item:${tr.item_id}`,
-          label: `事项 · ${tr.title}`,
-          category: 'board_item',
-          mutated: true,
-          title: `直达看板事项「${tr.title}」`,
-          action: { kind: 'board_item', itemId: tr.item_id },
-        },
-        22 + addedTransitions
-      );
-      addedTransitions += 1;
     }
   }
 

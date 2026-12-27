@@ -2065,6 +2065,33 @@ describe('CopilotPanel integration', () => {
         },
       ],
     });
+    detailPayload.board = {
+      items: [
+        {
+          id: 'bi-1',
+          title: '核实进水口水深',
+          description: '已确认 16 万非水深，待现场复核',
+          column: 'todo',
+          target_person_id: 'person-qiu',
+        },
+      ],
+    };
+    detailPayload.last_diff = {
+      computed_at: '2026-04-10T10:10:03Z',
+      sources_changed: [],
+      card_updates_added: [],
+      people_changed: [],
+      board_transitions: [
+        {
+          item_id: 'bi-1',
+          title: '核实进水口水深',
+          from_column: 'blocked',
+          to_column: 'todo',
+        },
+      ],
+      deliverables_updated: [],
+      agent_md_changed: false,
+    };
 
     await act(async () => {
       await import('../components/ui/markdown-renderer');
@@ -2133,7 +2160,9 @@ describe('CopilotPanel integration', () => {
     expect(diffPeek.textContent).toContain('严禁向邱工提及口头估算 16 万');
     expect(diffPeek.querySelector('.line-through')).toBeNull();
 
-    // 4. Clicking mutated board.json capsule opens card-driven board diff with GitHub-style +/~/- breakdown
+    // 4. Clicking mutated board.json capsule opens card-driven board diff with GitHub-style +/~/- breakdown,
+    // without rendering duplicate `事项 · ...` board_item capsules in the footer.
+    expect(linksBar.querySelector('[data-testid="copilot-turn-link-board_item"]')).toBeNull();
     const boardBtn = linksBar.querySelector(
       '[data-testid="copilot-turn-link-board"]'
     ) as HTMLButtonElement;
@@ -2142,8 +2171,12 @@ describe('CopilotPanel integration', () => {
       boardBtn.click();
     });
     await flushUi(30);
-    const boardDiffCard = container.querySelector('[data-testid="ai-board-card-diff"]')!;
+    const boardDiffCard = container.querySelector(
+      '[data-testid="ai-board-card-diff"]'
+    ) as HTMLButtonElement;
     expect(boardDiffCard).not.toBeNull();
+    expect(boardDiffCard.tagName).toBe('BUTTON');
+    expect(boardDiffCard.textContent).not.toContain('查看卡片');
     expect(boardDiffCard.textContent).toContain('核实进水口水深');
     expect(boardDiffCard.textContent).toContain('待核实卡点');
     expect(boardDiffCard.textContent).toContain('待推进');
@@ -2152,5 +2185,25 @@ describe('CopilotPanel integration', () => {
     expect(container.querySelector('[data-testid="ai-diff-filter-modified"]')?.textContent).toContain(
       '~1 修改'
     );
+
+    // Clicking the diff card directly opens BoardItemPeekPanel, with a back button returning to the diff list.
+    await act(async () => {
+      boardDiffCard.click();
+    });
+    await flushUi(30);
+    expect(
+      container.querySelector('[data-testid="side-peek-drawer"]')?.getAttribute('data-peek-kind')
+    ).toBe('board_item');
+    const backBtn = container.querySelector(
+      '[data-testid="side-peek-back-to-diff"]'
+    ) as HTMLButtonElement;
+    expect(backBtn).not.toBeNull();
+    await act(async () => {
+      backBtn.click();
+    });
+    await flushUi(20);
+    expect(
+      container.querySelector('[data-testid="side-peek-drawer"]')?.getAttribute('data-peek-kind')
+    ).toBe('ai_diff');
   });
 });

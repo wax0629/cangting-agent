@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ArrowRight, ChevronRight, ExternalLink, FileDiff } from 'lucide-react';
+import { ArrowRight, ChevronRight, FileDiff } from 'lucide-react';
 import {
   BOARD_COLUMN_TEXT,
   computeInlineHighlight,
@@ -235,12 +235,10 @@ function BoardCardDiffItem({
               cls: 'bg-amber-50 text-amber-700 border-amber-200/80',
             };
 
-  return (
-    <div
-      data-testid="ai-board-card-diff"
-      data-board-diff-kind={entry.kind}
-      className="rounded-lg border border-border/85 bg-white p-3 space-y-2.5"
-    >
+  const isClickable = Boolean(entry.itemId && entry.kind !== 'removed' && onOpenBoardItem);
+
+  const cardBody = (
+    <>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -266,21 +264,16 @@ function BoardCardDiffItem({
               </span>
             )}
           </div>
-          <h4 className="text-[13px] font-semibold leading-snug text-foreground break-words">
+          <div className="text-[13px] font-semibold leading-snug text-foreground break-words">
             {entry.title}
-          </h4>
+          </div>
         </div>
 
-        {entry.itemId && entry.kind !== 'removed' && onOpenBoardItem && (
-          <button
-            type="button"
-            data-testid={`ai-diff-open-board-item-${entry.itemId}`}
-            onClick={() => onOpenBoardItem(entry.itemId!)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-white px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-          >
-            <span>查看卡片</span>
-            <ExternalLink className="size-3" />
-          </button>
+        {isClickable && (
+          <ChevronRight
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground/40 transition-all group-hover:translate-x-0.5 group-hover:text-foreground/75"
+          />
         )}
       </div>
 
@@ -331,6 +324,33 @@ function BoardCardDiffItem({
           ))}
         </div>
       )}
+    </>
+  );
+
+  if (isClickable) {
+    return (
+      <button
+        type="button"
+        data-testid="ai-board-card-diff"
+        data-board-diff-kind={entry.kind}
+        data-board-item-id={entry.itemId}
+        title={`点击查看「${entry.title}」详情`}
+        onClick={() => onOpenBoardItem!(entry.itemId!)}
+        className="group block w-full rounded-lg border border-border/85 bg-white p-3 space-y-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
+      >
+        {cardBody}
+      </button>
+    );
+  }
+
+  return (
+    <div
+      data-testid="ai-board-card-diff"
+      data-board-diff-kind={entry.kind}
+      data-board-item-id={entry.itemId}
+      className="rounded-lg border border-border/85 bg-white p-3 space-y-2.5"
+    >
+      {cardBody}
     </div>
   );
 }
