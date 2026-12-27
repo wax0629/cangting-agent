@@ -9,7 +9,7 @@ import {
 import type { ProjectStatus } from '../../api/types';
 import { formatErrorMessage, useWorkbenchCore } from '../../store/WorkbenchContext';
 import { BoardView, DocsView, PeopleView, ProjectCardView } from '../../views';
-import { Badge, Banner, Button, ProjectStatusDot, Tooltip, TooltipContent, TooltipTrigger } from '../ui';
+import { AiChangeDot, Badge, Banner, Button, ProjectStatusDot, Tooltip, TooltipContent, TooltipTrigger } from '../ui';
 import { LastDiffBanner } from './LastDiffBanner';
 import { SidePeekDrawer } from './SidePeekDrawer';
 
@@ -37,6 +37,7 @@ export function CenterWorkspaceShell() {
     openSidePeek,
     setAddSourceModalOpen,
     refreshCurrentProject,
+    aiChanges,
   } = useWorkbenchCore();
 
   const project =
@@ -90,15 +91,24 @@ export function CenterWorkspaceShell() {
                 size="xs"
                 disabled={!project}
                 onClick={() => openSidePeek({ kind: 'agent_md' })}
-                title="项目记忆与跟进纪要"
+                title={aiChanges.agentMdUnseen ? '项目记忆与跟进纪要（AI 刚更新）' : '项目记忆与跟进纪要'}
                 aria-label="项目记忆"
-                className="text-muted-foreground hover:text-foreground"
+                className="relative text-muted-foreground hover:text-foreground"
               >
                 <Brain className="size-3.5" />
                 <span className="hidden @xl:inline">项目记忆</span>
+                {aiChanges.agentMdUnseen && (
+                  <AiChangeDot
+                    testId="agent-md-ai-dot"
+                    title="AI 最近更新了项目记忆"
+                    className="absolute right-0.5 top-0.5"
+                  />
+                )}
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">项目记忆与跟进纪要</TooltipContent>
+            <TooltipContent side="bottom">
+              {aiChanges.agentMdUnseen ? '项目记忆与跟进纪要（AI 刚更新）' : '项目记忆与跟进纪要'}
+            </TooltipContent>
           </Tooltip>
 
           <Button

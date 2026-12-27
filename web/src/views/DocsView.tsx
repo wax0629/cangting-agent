@@ -19,6 +19,8 @@ import {
 import { apiClient } from '../api/client';
 import type { FileEntry, FirewallAuditRecord } from '../api/types';
 import {
+  AiChangeDot,
+  AiChangeTag,
   Banner,
   Button,
   Dialog,
@@ -36,6 +38,7 @@ import {
   TooltipTrigger,
   getFirewallBadgeState,
 } from '../components/ui';
+import { aiDeliverableKey, aiSourceKey } from '../lib/aiChangeTracker';
 import { cn, formatFileSize, formatTimestamp, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { DeliverableAuditEditor, describeApiConflict } from './viewShared';
@@ -436,6 +439,8 @@ export function DocsView() {
     setAddSourceModalOpen,
     saveProjectDoc,
     pushToast,
+    aiChanges,
+    markAiChangeSeen,
   } = useWorkbenchCore();
 
   const [treeCollapsed, setTreeCollapsed] = React.useState<boolean>(() =>
@@ -640,25 +645,41 @@ export function DocsView() {
                   {projectDetail.sources.map((entry) => {
                     const active =
                       selected?.kind === 'source' && selected.path === entry.rel_path;
+                    const docAiBadge = aiChanges.unseenByKey.get(aiSourceKey(entry.rel_path));
                     return (
                       <button
                         key={entry.rel_path}
                         type="button"
                         data-testid={`doc-tree-item-${entry.rel_path}`}
-                        onClick={() => setSelected({ kind: 'source', path: entry.rel_path })}
+                        data-ai-changed={docAiBadge ? docAiBadge.kind : undefined}
+                        onClick={() => {
+                          setSelected({ kind: 'source', path: entry.rel_path });
+                          if (docAiBadge) markAiChangeSeen(docAiBadge.key);
+                        }}
                         className={cn(
                           'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
                           active
                             ? 'bg-accent font-medium text-foreground'
-                            : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                            : docAiBadge
+                              ? 'bg-rose-50/50 text-foreground hover:bg-rose-50/85'
+                              : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
                         )}
                       >
                         <span className="inline-flex min-w-0 items-center gap-1.5">
                           <FileText className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="truncate">{pathBasename(entry.rel_path)}</span>
                         </span>
-                        <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                          {entry.lines}行
+                        <span className="inline-flex shrink-0 items-center gap-1.5">
+                          {docAiBadge && (
+                            <AiChangeDot
+                              testId={`ai-change-dot-doc-${entry.rel_path}`}
+                              title={docAiBadge.label}
+                              className="size-1.5 ring-0"
+                            />
+                          )}
+                          <span className="text-[10px] text-muted-foreground tabular-nums">
+                            {entry.lines}行
+                          </span>
                         </span>
                       </button>
                     );
@@ -710,26 +731,42 @@ export function DocsView() {
                               selected?.kind === 'deliverable' &&
                               selected.path === entry.rel_path;
                             const audit = projectDetail.audits.records[entry.rel_path];
+                            const docAiBadge = aiChanges.unseenByKey.get(
+                              aiDeliverableKey(entry.rel_path)
+                            );
                             return (
                               <button
                                 key={entry.rel_path}
                                 type="button"
                                 data-testid={`doc-tree-item-${entry.rel_path}`}
-                                onClick={() =>
-                                  setSelected({ kind: 'deliverable', path: entry.rel_path })
-                                }
+                                data-ai-changed={docAiBadge ? docAiBadge.kind : undefined}
+                                onClick={() => {
+                                  setSelected({ kind: 'deliverable', path: entry.rel_path });
+                                  if (docAiBadge) markAiChangeSeen(docAiBadge.key);
+                                }}
                                 className={cn(
                                   'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
                                   active
                                     ? 'bg-accent font-medium text-foreground'
-                                    : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                                    : docAiBadge
+                                      ? 'bg-rose-50/50 text-foreground hover:bg-rose-50/85'
+                                      : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
                                 )}
                               >
                                 <span className="inline-flex min-w-0 items-center gap-1.5">
                                   <FileCheck2 className="size-3.5 shrink-0 text-muted-foreground" />
                                   <span className="truncate">{pathBasename(entry.rel_path)}</span>
                                 </span>
-                                <AuditStatusDot audit={audit} />
+                                <span className="inline-flex shrink-0 items-center gap-1.5">
+                                  {docAiBadge && (
+                                    <AiChangeDot
+                                      testId={`ai-change-dot-doc-${entry.rel_path}`}
+                                      title={docAiBadge.label}
+                                      className="size-1.5 ring-0"
+                                    />
+                                  )}
+                                  <AuditStatusDot audit={audit} />
+                                </span>
                               </button>
                             );
                           })}
@@ -781,12 +818,16 @@ export function DocsView() {
                   onChange={(e) => {
                     const raw = e.target.value;
                     if (raw.startsWith('source::')) {
-                      setSelected({ kind: 'source', path: raw.slice('source::'.length) });
+                      const nextPath = raw.slice('source::'.length);
+                      setSelected({ kind: 'source', path: nextPath });
+                      markAiChangeSeen(aiSourceKey(nextPath));
                     } else if (raw.startsWith('deliverable::')) {
+                      const nextPath = raw.slice('deliverable::'.length);
                       setSelected({
                         kind: 'deliverable',
-                        path: raw.slice('deliverable::'.length),
+                        path: nextPath,
                       });
+                      markAiChangeSeen(aiDeliverableKey(nextPath));
                     }
                   }}
                 >
@@ -849,23 +890,55 @@ export function DocsView() {
               添加新资料
             </Button>
           </div>
-        ) : selected.kind === 'source' ? (
-          <SourceDocEditor
-            key={`${projectDetail.project.id}::${selected.path}`}
-            projectId={projectDetail.project.id}
-            path={selected.path}
-            entry={selectedSourceEntry}
-            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
-          />
         ) : (
-          <DeliverableAuditEditor
-            key={`${projectDetail.project.id}::${selected.path}`}
-            projectId={projectDetail.project.id}
-            path={selected.path}
-            allowDelete
-            onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
-            testId="docs-deliverable-editor"
-          />
+          <>
+            {(() => {
+              const selectedKey =
+                selected.kind === 'source'
+                  ? aiSourceKey(selected.path)
+                  : aiDeliverableKey(selected.path);
+              const selectedAiBadge = aiChanges.unseenByKey.get(selectedKey);
+              if (!selectedAiBadge) return null;
+              return (
+                <div
+                  data-testid="docs-selected-ai-strip"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200/75 bg-rose-50/45 px-4 py-1.5 text-[11px] text-rose-800"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AiChangeTag badge={selectedAiBadge} />
+                    <span className="truncate">
+                      这份文档在最近一次 AI 同步中发生更新，核对后可标为已阅。
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => markAiChangeSeen(selectedKey)}
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100/80 cursor-pointer"
+                  >
+                    标为已阅
+                  </button>
+                </div>
+              );
+            })()}
+            {selected.kind === 'source' ? (
+              <SourceDocEditor
+                key={`${projectDetail.project.id}::${selected.path}`}
+                projectId={projectDetail.project.id}
+                path={selected.path}
+                entry={selectedSourceEntry}
+                onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+              />
+            ) : (
+              <DeliverableAuditEditor
+                key={`${projectDetail.project.id}::${selected.path}`}
+                projectId={projectDetail.project.id}
+                path={selected.path}
+                allowDelete
+                onDeleted={(relPath) => handleDocDeleted(projectDetail.project.id, relPath)}
+                testId="docs-deliverable-editor"
+              />
+            )}
+          </>
         )}
       </section>
 

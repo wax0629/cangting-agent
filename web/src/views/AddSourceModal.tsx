@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { FileUp, Loader2, Sparkles } from 'lucide-react';
+import { FileText, FileUp, Loader2, Sparkles } from 'lucide-react';
 import {
   Banner,
   Button,
@@ -15,6 +15,7 @@ import {
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { describeApiConflict } from './viewShared';
+import { getProjectSourceSamples, type SourceSamplePreset } from './sourceSamples';
 
 function toSourceRelPath(rawName: string): string {
   const cleaned = rawName
@@ -83,6 +84,10 @@ export function AddSourceModal() {
 
   const activeDetail =
     projectDetail && projectDetail.project.id === selectedProjectId ? projectDetail : null;
+  const samplePresets = React.useMemo(
+    () => getProjectSourceSamples(activeDetail?.project.id ?? selectedProjectId),
+    [activeDetail?.project.id, selectedProjectId]
+  );
   const relPath = toSourceRelPath(filename);
   const duplicateSource = React.useMemo(
     () =>
@@ -150,6 +155,16 @@ export function AddSourceModal() {
       if (isStaleImport()) return;
       setError({ detail: formatErrorMessage(err) });
     }
+  };
+
+  const handleApplySample = (preset: SourceSamplePreset) => {
+    if (submitting !== null) return;
+    importSeqRef.current += 1;
+    setFilename(preset.filename);
+    setContent(preset.content);
+    setLoadedFileName(null);
+    setOverwriteConfirmedPath(null);
+    setError(null);
   };
 
   const handleAction = async (mode: 'save' | 'sync') => {
@@ -330,6 +345,42 @@ export function AddSourceModal() {
               选择文件
             </Button>
           </div>
+
+          {samplePresets.length > 0 && (
+            <div
+              data-testid="add-source-samples"
+              className="space-y-1.5 rounded-lg border border-border/80 bg-muted/25 px-3 py-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-medium text-foreground/85">快速填入示例素材</span>
+                <span className="text-muted-foreground">填入后可自由修改再保存</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {samplePresets.map((preset) => {
+                  const isActive = relPath === toSourceRelPath(preset.filename);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`source-sample-${preset.id}`}
+                      disabled={submitting !== null}
+                      onClick={() => handleApplySample(preset)}
+                      className={cn(
+                        'inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                        isActive
+                          ? 'border-brand/50 bg-brand-soft/70 text-brand'
+                          : 'border-border bg-white text-foreground/85 hover:border-foreground/30 hover:bg-accent',
+                        submitting !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                      )}
+                    >
+                      <FileText className="size-3 shrink-0" />
+                      <span className="truncate">{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">

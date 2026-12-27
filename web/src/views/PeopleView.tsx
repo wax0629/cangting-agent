@@ -23,6 +23,8 @@ import {
   type RuleLevel,
 } from '../api/types';
 import {
+  AiChangeDot,
+  AiChangeTag,
   Badge,
   Banner,
   Button,
@@ -41,6 +43,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { aiPersonKey } from '../lib/aiChangeTracker';
 import { buildPersonContext } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
 import { useWorkbenchCore } from '../store/WorkbenchContext';
@@ -155,6 +158,8 @@ export function PeopleView() {
     attachCopilotContext,
     mutatePeople,
     pushToast,
+    aiChanges,
+    markAiChangeSeen,
   } = useWorkbenchCore();
 
   const [directoryCollapsed, setDirectoryCollapsed] = React.useState<boolean>(() =>
@@ -577,34 +582,48 @@ export function PeopleView() {
                 const active = activePerson?.id === person.id;
                 const roleMeta = PERSON_ROLE_META[person.role];
                 const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
+                const personAiBadge = aiChanges.unseenByKey.get(aiPersonKey(person.id));
                 return (
                   <button
                     key={person.id}
                     type="button"
                     data-testid={`person-list-item-${person.id}`}
+                    data-ai-changed={personAiBadge ? personAiBadge.kind : undefined}
                     aria-current={active ? 'true' : undefined}
                     onClick={() => {
                       setSelectedPersonId(person.id);
                       setConfirmDeleteId(null);
                       setQuickRulePersonId(null);
                       setPageError(null);
+                      if (personAiBadge) {
+                        markAiChangeSeen(personAiBadge.key);
+                      }
                     }}
                     className={cn(
-                      'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
+                      'relative flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors cursor-pointer',
                       active
                         ? 'bg-accent text-foreground'
-                        : 'text-foreground/85 hover:bg-accent/60'
+                        : personAiBadge
+                          ? 'bg-rose-50/45 text-foreground hover:bg-rose-50/80'
+                          : 'text-foreground/85 hover:bg-accent/60'
                     )}
                   >
                     <div
                       className={cn(
-                        'flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
+                        'relative flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
                         active
                           ? 'bg-primary text-primary-foreground'
                           : 'bg-white border border-border text-foreground/80'
                       )}
                     >
                       {person.name.slice(0, 1)}
+                      {personAiBadge && (
+                        <AiChangeDot
+                          testId={`ai-change-dot-person-${person.id}`}
+                          title={personAiBadge.label}
+                          className="absolute -right-0.5 -top-0.5 size-2"
+                        />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
@@ -676,6 +695,7 @@ export function PeopleView() {
               {people.map((person) => {
                 const active = activePerson?.id === person.id;
                 const redlineCount = person.boundaries.filter((b) => b.level === 'redline').length;
+                const personAiBadge = aiChanges.unseenByKey.get(aiPersonKey(person.id));
                 return (
                   <button
                     key={person.id}
@@ -688,6 +708,9 @@ export function PeopleView() {
                       setConfirmDeleteId(null);
                       setQuickRulePersonId(null);
                       setPageError(null);
+                      if (personAiBadge) {
+                        markAiChangeSeen(personAiBadge.key);
+                      }
                     }}
                     className={cn(
                       'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer',
@@ -696,6 +719,12 @@ export function PeopleView() {
                         : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                     )}
                   >
+                    {personAiBadge && (
+                      <AiChangeDot
+                        title={personAiBadge.label}
+                        className={cn('size-1.5 ring-0', active && 'bg-rose-300')}
+                      />
+                    )}
                     <span>{person.name}</span>
                     {redlineCount > 0 && (
                       <span
@@ -772,6 +801,18 @@ export function PeopleView() {
                         {activePerson.name}
                       </h2>
                       <Badge variant={activeRoleMeta.badgeVariant}>{activeRoleMeta.label}</Badge>
+                      {(() => {
+                        const activePersonAiBadge = aiChanges.unseenByKey.get(
+                          aiPersonKey(activePerson.id)
+                        );
+                        return activePersonAiBadge ? (
+                          <AiChangeTag
+                            badge={activePersonAiBadge}
+                            testId={`ai-change-tag-person-${activePerson.id}`}
+                            onDismiss={() => markAiChangeSeen(activePersonAiBadge.key)}
+                          />
+                        ) : null;
+                      })()}
                     </div>
                     <p
                       title={`${activePerson.org}${activePerson.title ? ` · ${activePerson.title}` : ''}`}

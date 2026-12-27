@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import type { BoardColumn, BoardItem } from '../api/types';
 import {
+  AiChangeDot,
+  AiChangeTag,
   Badge,
   Banner,
   Button,
@@ -37,6 +39,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { aiBoardKey, aiDeliverableKey } from '../lib/aiChangeTracker';
 import { BOARD_DRAG_MIME } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
@@ -156,6 +159,8 @@ export function BoardView() {
     transferBoardItem,
     setActiveDragBoardItemId,
     pushToast,
+    aiChanges,
+    markAiChangeSeen,
   } = useWorkbenchCore();
 
   const [personFilter, setPersonFilter] = React.useState<string>('all');
@@ -335,6 +340,7 @@ export function BoardView() {
   };
 
   const handleQuickMove = async (item: BoardItem, nextColumn: BoardColumn) => {
+    markAiChangeSeen(aiBoardKey(item.id));
     const targetProjectId = projectDetail.project.id;
     const optimisticKey = `${targetProjectId}:${item.id}`;
     setOptimisticMoves((prev) => ({
@@ -668,12 +674,17 @@ export function BoardView() {
                       firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
 
                     const isDragging = draggingItemId === item.id;
+                    const aiBadge = aiChanges.unseenByKey.get(aiBoardKey(item.id));
+                    const deliverableAiBadge = item.deliverable_path
+                      ? aiChanges.unseenByKey.get(aiDeliverableKey(item.deliverable_path))
+                      : undefined;
 
                     return (
                       <Card
                         key={item.id}
                         data-testid={`board-card-${item.id}`}
                         data-dragging={isDragging ? 'true' : undefined}
+                        data-ai-changed={aiBadge ? aiBadge.kind : undefined}
                         draggable={!itemActionBusy}
                         onDragStart={(e) => handleCardDragStart(e, item)}
                         onDragEnd={handleCardDragEnd}
@@ -690,11 +701,24 @@ export function BoardView() {
                           isDragging && 'opacity-45 ring-1 ring-foreground/15',
                           isPendingCrossProject
                             ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
-                            : isResolved
-                              ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
-                              : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
+                            : aiBadge
+                              ? 'border-rose-300/90 bg-rose-50/[0.16] shadow-[0_1px_4px_rgba(244,63,94,0.09)] hover:border-rose-400/90 hover:bg-card'
+                              : isResolved
+                                ? 'border-border/55 bg-card/70 shadow-none hover:border-border/90 hover:bg-card'
+                                : 'border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.035)] hover:border-foreground/20 hover:shadow-[0_2px_6px_rgba(0,0,0,0.06)]'
                         )}
                       >
+                        {aiBadge && (
+                          <AiChangeDot
+                            testId={`ai-change-dot-${item.id}`}
+                            title={
+                              aiBadge.detail
+                                ? `${aiBadge.label} · ${aiBadge.detail}`
+                                : aiBadge.label
+                            }
+                            className="pointer-events-none absolute right-2 top-2 z-10 transition-opacity group-hover:opacity-0"
+                          />
+                        )}
                         {item.cross_project && (
                           <div
                             data-testid={`cross-project-box-${item.id}`}
@@ -859,6 +883,15 @@ export function BoardView() {
                             )}
                           </div>
 
+                          {aiBadge && (
+                            <div className="flex items-center pr-4">
+                              <AiChangeTag
+                                badge={aiBadge}
+                                testId={`ai-change-tag-${item.id}`}
+                              />
+                            </div>
+                          )}
+
                           <button
                             type="button"
                             title={item.description || item.title}
@@ -910,6 +943,13 @@ export function BoardView() {
                               )}
                             >
                               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                                {deliverableAiBadge && (
+                                  <AiChangeDot
+                                    testId={`ai-change-dot-deliverable-${item.id}`}
+                                    title="AI 刚更新了这份草稿"
+                                    className="size-1.5 ring-0"
+                                  />
+                                )}
                                 <FileCheck2
                                   className={cn('size-3.5 shrink-0', deliverableIconTone)}
                                 />

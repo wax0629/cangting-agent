@@ -19,6 +19,7 @@ import {
   type WorkbenchView,
 } from '../../store/WorkbenchContext';
 import {
+  AiChangeDot,
   Badge,
   Banner,
   Button,
@@ -67,6 +68,7 @@ export function LeftSidebar() {
     createProject,
     resetWorkspace,
     pushToast,
+    aiChanges,
   } = useWorkbenchCore();
 
   const [resetting, setResetting] = React.useState(false);
@@ -271,6 +273,7 @@ export function LeftSidebar() {
                 const Icon = item.icon;
                 const active = activeView === item.key;
                 const badgeCount = item.key === 'card' ? pendingCardUpdatesCount : 0;
+                const aiViewCount = aiChanges.unseenViewCounts[item.key];
 
                 if (leftSidebarCollapsed) {
                   return (
@@ -297,11 +300,22 @@ export function LeftSidebar() {
                               {badgeCount}
                             </span>
                           )}
+                          {aiViewCount > 0 && (
+                            <AiChangeDot
+                              testId={`nav-ai-dot-${item.key}`}
+                              title={`AI 最近更新了 ${aiViewCount} 项`}
+                              className={cn(
+                                'absolute ring-sidebar',
+                                badgeCount > 0 ? '-right-0.5 -bottom-0.5' : '-right-0.5 -top-0.5'
+                              )}
+                            />
+                          )}
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="right">
                         {item.label}
                         {badgeCount > 0 ? `（${badgeCount} 项待拍板）` : ''}
+                        {aiViewCount > 0 ? ` · AI 更新 ${aiViewCount} 项` : ''}
                       </TooltipContent>
                     </Tooltip>
                   );
@@ -325,14 +339,25 @@ export function LeftSidebar() {
                       <Icon className="size-4 shrink-0 opacity-80" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {badgeCount > 0 && (
-                      <Badge
-                        variant="warning"
-                        data-testid="pending-card-updates-badge"
-                        className="shrink-0 px-1.5 py-0 text-[10px] tabular-nums"
-                      >
-                        {badgeCount}
-                      </Badge>
+                    {(badgeCount > 0 || aiViewCount > 0) && (
+                      <span className="inline-flex shrink-0 items-center gap-1.5">
+                        {badgeCount > 0 && (
+                          <Badge
+                            variant="warning"
+                            data-testid="pending-card-updates-badge"
+                            className="shrink-0 px-1.5 py-0 text-[10px] tabular-nums"
+                          >
+                            {badgeCount}
+                          </Badge>
+                        )}
+                        {aiViewCount > 0 && (
+                          <AiChangeDot
+                            testId={`nav-ai-dot-${item.key}`}
+                            title={`AI 最近更新了 ${aiViewCount} 项`}
+                            className="ring-sidebar"
+                          />
+                        )}
+                      </span>
                     )}
                   </button>
                 );
