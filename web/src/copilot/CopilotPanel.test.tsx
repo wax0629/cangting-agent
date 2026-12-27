@@ -1942,4 +1942,168 @@ describe('CopilotPanel integration', () => {
     expect(userMsg.textContent).toContain('帮我核对一下录音里吕师傅的原话');
     expect(userMsg.textContent).not.toContain('【引用上下文】');
   });
+
+  it('opens line-level AI diff directly when clicking mutated file capsules in a Copilot turn', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-u-diff',
+          seq: 1,
+          run_id: 'run-diff',
+          step_no: 0,
+          role: 'user',
+          content: [{ type: 'text', text: '同步项目记忆、守则与给邱工的草稿' }],
+          created_at: '2026-04-10T10:10:00Z',
+        },
+        {
+          id: 'm-a-diff',
+          seq: 2,
+          run_id: 'run-diff',
+          step_no: 1,
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-agent',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/AGENT.md',
+                old_text: '- 待确认水深 16 米',
+                new_text: '- 水深待吕师傅现场复测（16 万为估价）',
+              },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-deliv',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/deliverables/person-qiu/reply.md',
+                old_text: '附公司简介与 16 万估算。',
+                new_text: '附上复查配合资料清单与拟到场人员。',
+              },
+            },
+            {
+              type: 'tool_use',
+              tool_use_id: 'tu-d-proj',
+              tool_name: 'edit',
+              tool_input: {
+                path: 'projects/CT-26114/project.json',
+                old_text: '"content": "不要提及价格"',
+                new_text: '"content": "严禁向邱工提及口头估算 16 万"',
+              },
+            },
+            { type: 'text', text: '已完成项目记忆、项目卡守则与草稿同步。' },
+          ],
+          created_at: '2026-04-10T10:10:02Z',
+        },
+      ],
+      actions: [
+        {
+          id: 'act-d-agent',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 0,
+          tool_use_id: 'tu-d-agent',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/AGENT.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:01Z',
+        },
+        {
+          id: 'act-d-deliv',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 1,
+          tool_use_id: 'tu-d-deliv',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/deliverables/person-qiu/reply.md',
+          side_effect: true,
+          state: 'ACCEPTED',
+          result_summary: 'firewall audit passed (1 check)',
+          created_at: '2026-04-10T10:10:02Z',
+        },
+        {
+          id: 'act-d-proj',
+          run_id: 'run-diff',
+          message_id: 'm-a-diff',
+          step_no: 1,
+          action_index: 2,
+          tool_use_id: 'tu-d-proj',
+          tool_name: 'edit',
+          resolved_target: 'workspace:projects/CT-26114/project.json',
+          side_effect: true,
+          state: 'ACCEPTED',
+          created_at: '2026-04-10T10:10:02Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      await import('../components/ui/markdown-renderer');
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const linksBar = container.querySelector('[data-testid="copilot-turn-links"]')!;
+    expect(linksBar).not.toBeNull();
+    expect(
+      linksBar.querySelectorAll('[data-testid="copilot-turn-link-diff-stats"]').length
+    ).toBeGreaterThanOrEqual(3);
+
+    // 1. Clicking mutated AGENT.md capsule opens doc modal directly on "本次改动" diff tab
+    const agentBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-agent_md"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      agentBtn.click();
+    });
+    await flushUi(30);
+    const docModal = document.querySelector('[data-testid="doc-modal-dialog"]')!;
+    expect(docModal.getAttribute('data-peek-kind')).toBe('agent_md');
+    expect(docModal.querySelector('[data-testid="doc-tab-diff"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(docModal.querySelector('[data-testid="ai-diff-view"]')?.textContent).toContain(
+      '水深待吕师傅现场复测'
+    );
+
+    // Switching to 完整正文 works seamlessly
+    await act(async () => {
+      (docModal.querySelector('[data-testid="doc-tab-full"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    expect(docModal.querySelector('[data-testid="ai-diff-view"]')).toBeNull();
+
+    // 2. Clicking mutated deliverable capsule opens SidePeek directly on "本次改动" diff tab
+    const delivBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-deliverable"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      delivBtn.click();
+    });
+    await flushUi(30);
+    const delivPeek = container.querySelector('[data-testid="side-peek-drawer"]')!;
+    expect(delivPeek.getAttribute('data-peek-kind')).toBe('deliverable');
+    expect(
+      delivPeek.querySelector('[data-testid="deliverable-tab-diff"]')?.getAttribute('aria-selected')
+    ).toBe('true');
+    expect(delivPeek.querySelector('[data-testid="ai-diff-view"]')?.textContent).toContain(
+      '附上复查配合资料清单'
+    );
+
+    // 3. Clicking mutated project.json capsule switches to ProjectCardView and opens structured AI diff SidePeek
+    const cardBtn = linksBar.querySelector(
+      '[data-testid="copilot-turn-link-card"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cardBtn.click();
+    });
+    await flushUi(30);
+    expect(container.querySelector('[data-testid="project-card-view"]')).not.toBeNull();
+    const diffPeek = container.querySelector('[data-testid="ai-diff-peek-panel"]')!;
+    expect(diffPeek).not.toBeNull();
+    expect(diffPeek.textContent).toContain('守则/边界内容');
+    expect(diffPeek.textContent).toContain('严禁向邱工提及口头估算 16 万');
+  });
 });

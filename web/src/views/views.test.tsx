@@ -2673,14 +2673,17 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(container.querySelector('[data-testid="nav-ai-dot-docs"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="agent-md-ai-dot"]')).not.toBeNull();
 
-    // Board cards display top-right red dots + explicit AI change tags
-    expect(container.querySelector('[data-testid="ai-change-dot-bi-todo-early"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="ai-change-tag-bi-todo-early"]')?.textContent).toContain(
-      'AI 新增'
-    );
-    expect(container.querySelector('[data-testid="ai-change-tag-bi-resolved"]')?.textContent).toContain(
-      '原「待核实卡点」'
-    );
+    // Board cards display only the compact top-right red dot (no loud rose card border or inline tag pill)
+    const todoDot = container.querySelector('[data-testid="ai-change-dot-bi-todo-early"]');
+    const resolvedDot = container.querySelector('[data-testid="ai-change-dot-bi-resolved"]');
+    expect(todoDot).not.toBeNull();
+    expect(todoDot?.getAttribute('title')).toContain('AI 新增');
+    expect(resolvedDot).not.toBeNull();
+    expect(resolvedDot?.getAttribute('title')).toContain('原「待核实卡点」');
+    expect(container.querySelector('[data-testid="ai-change-tag-bi-todo-early"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ai-change-tag-bi-resolved"]')).toBeNull();
+    const todoCardEl = container.querySelector('[data-testid="board-card-bi-todo-early"]')!;
+    expect(todoCardEl.className).not.toContain('border-rose-');
     expect(
       container.querySelector('[data-testid="ai-change-dot-deliverable-bi-todo-early"]')
     ).not.toBeNull();

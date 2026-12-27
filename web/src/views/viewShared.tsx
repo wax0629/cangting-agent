@@ -7,6 +7,8 @@ import {
   ChevronUp,
   Copy,
   Eye,
+  FileDiff,
+  FileText,
   Loader2,
   Pencil,
   Quote,
@@ -30,6 +32,7 @@ import type {
   WorkstreamStatus,
 } from '../api/types';
 import {
+  AiDiffView,
   Badge,
   Banner,
   Button,
@@ -40,6 +43,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import type { AiFileDiff } from '../lib/aiDiff';
 import { buildDeliverableContext } from '../lib/copilotContext';
 import { cn, formatTimestamp, pathBasename } from '../lib/utils';
 import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
@@ -281,6 +285,7 @@ export function EvidenceTriggerList({
 export interface DeliverableAuditEditorProps {
   projectId: string;
   path: string;
+  aiDiff?: AiFileDiff;
   compact?: boolean;
   allowDelete?: boolean;
   onDeleted?: (relPath: string) => void;
@@ -289,12 +294,13 @@ export interface DeliverableAuditEditorProps {
 
 /**
  * Unified deliverable review & editor header + body shared between DocsView and SidePeekDrawer.
- * Supports firewall audit details, one-click pure Markdown copy, instant save, manual re-review,
- * and optional deletion with 409 deliverable_referenced handling.
+ * Supports AI diff inspection, firewall audit details, one-click pure Markdown copy, instant save,
+ * manual re-review, and optional deletion with 409 deliverable_referenced handling.
  */
 export function DeliverableAuditEditor({
   projectId,
   path,
+  aiDiff,
   compact = false,
   allowDelete = false,
   onDeleted,
@@ -314,6 +320,11 @@ export function DeliverableAuditEditor({
   const [draft, setDraft] = React.useState('');
   const [audit, setAudit] = React.useState<FirewallAuditRecord | null>(null);
   const [editing, setEditing] = React.useState(false);
+  const [viewMode, setViewMode] = React.useState<'diff' | 'full'>(aiDiff ? 'diff' : 'full');
+
+  React.useEffect(() => {
+    setViewMode(aiDiff ? 'diff' : 'full');
+  }, [aiDiff, path, projectId]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [reviewing, setReviewing] = React.useState(false);
@@ -851,6 +862,49 @@ export function DeliverableAuditEditor({
           </div>
         )}
 
+        {aiDiff && !editing && (
+          <div className="flex items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="草稿查看模式"
+              className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="deliverable-tab-diff"
+                aria-selected={viewMode === 'diff'}
+                onClick={() => setViewMode('diff')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                  viewMode === 'diff'
+                    ? 'bg-white text-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <FileDiff className="size-3" />
+                <span>本次改动</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="deliverable-tab-full"
+                aria-selected={viewMode === 'full'}
+                onClick={() => setViewMode('full')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                  viewMode === 'full'
+                    ? 'bg-white text-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <FileText className="size-3" />
+                <span>完整正文</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {actionError && (
           <Banner
             tone="error"
@@ -897,6 +951,8 @@ export function DeliverableAuditEditor({
             className="min-h-[360px] h-full font-mono text-xs leading-relaxed resize-none"
             placeholder="请输入待发沟通正文…"
           />
+        ) : aiDiff && viewMode === 'diff' ? (
+          <AiDiffView diff={aiDiff} />
         ) : serverContent.trim().length > 0 ? (
           <div className={cn(!compact && 'max-w-3xl')}>
             <MarkdownContent content={serverContent} />

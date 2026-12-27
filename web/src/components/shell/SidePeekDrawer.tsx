@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { BookOpen, Brain, CheckSquare, FileCheck2, Quote, X } from 'lucide-react';
+import { BookOpen, Brain, CheckSquare, ExternalLink, FileCheck2, FileDiff, Quote, X } from 'lucide-react';
 import { pathBasename } from '../../lib/utils';
-import { useWorkbenchCore, type SidePeekTarget } from '../../store/WorkbenchContext';
+import { useWorkbenchCore, type SidePeekTarget, type WorkbenchView } from '../../store/WorkbenchContext';
 import { BoardItemPeekPanel, DeliverablePeekPanel } from '../../views';
 import {
+  AiDiffView,
   Button,
   Dialog,
   DialogContent,
@@ -11,7 +12,16 @@ import {
 import { MarkdownDocPeek } from './MarkdownDocPeek';
 import { SourceQuoteViewer } from './SourceQuoteViewer';
 
-function isModalDocPeek(target: SidePeekTarget | null): target is { kind: 'company_manual' } | { kind: 'agent_md' } {
+const VIEW_LABEL: Record<WorkbenchView, string> = {
+  board: '推进看板',
+  card: '项目卡与守则',
+  people: '人物与沟通边界',
+  docs: '资料库与交付件',
+};
+
+function isModalDocPeek(
+  target: SidePeekTarget | null
+): target is { kind: 'company_manual' } | { kind: 'agent_md'; aiDiff?: import('../../lib/aiDiff').AiFileDiff } {
   return target?.kind === 'company_manual' || target?.kind === 'agent_md';
 }
 
@@ -50,6 +60,12 @@ function getPeekHeader(target: SidePeekTarget): {
         title: '看板事项详情',
         icon: <CheckSquare className="size-3.5 text-emerald-600" />,
       };
+    case 'ai_diff':
+      return {
+        title: '本轮 AI 改动对比',
+        subtitle: target.diff.title,
+        icon: <FileDiff className="size-3.5 text-emerald-600" />,
+      };
   }
 }
 
@@ -64,6 +80,7 @@ export function SidePeekDrawer() {
     sidePeek,
     sidePeekSeq,
     closeSidePeek,
+    setActiveView,
     selectedProjectId,
     refreshVersion,
     createProjectModalOpen,
@@ -159,6 +176,7 @@ export function SidePeekDrawer() {
             <MarkdownDocPeek
               mode={sidePeek.kind}
               projectId={selectedProjectId}
+              aiDiff={sidePeek.kind === 'agent_md' ? sidePeek.aiDiff : undefined}
               onDirtyChange={setDocDirty}
               modalHeader={{
                 title: header.title,
@@ -205,15 +223,31 @@ export function SidePeekDrawer() {
             </div>
           </div>
 
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={closeSidePeek}
-            aria-label="关闭侧边抽屉"
-            title="关闭 (ESC)"
-          >
-            <X className="size-4" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {sidePeek.kind === 'ai_diff' && sidePeek.diff.targetView && (
+              <Button
+                variant="outline"
+                size="xxs"
+                data-testid="ai-diff-open-view-btn"
+                onClick={() => {
+                  setActiveView(sidePeek.diff.targetView!);
+                  closeSidePeek();
+                }}
+              >
+                <ExternalLink className="size-3" />
+                <span>前往{VIEW_LABEL[sidePeek.diff.targetView]}</span>
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={closeSidePeek}
+              aria-label="关闭侧边抽屉"
+              title="关闭 (ESC)"
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
         </header>
 
         <div className="min-h-0 flex-1 overflow-auto workbench-scroll">
@@ -231,11 +265,18 @@ export function SidePeekDrawer() {
             <DeliverablePeekPanel
               projectId={selectedProjectId}
               path={sidePeek.path}
+              aiDiff={sidePeek.aiDiff}
             />
           )}
 
           {sidePeek.kind === 'board_item' && (
             <BoardItemPeekPanel itemId={sidePeek.itemId} />
+          )}
+
+          {sidePeek.kind === 'ai_diff' && (
+            <div data-testid="ai-diff-peek-panel" className="p-4">
+              <AiDiffView diff={sidePeek.diff} />
+            </div>
           )}
         </div>
       </aside>
