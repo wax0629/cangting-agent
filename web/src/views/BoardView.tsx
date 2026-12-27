@@ -256,6 +256,12 @@ export function BoardView() {
       e.preventDefault();
       return;
     }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      e.currentTarget.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
     suppressClickRef.current = true;
     dragSourceColumnRef.current = item.column;
     setDraggingItemId(item.id);
@@ -772,8 +778,13 @@ export function BoardView() {
                           className="relative min-w-0 space-y-2 p-3"
                         >
                           <div
+                            data-testid={`quick-actions-${item.id}`}
                             onClick={(e) => e.stopPropagation()}
-                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                            className={cn(
+                              'pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100',
+                              !isDragging &&
+                                'group-hover:pointer-events-auto group-hover:opacity-100'
+                            )}
                           >
                             {item.column === 'blocked' && (
                               <button
@@ -837,6 +848,9 @@ export function BoardView() {
                             onClick={(e) => {
                               e.stopPropagation();
                               if (suppressClickRef.current) return;
+                              if (e.detail > 0) {
+                                e.currentTarget.blur();
+                              }
                               openSidePeek({ kind: 'board_item', itemId: item.id });
                             }}
                             className={cn(

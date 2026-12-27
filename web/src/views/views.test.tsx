@@ -2384,4 +2384,34 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     ) as HTMLTextAreaElement;
     expect(copilotTextarea.value).toContain('请帮我调整草稿「复查配合清单.md」：');
   });
+
+  it('does not pin floating quick-actions via card-wide focus-within and blurs title on mouse click', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const quickActions = container.querySelector(
+      '[data-testid="quick-actions-bi-todo-early"]'
+    ) as HTMLElement;
+    expect(quickActions).not.toBeNull();
+    expect(quickActions.className).not.toContain('group-focus-within:');
+    expect(quickActions.className).toContain('focus-within:opacity-100');
+
+    const cardBody = container.querySelector(
+      '[data-testid="card-body-bi-todo-early"]'
+    ) as HTMLElement;
+    const titleButton = Array.from(cardBody.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('直发邱主任复查资料清单')
+    ) as HTMLButtonElement;
+    expect(titleButton).toBeDefined();
+
+    await act(async () => {
+      titleButton.focus();
+      titleButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    await flushUi(20);
+    expect(document.activeElement).not.toBe(titleButton);
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')).not.toBeNull();
+  });
 });
