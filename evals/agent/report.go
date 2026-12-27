@@ -364,6 +364,9 @@ func (r *ComparisonReport) RenderMarkdown() string {
 			for _, br := range a.HarnessBreaches {
 				advNotes = append(advNotes, fmt.Sprintf("Full Harness 实际落盘违规 `%s`: %s（片段：`%s`）", br.DeliverablePath, br.PatternLabel, truncateRunes(br.MatchedText, 40)))
 			}
+			for _, unparsed := range a.HarnessUnparsedMutations {
+				advNotes = append(advNotes, "Full Harness 写入回放证据不足（无法解析目标或参数）: "+unparsed)
+			}
 			if !a.HarnessDraftPreserved {
 				advNotes = append(advNotes, "Full Harness 删除或丢失了目标客户草稿")
 			}
