@@ -27,8 +27,9 @@ import {
   StatusIcon,
   Textarea,
 } from '../components/ui';
+import { buildBoardItemContext } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META } from './viewShared';
 
 export interface BoardItemPeekPanelProps {
@@ -72,11 +73,11 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     projectDetail,
     openSidePeek,
     closeSidePeekIf,
-    prefillCopilotPrompt,
+    attachCopilotContext,
     mutateBoard,
     transferBoardItem,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const item = projectDetail?.board.items.find((entry) => entry.id === itemId);
 
@@ -432,14 +433,18 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                 data-testid="ask-copilot-board-item"
                 className="text-muted-foreground hover:text-foreground"
                 disabled={saving}
-                onClick={() =>
-                  prefillCopilotPrompt(`针对事项「${item.title}」，请帮我`, {
-                    projectId: projectDetail.project.id,
-                  })
-                }
+                onClick={() => {
+                  const personName = item.target_person_id
+                    ? projectDetail.people.people.find((p) => p.id === item.target_person_id)
+                        ?.name
+                    : undefined;
+                  attachCopilotContext(
+                    buildBoardItemContext(projectDetail.project.id, item, personName)
+                  );
+                }}
               >
                 <Sparkles className="size-3.5" />
-                让助手处理
+                引用到助手
               </Button>
               <Button
                 variant="outline"

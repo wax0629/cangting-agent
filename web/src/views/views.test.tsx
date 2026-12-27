@@ -2310,13 +2310,109 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     expect(putCountAfter).toBe(putCountBefore);
   });
 
-  it('prefills and opens right Copilot panel from BoardItemPeek, DeliverableAuditEditor, PeopleView, and ProjectCardView', async () => {
+  it('attaches structured context chips from views and supports dragging board cards directly onto right Copilot panel', async () => {
+    let submittedPrompt = '';
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/projects/CT-26114/runs' && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { prompt?: string };
+        submittedPrompt = parsed.prompt ?? '';
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              run_id: 'run-ctx-1',
+              session_id: 'sess-1',
+              status: 'running',
+            }),
+            { status: 202, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return baseImpl(input, init);
+    });
+
     await act(async () => {
       root.render(<App />);
     });
     await flushUi(40);
 
-    // Collapse Copilot panel first to confirm reverse action re-opens it automatically.
+    // 1. Drag a board card directly onto the right Copilot panel (provides context without mutating board)
+    const boardCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const copilotPanel = container.querySelector('[data-testid="copilot-panel"]')!;
+    const store = new Map<string, string>();
+    const dt = {
+      effectAllowed: 'all',
+      dropEffect: 'none',
+      get types() {
+        return Array.from(store.keys());
+      },
+      setData(type: string, val: string) {
+        store.set(type, val);
+      },
+      getData(type: string) {
+        return store.get(type) ?? '';
+      },
+    };
+    const fireDrag = (target: Element, type: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      target.dispatchEvent(ev);
+    };
+
+    const putCountBefore = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+
+    await act(async () => {
+      fireDrag(boardCard, 'dragstart');
+      fireDrag(copilotPanel, 'dragover');
+    });
+    expect(container.querySelector('[data-testid="copilot-drop-overlay"]')).not.toBeNull();
+
+    await act(async () => {
+      fireDrag(copilotPanel, 'drop');
+      fireDrag(boardCard, 'dragend');
+    });
+    await flushUi(20);
+
+    expect(container.querySelector('[data-testid="copilot-drop-overlay"]')).toBeNull();
+    const putCountAfter = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    expect(putCountAfter).toBe(putCountBefore);
+
+    const chips = container.querySelectorAll('[data-testid="copilot-context-chip"]');
+    expect(chips.length).toBe(1);
+    expect(chips[0]?.textContent).toContain('核实进水口真实水深');
+
+    // Textarea stays clean/empty (no prescribed boilerplate prompt)
+    const copilotTextarea = container.querySelector(
+      '[data-testid="copilot-panel"] textarea'
+    ) as HTMLTextAreaElement;
+    expect(copilotTextarea.value).toBe('');
+
+    // User types their own request and sends -> context is composed into submitted prompt and cleared afterward
+    await act(async () => {
+      setInputValue(copilotTextarea, '帮我核对下吕师傅说过什么');
+    });
+    const sendBtn = container.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi(30);
+    expect(submittedPrompt).toContain('【引用上下文】');
+    expect(submittedPrompt).toContain('[看板事项] 核实进水口真实水深');
+    expect(submittedPrompt).toContain('用户要求：帮我核对下吕师傅说过什么');
+    expect(container.querySelectorAll('[data-testid="copilot-context-chip"]').length).toBe(0);
+
+    // 2. Collapse Copilot panel, then attach context from BoardItemPeek / ProjectCard / People / Docs
     const toggleCopilotBtn = container.querySelector(
       'button[aria-label="收起 AI 助手"]'
     ) as HTMLButtonElement;
@@ -2326,7 +2422,6 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     await flushUi(20);
     expect(container.querySelector('[data-testid="copilot-panel"]')).toBeNull();
 
-    // 1. From BoardItemPeekPanel
     const cardBody = container.querySelector(
       '[data-testid="card-body-bi-blocked"]'
     ) as HTMLElement;
@@ -2334,55 +2429,54 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
       cardBody.click();
     });
     await flushUi(20);
-    const askFromBoard = container.querySelector(
-      '[data-testid="ask-copilot-board-item"]'
-    ) as HTMLButtonElement;
     await act(async () => {
-      askFromBoard.click();
+      (
+        container.querySelector('[data-testid="ask-copilot-board-item"]') as HTMLButtonElement
+      ).click();
     });
     await flushUi(20);
-    let copilotTextarea = container.querySelector(
-      '[data-testid="copilot-panel"] textarea'
-    ) as HTMLTextAreaElement;
-    expect(copilotTextarea).not.toBeNull();
-    expect(copilotTextarea.value).toBe('针对事项「核实进水口真实水深」，请帮我');
+    expect(container.querySelector('[data-testid="copilot-panel"]')).not.toBeNull();
 
-    // 2. From ProjectCardView (card_update & conflict)
     await clickNavTab(container, '项目卡');
-    const askFromUpdate = container.querySelector(
-      '[data-testid="ask-copilot-update-cu-budget"]'
-    ) as HTMLButtonElement;
     await act(async () => {
-      askFromUpdate.click();
+      (
+        container.querySelector('[data-testid="ask-copilot-update-cu-budget"]') as HTMLButtonElement
+      ).click();
     });
     await flushUi(20);
-    expect(copilotTextarea.value).toContain('针对项目卡「');
 
-    // 3. From PeopleView
     await clickNavTab(container, '人物');
-    const askFromPerson = container.querySelector(
-      '[data-testid="ask-copilot-person"]'
-    ) as HTMLButtonElement;
     await act(async () => {
-      askFromPerson.click();
+      (container.querySelector('[data-testid="ask-copilot-person"]') as HTMLButtonElement).click();
     });
     await flushUi(20);
-    expect(copilotTextarea.value).toBe('关于「邱主任」的沟通，请帮我');
 
-    // 4. From DocsView (DeliverableAuditEditor)
     await clickNavTab(container, '资料');
     await flushUi(30);
-    const askFromDeliv = container.querySelector(
-      '[data-testid="ask-copilot-deliverable"]'
-    ) as HTMLButtonElement;
     await act(async () => {
-      askFromDeliv.click();
+      (
+        container.querySelector('[data-testid="ask-copilot-deliverable"]') as HTMLButtonElement
+      ).click();
     });
     await flushUi(20);
-    copilotTextarea = container.querySelector(
-      '[data-testid="copilot-panel"] textarea'
-    ) as HTMLTextAreaElement;
-    expect(copilotTextarea.value).toContain('请帮我调整草稿「复查配合清单.md」：');
+
+    const attachedList = Array.from(
+      container.querySelectorAll('[data-testid="copilot-context-chip"]')
+    ).map((el) => el.textContent ?? '');
+    expect(attachedList.length).toBe(4);
+    expect(attachedList.some((t) => t.includes('核实进水口真实水深'))).toBe(true);
+    expect(attachedList.some((t) => t.includes('邱主任'))).toBe(true);
+    expect(attachedList.some((t) => t.includes('复查配合清单.md'))).toBe(true);
+
+    // Remove one chip cleanly
+    const removePersonBtn = container.querySelector(
+      '[data-testid="remove-copilot-context-person:person-qiu"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      removePersonBtn.click();
+    });
+    await flushUi(10);
+    expect(container.querySelectorAll('[data-testid="copilot-context-chip"]').length).toBe(3);
   });
 
   it('does not pin floating quick-actions via card-wide focus-within and blurs title on mouse click', async () => {

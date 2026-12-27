@@ -1,8 +1,13 @@
 import * as React from 'react';
-import { Bot, Loader2 } from 'lucide-react';
+import { Bot, CheckSquare, Loader2 } from 'lucide-react';
 import { isApiError } from '../api/client';
 import type { SseConnectionStatus } from '../api/sse';
 import { Badge, Banner } from '../components/ui';
+import {
+  BOARD_DRAG_MIME,
+  buildBoardItemContext,
+  composePromptWithContexts,
+} from '../lib/copilotContext';
 import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
 import { Composer } from './Composer';
 import { MessageList, describeCopilotError } from './MessageList';
@@ -46,7 +51,7 @@ function renderSseStatus(status: SseConnectionStatus): {
 /**
  * Right-column persistent AI Sales Copilot panel:
  * streaming timeline, collapsible workspace tool trace with firewall interception highlights,
- * quick business prompt capsules, and run abort control.
+ * drag-and-drop board card context attachment, quick prompts, and run abort control.
  */
 export function CopilotPanel() {
   const {
@@ -67,12 +72,21 @@ export function CopilotPanel() {
     navigateToPerson,
     copilotDraftPrefill,
     consumeCopilotDraftPrefill,
+    copilotContexts,
+    copilotFocusSeq,
+    attachCopilotContext,
+    removeCopilotContext,
+    clearCopilotContexts,
+    activeDragBoardItemId,
+    setActiveDragBoardItemId,
     pushToast,
   } = useWorkbench();
 
   const [input, setInput] = React.useState('');
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const lastPrefillSeqRef = React.useRef(0);
+  const lastFocusSeqRef = React.useRef(0);
+  const [boardDragOver, setBoardDragOver] = React.useState(false);
   const [sendingProjects, setSendingProjects] = React.useState<ReadonlySet<string>>(
     () => new Set()
   );
@@ -88,6 +102,14 @@ export function CopilotPanel() {
   const activeProjectId = projectDetail?.project.id ?? selectedProjectId;
   const activeProjectIdRef = React.useRef(selectedProjectId);
   activeProjectIdRef.current = selectedProjectId;
+
+  const activeContexts = React.useMemo(
+    () =>
+      activeProjectId
+        ? copilotContexts.filter((ctx) => ctx.projectId === activeProjectId)
+        : [],
+    [activeProjectId, copilotContexts]
+  );
 
   const session = projectDetail?.session ?? null;
   const sessionId = session?.session_id ?? null;
@@ -114,8 +136,23 @@ export function CopilotPanel() {
     return buildExistingDocPaths(projectDetail, mergedSessionActions, contextMap);
   }, [mergedSessionActions, projectDetail, session?.messages, streamingDrafts]);
 
-  // Clear unsent draft and transient error only on project switch, explicit workspace reset,
-  // or a replaced persistent session ID (e.g. remote reset)—never on routine SSE resync_required.
+  const focusComposerTextarea = React.useCallback(() => {
+    const doFocus = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange?.(len, len);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(doFocus);
+    } else {
+      doFocus();
+    }
+  }, []);
+
+  // Clear unsent draft, attached contexts, and transient error only on project switch,
+  // explicit workspace reset, or a replaced persistent session ID—never on routine SSE resync_required.
   const prevProjectIdRef = React.useRef<string | null>(selectedProjectId);
   const prevExplicitResetRef = React.useRef(explicitResetVersion);
   const prevSessionIdentityRef = React.useRef<{
@@ -138,6 +175,12 @@ export function CopilotPanel() {
     if (projectChanged || explicitReset || sameProjectSessionReplaced) {
       setPanelError(null);
       setInput('');
+      setBoardDragOver(false);
+      if (explicitReset) {
+        clearCopilotContexts();
+      } else if (sameProjectSessionReplaced && selectedProjectId) {
+        clearCopilotContexts(selectedProjectId);
+      }
     }
 
     prevProjectIdRef.current = selectedProjectId;
@@ -147,7 +190,7 @@ export function CopilotPanel() {
     } else if (sessionId !== null) {
       prevSessionIdentityRef.current = { projectId: selectedProjectId, sessionId };
     }
-  }, [explicitResetVersion, selectedProjectId, sessionId]);
+  }, [clearCopilotContexts, explicitResetVersion, selectedProjectId, sessionId]);
 
   React.useEffect(() => {
     if (!copilotDraftPrefill) return;
@@ -156,22 +199,89 @@ export function CopilotPanel() {
     lastPrefillSeqRef.current = copilotDraftPrefill.seq;
     setInput(copilotDraftPrefill.text);
     consumeCopilotDraftPrefill(copilotDraftPrefill.seq);
-    const focusTextarea = () => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      const len = el.value.length;
-      el.setSelectionRange?.(len, len);
-    };
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(focusTextarea);
-    } else {
-      focusTextarea();
-    }
-  }, [copilotDraftPrefill, activeProjectId, consumeCopilotDraftPrefill]);
+    focusComposerTextarea();
+  }, [copilotDraftPrefill, activeProjectId, consumeCopilotDraftPrefill, focusComposerTextarea]);
+
+  React.useEffect(() => {
+    if (copilotFocusSeq === 0 || copilotFocusSeq === lastFocusSeqRef.current) return;
+    lastFocusSeqRef.current = copilotFocusSeq;
+    focusComposerTextarea();
+  }, [copilotFocusSeq, focusComposerTextarea]);
+
+  React.useEffect(() => {
+    if (!boardDragOver) return;
+    const clearOver = () => setBoardDragOver(false);
+    window.addEventListener('dragend', clearOver);
+    return () => window.removeEventListener('dragend', clearOver);
+  }, [boardDragOver]);
+
+  const hasBoardDragPayload = React.useCallback(
+    (dataTransfer: DataTransfer | null | undefined): boolean => {
+      if (activeDragBoardItemId) return true;
+      const types = Array.from(dataTransfer?.types ?? []);
+      return types.includes(BOARD_DRAG_MIME);
+    },
+    [activeDragBoardItemId]
+  );
+
+  const handlePanelDragOver = React.useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!projectDetail || !hasBoardDragPayload(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+      if (!boardDragOver) {
+        setBoardDragOver(true);
+      }
+    },
+    [boardDragOver, hasBoardDragPayload, projectDetail]
+  );
+
+  const handlePanelDragLeave = React.useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setBoardDragOver(false);
+      }
+    },
+    []
+  );
+
+  const handlePanelDrop = React.useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!projectDetail || !hasBoardDragPayload(e.dataTransfer)) return;
+      e.preventDefault();
+      setBoardDragOver(false);
+      const itemId =
+        e.dataTransfer?.getData(BOARD_DRAG_MIME) ||
+        activeDragBoardItemId ||
+        '';
+      setActiveDragBoardItemId(null);
+      if (!itemId) return;
+      const boardItem = projectDetail.board.items.find((entry) => entry.id === itemId);
+      if (!boardItem) return;
+      const personName = boardItem.target_person_id
+        ? projectDetail.people.people.find((p) => p.id === boardItem.target_person_id)?.name
+        : undefined;
+      attachCopilotContext(
+        buildBoardItemContext(projectDetail.project.id, boardItem, personName),
+        { openPanel: true }
+      );
+    },
+    [
+      activeDragBoardItemId,
+      attachCopilotContext,
+      hasBoardDragPayload,
+      projectDetail,
+      setActiveDragBoardItemId,
+    ]
+  );
 
   const handleSend = React.useCallback(
-    async (rawPrompt: string, options?: { clearInput?: boolean }) => {
+    async (
+      rawPrompt: string,
+      options?: { clearInput?: boolean; attachContexts?: boolean }
+    ) => {
       const trimmed = rawPrompt.trim();
       if (!trimmed || !projectDetail || projectDetail.session?.status === 'running') return;
 
@@ -180,15 +290,22 @@ export function CopilotPanel() {
         return;
       }
 
+      const contextsToAttach =
+        options?.attachContexts !== false ? activeContexts : [];
+      const finalPrompt = composePromptWithContexts(trimmed, contextsToAttach);
+
       sendingProjectsRef.current.add(originatingProjectId);
       setSendingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, true));
       setPanelError(null);
       setScrollToBottomSignal((n) => n + 1);
 
       try {
-        await submitPrompt(trimmed, { projectId: originatingProjectId });
+        await submitPrompt(finalPrompt, { projectId: originatingProjectId });
         if (options?.clearInput && activeProjectIdRef.current === originatingProjectId) {
           setInput('');
+        }
+        if (contextsToAttach.length > 0) {
+          clearCopilotContexts(originatingProjectId);
         }
       } catch (err) {
         const code = isApiError(err) ? err.code : undefined;
@@ -209,7 +326,7 @@ export function CopilotPanel() {
         setSendingProjects((prev) => updateProjectIdSet(prev, originatingProjectId, false));
       }
     },
-    [projectDetail, pushToast, submitPrompt]
+    [activeContexts, clearCopilotContexts, projectDetail, pushToast, submitPrompt]
   );
 
   const handleAbort = React.useCallback(async () => {
@@ -247,7 +364,14 @@ export function CopilotPanel() {
   }, [abortRun, projectDetail, pushToast]);
 
   return (
-    <div data-testid="copilot-panel" className="flex h-full flex-col bg-white">
+    <div
+      data-testid="copilot-panel"
+      data-drag-over={boardDragOver ? 'true' : undefined}
+      onDragOver={handlePanelDragOver}
+      onDragLeave={handlePanelDragLeave}
+      onDrop={handlePanelDrop}
+      className="relative flex h-full flex-col bg-white"
+    >
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-4">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/80">
@@ -333,6 +457,8 @@ export function CopilotPanel() {
       <Composer
         input={input}
         textareaRef={textareaRef}
+        attachedContexts={activeContexts}
+        onRemoveContext={removeCopilotContext}
         onInputChange={setInput}
         onSend={handleSend}
         onAbort={handleAbort}
@@ -345,6 +471,23 @@ export function CopilotPanel() {
         aborting={aborting}
         disabled={!projectDetail}
       />
+
+      {boardDragOver && (
+        <div
+          data-testid="copilot-drop-overlay"
+          className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-foreground/30 bg-white/88 backdrop-blur-[2px]"
+        >
+          <div className="flex flex-col items-center gap-1.5 rounded-lg border border-border/80 bg-white px-4 py-3 text-center shadow-sm">
+            <CheckSquare className="size-4 text-emerald-600" />
+            <p className="text-xs font-medium text-foreground">
+              松开即可引用该事项为对话上下文
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              拖入后可自由输入你想让助手做的事情
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

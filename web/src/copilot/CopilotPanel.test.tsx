@@ -1907,4 +1907,39 @@ describe('CopilotPanel integration', () => {
       document.querySelector('[data-testid="doc-modal-dialog"]')?.getAttribute('data-peek-kind')
     ).toBe('company_manual');
   });
+
+  it('renders structured context tags cleanly above user message bubble when prompt carries attached context', async () => {
+    detailPayload = makeProjectDetail({
+      messages: [
+        {
+          id: 'm-u-ctx',
+          seq: 1,
+          run_id: 'run-ctx',
+          step_no: 0,
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '【引用上下文】\n- [看板事项] 核实进水口真实水深（待核实卡点 · 关联人物：吕师傅）\n\n用户要求：帮我核对一下录音里吕师傅的原话',
+            },
+          ],
+          created_at: '2026-04-10T10:05:00Z',
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const userMsg = container.querySelector('[data-testid="copilot-user-message"]')!;
+    expect(userMsg).not.toBeNull();
+    const ctxTags = userMsg.querySelectorAll('[data-testid="copilot-user-context-tag"]');
+    expect(ctxTags.length).toBe(1);
+    expect(ctxTags[0]?.textContent).toContain('看板事项');
+    expect(ctxTags[0]?.textContent).toContain('核实进水口真实水深');
+    expect(userMsg.textContent).toContain('帮我核对一下录音里吕师傅的原话');
+    expect(userMsg.textContent).not.toContain('【引用上下文】');
+  });
 });

@@ -40,8 +40,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { buildDeliverableContext } from '../lib/copilotContext';
 import { cn, formatTimestamp, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 
 export const BOARD_COLUMN_META: Record<
   BoardColumn,
@@ -242,7 +243,7 @@ export function EvidenceTriggerList({
   compact?: boolean;
   className?: string;
 }) {
-  const { openSidePeek } = useWorkbench();
+  const { openSidePeek } = useWorkbenchCore();
   if (!evidence || evidence.length === 0) return null;
 
   return (
@@ -305,9 +306,9 @@ export function DeliverableAuditEditor({
     saveProjectDoc,
     deleteProjectDoc,
     reviewDeliverable,
-    prefillCopilotPrompt,
+    attachCopilotContext,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
@@ -688,13 +689,13 @@ export function DeliverableAuditEditor({
               className="text-muted-foreground hover:text-foreground"
               disabled={saving || reviewing || deleting}
               onClick={() =>
-                prefillCopilotPrompt(`请帮我调整草稿「${pathBasename(path)}」：`, {
-                  projectId,
-                })
+                attachCopilotContext(
+                  buildDeliverableContext(projectId, path, audit ?? undefined)
+                )
               }
             >
               <Sparkles className="size-3.5" />
-              让助手处理
+              引用到助手
             </Button>
 
             {allowDelete && !confirmDelete && (

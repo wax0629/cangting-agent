@@ -27,6 +27,7 @@ import type {
   SessionRunView,
 } from '../api/types';
 import { Badge, Banner } from '../components/ui';
+import { parsePromptWithContexts } from '../lib/copilotContext';
 import { cn, formatTimestamp } from '../lib/utils';
 import type { SidePeekTarget, WorkbenchView } from '../store/WorkbenchContext';
 import { ActionTrace } from './ActionTrace';
@@ -60,7 +61,7 @@ const LazyMarkdownRenderer = React.lazy(
  * Streaming-safe GFM Markdown renderer with optional real-entity inline navigation
  * (never alters links, fenced code blocks, or injects raw HTML).
  */
-function CopilotMarkdown({
+const CopilotMarkdown = React.memo(function CopilotMarkdown({
   content,
   className,
   entityMatcher,
@@ -132,7 +133,7 @@ function CopilotMarkdown({
       </React.Suspense>
     </div>
   );
-}
+});
 
 interface ThinkingBlockProps {
   content: string;
@@ -816,9 +817,22 @@ export function MessageList({
     return keys;
   }, [actions]);
 
+  const entitySignature = React.useMemo(() => {
+    if (!projectDetail) return '';
+    const delivs = projectDetail.deliverables.map((d) => d.rel_path).join('|');
+    const sources = projectDetail.sources.map((s) => s.rel_path).join('|');
+    const people = projectDetail.people.people
+      .map((p) => `${p.id}:${p.name}`)
+      .join('|');
+    return `${projectDetail.project.id}::${delivs}::${sources}::${people}`;
+  }, [projectDetail]);
+
+  const latestDetailForMatcherRef = React.useRef(projectDetail);
+  latestDetailForMatcherRef.current = projectDetail;
+
   const entityMatcher = React.useMemo(
-    () => buildEntityMatcher(projectDetail),
-    [projectDetail]
+    () => buildEntityMatcher(entitySignature ? latestDetailForMatcherRef.current : null),
+    [entitySignature]
   );
 
   const handleNavAction = React.useCallback(
@@ -1206,14 +1220,32 @@ export function MessageList({
             <>
               {timelineItems.map((item, idx) => {
                 if (item.kind === 'user') {
+                  const parsed = parsePromptWithContexts(item.text);
                   return (
                     <div
                       key={item.id}
                       data-testid="copilot-user-message"
                       className="flex flex-col items-end gap-1"
                     >
+                      {parsed && (
+                        <div className="flex max-w-[88%] flex-wrap justify-end gap-1">
+                          {parsed.contexts.map((ctx, cIdx) => (
+                            <span
+                              key={`${item.id}-ctx-${cIdx}`}
+                              data-testid="copilot-user-context-tag"
+                              title={ctx.fullLine}
+                              className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/80 bg-muted/50 px-2 py-0.5 text-[10.5px] text-muted-foreground"
+                            >
+                              <span className="shrink-0 font-medium text-foreground/70">
+                                {ctx.kindLabel}
+                              </span>
+                              <span className="truncate">{ctx.label}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div className="max-w-[88%] rounded-2xl bg-accent px-3 py-1.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">
-                        {item.text}
+                        {parsed ? parsed.userText : item.text}
                       </div>
                       {item.createdAt && (
                         <span className="px-1 text-[10px] text-muted-foreground/80 tabular-nums">

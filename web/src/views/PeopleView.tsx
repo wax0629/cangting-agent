@@ -41,8 +41,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { buildPersonContext } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
-import { useWorkbench } from '../store/WorkbenchContext';
+import { useWorkbenchCore } from '../store/WorkbenchContext';
 import {
   EvidenceTriggerList,
   PERSON_ROLE_META,
@@ -151,10 +152,10 @@ export function PeopleView() {
     openSidePeek,
     focusedPersonId,
     focusedPersonSeq,
-    prefillCopilotPrompt,
+    attachCopilotContext,
     mutatePeople,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [directoryCollapsed, setDirectoryCollapsed] = React.useState<boolean>(() =>
     readStoredCollapse(PEOPLE_DIR_COLLAPSED_KEY)
@@ -792,13 +793,13 @@ export function PeopleView() {
                     data-testid="ask-copilot-person"
                     className="text-muted-foreground hover:text-foreground"
                     onClick={() =>
-                      prefillCopilotPrompt(`关于「${activePerson.name}」的沟通，请帮我`, {
-                        projectId: projectDetail.project.id,
-                      })
+                      attachCopilotContext(
+                        buildPersonContext(projectDetail.project.id, activePerson)
+                      )
                     }
                   >
                     <Sparkles className="size-3.5" />
-                    让助手处理
+                    引用到助手
                   </Button>
                   <Button
                     variant="outline"

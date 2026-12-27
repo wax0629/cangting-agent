@@ -38,8 +38,9 @@ import {
   Select,
   Textarea,
 } from '../components/ui';
+import { buildCardUpdateContext, buildConflictContext } from '../lib/copilotContext';
 import { cn } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import {
   EvidenceTriggerList,
   PERSON_ROLE_META,
@@ -75,9 +76,9 @@ export function ProjectCardView() {
     patchProject,
     mutateProject,
     decideCardUpdate,
-    prefillCopilotPrompt,
+    attachCopilotContext,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [updateFilter, setUpdateFilter] = React.useState<'all' | 'pending'>('all');
   const [decidingId, setDecidingId] = React.useState<string | null>(null);
@@ -543,14 +544,13 @@ export function ProjectCardView() {
                         data-testid={`ask-copilot-update-${cu.id}`}
                         className="text-muted-foreground hover:text-foreground"
                         onClick={() =>
-                          prefillCopilotPrompt(
-                            `针对项目卡「${cu.field}」的变更，请帮我`,
-                            { projectId: project.id }
+                          attachCopilotContext(
+                            buildCardUpdateContext(project.id, cu, cu.field)
                           )
                         }
                       >
                         <Sparkles className="size-3" />
-                        让助手处理
+                        引用到助手
                       </Button>
                       {cu.status === 'pending' && (
                         <>
@@ -1137,14 +1137,13 @@ export function ProjectCardView() {
                       data-testid={`ask-copilot-conflict-${conflict.id}`}
                       className="text-muted-foreground hover:text-foreground"
                       onClick={() =>
-                        prefillCopilotPrompt(
-                          `针对口径分歧「${conflict.topic}」，请帮我`,
-                          { projectId: project.id }
+                        attachCopilotContext(
+                          buildConflictContext(project.id, conflict)
                         )
                       }
                     >
                       <Sparkles className="size-3" />
-                      让助手处理
+                      引用到助手
                     </Button>
                     <Button
                       variant="ghost"

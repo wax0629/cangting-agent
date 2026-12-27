@@ -37,12 +37,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { BOARD_DRAG_MIME } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
 
 const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
-const BOARD_DRAG_MIME = 'application/x-cangting-board-item';
 
 const COLUMN_DROP_HINT: Record<BoardColumn, string> = {
   blocked: '松开移入「待核实卡点」',
@@ -154,8 +154,9 @@ export function BoardView() {
     openSidePeek,
     mutateBoard,
     transferBoardItem,
+    setActiveDragBoardItemId,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [personFilter, setPersonFilter] = React.useState<string>('all');
   const [busyItemIds, setBusyItemIds] = React.useState<Set<string>>(() => new Set());
@@ -250,6 +251,7 @@ export function BoardView() {
     setDraggingItemId(null);
     setDragOverColumn(null);
     dragSourceColumnRef.current = null;
+    setActiveDragBoardItemId(null);
   };
 
   const releaseClickSuppressionSoon = () => {
@@ -276,8 +278,9 @@ export function BoardView() {
     suppressClickRef.current = true;
     dragSourceColumnRef.current = item.column;
     setDraggingItemId(item.id);
+    setActiveDragBoardItemId(item.id);
     if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.effectAllowed = 'copyMove';
       e.dataTransfer.setData(BOARD_DRAG_MIME, item.id);
       e.dataTransfer.setData('text/plain', item.id);
     }

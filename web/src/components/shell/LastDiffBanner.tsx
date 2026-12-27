@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { BoardColumn, ProjectDiff } from '../../api/types';
 import { formatTimestamp, pathBasename } from '../../lib/utils';
-import { useWorkbench } from '../../store/WorkbenchContext';
+import { useWorkbenchCore } from '../../store/WorkbenchContext';
 import { Badge } from '../ui/badge';
 
 const columnLabel: Record<BoardColumn | '', string> = {
@@ -38,7 +38,7 @@ export function hasProjectDiffChanges(diff: ProjectDiff | null | undefined): dif
  * reports workspace updates from the most recent Agent sync run.
  */
 export function LastDiffBanner() {
-  const { projectDetail, openSidePeek, setActiveView } = useWorkbench();
+  const { projectDetail, openSidePeek, setActiveView } = useWorkbenchCore();
   const [expanded, setExpanded] = React.useState(false);
 
   const projectId = projectDetail?.project.id ?? null;

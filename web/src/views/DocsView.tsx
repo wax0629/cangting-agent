@@ -37,7 +37,7 @@ import {
   getFirewallBadgeState,
 } from '../components/ui';
 import { cn, formatFileSize, formatTimestamp, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { DeliverableAuditEditor, describeApiConflict } from './viewShared';
 
 interface SelectedDoc {
@@ -78,7 +78,7 @@ interface SourceDocEditorProps {
 
 function SourceDocEditor({ projectId, path, entry, onDeleted }: SourceDocEditorProps) {
   const { refreshVersion, openSidePeek, saveProjectDoc, deleteProjectDoc, pushToast } =
-    useWorkbench();
+    useWorkbenchCore();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
@@ -436,7 +436,7 @@ export function DocsView() {
     setAddSourceModalOpen,
     saveProjectDoc,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [treeCollapsed, setTreeCollapsed] = React.useState<boolean>(() =>
     readStoredCollapse(DOCS_TREE_COLLAPSED_KEY)

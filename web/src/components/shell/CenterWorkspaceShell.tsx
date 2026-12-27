@@ -7,7 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { ProjectStatus } from '../../api/types';
-import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../../store/WorkbenchContext';
 import { BoardView, DocsView, PeopleView, ProjectCardView } from '../../views';
 import { Badge, Banner, Button, ProjectStatusDot, Tooltip, TooltipContent, TooltipTrigger } from '../ui';
 import { LastDiffBanner } from './LastDiffBanner';
@@ -37,7 +37,7 @@ export function CenterWorkspaceShell() {
     openSidePeek,
     setAddSourceModalOpen,
     refreshCurrentProject,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const project =
     projectDetail && projectDetail.project.id === selectedProjectId

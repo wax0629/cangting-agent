@@ -15,7 +15,7 @@ import {
 import { cn } from '../../lib/utils';
 import {
   formatErrorMessage,
-  useWorkbench,
+  useWorkbenchCore,
   type WorkbenchView,
 } from '../../store/WorkbenchContext';
 import {
@@ -67,7 +67,7 @@ export function LeftSidebar() {
     createProject,
     resetWorkspace,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [resetting, setResetting] = React.useState(false);
 

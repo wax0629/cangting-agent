@@ -3,7 +3,7 @@ import { CopilotPanel } from '../../copilot';
 import {
   MAX_RIGHT_PANEL_WIDTH,
   MIN_RIGHT_PANEL_WIDTH,
-  useWorkbench,
+  useWorkbenchCore,
 } from '../../store/WorkbenchContext';
 import { AddSourceModal } from '../../views';
 import { ToastViewport, TooltipProvider } from '../ui';
@@ -24,7 +24,7 @@ export function WorkbenchLayout() {
     setRightPanelWidth,
     toasts,
     dismissToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [dragging, setDragging] = React.useState(false);
   const dragCleanupRef = React.useRef<(() => void) | null>(null);
