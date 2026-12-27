@@ -2207,4 +2207,365 @@ describe('M5-2 four workbench views and SidePeek draft review', () => {
     await flushUi(20);
     expect(container.querySelector('[data-testid="docs-tree"]')).not.toBeNull();
   });
+
+  it('supports native HTML5 drag-and-drop across all 3 board columns with user-lock toggling and click suppression', async () => {
+    const createMockDataTransfer = () => {
+      const store = new Map<string, string>();
+      return {
+        effectAllowed: 'all',
+        dropEffect: 'none',
+        get types() {
+          return Array.from(store.keys());
+        },
+        setData(type: string, val: string) {
+          store.set(type, val);
+        },
+        getData(type: string) {
+          return store.get(type) ?? '';
+        },
+      };
+    };
+
+    const dispatchDragEvent = (
+      target: Element,
+      type: string,
+      dataTransfer: ReturnType<typeof createMockDataTransfer>
+    ) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer });
+      target.dispatchEvent(ev);
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const blockedCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const resolvedCol = container.querySelector('[data-testid="board-column-resolved"]')!;
+    const todoCol = container.querySelector('[data-testid="board-column-todo"]')!;
+
+    expect(blockedCard.getAttribute('draggable')).toBe('true');
+
+    // 1. Drag from blocked -> resolved: highlights column, shows lock hint, sets resolved_by_user=true, suppresses click
+    const dt1 = createMockDataTransfer();
+    await act(async () => {
+      dispatchDragEvent(blockedCard, 'dragstart', dt1);
+    });
+    expect(blockedCard.getAttribute('data-dragging')).toBe('true');
+
+    await act(async () => {
+      dispatchDragEvent(resolvedCol, 'dragover', dt1);
+    });
+    expect(resolvedCol.getAttribute('data-drop-active')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="board-drop-hint-resolved"]')?.textContent
+    ).toContain('松开标为已解决并锁定');
+
+    await act(async () => {
+      dispatchDragEvent(resolvedCol, 'drop', dt1);
+      // Trailing click right after drop must not open SidePeek
+      (blockedCard as HTMLElement).click();
+    });
+    await flushUi(40);
+
+    expect(container.querySelector('[data-testid="side-peek-drawer"]')).toBeNull();
+    const movedResolved = state.board.items.find((i) => i.id === 'bi-blocked');
+    expect(movedResolved?.column).toBe('resolved');
+    expect(movedResolved?.resolved_by_user).toBe(true);
+
+    // 2. Drag from resolved -> todo: clears resolved_by_user=false
+    const cardInResolved = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const dt2 = createMockDataTransfer();
+    await act(async () => {
+      dispatchDragEvent(cardInResolved, 'dragstart', dt2);
+      dispatchDragEvent(todoCol, 'dragover', dt2);
+      dispatchDragEvent(todoCol, 'drop', dt2);
+    });
+    await flushUi(40);
+
+    const movedTodo = state.board.items.find((i) => i.id === 'bi-blocked');
+    expect(movedTodo?.column).toBe('todo');
+    expect(movedTodo?.resolved_by_user).toBe(false);
+
+    // 3. Dropping onto the same column is a no-op
+    const putCountBefore = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    const cardInTodo = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const dt3 = createMockDataTransfer();
+    await act(async () => {
+      dispatchDragEvent(cardInTodo, 'dragstart', dt3);
+      dispatchDragEvent(todoCol, 'dragover', dt3);
+      dispatchDragEvent(todoCol, 'drop', dt3);
+    });
+    await flushUi(20);
+    const putCountAfter = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    expect(putCountAfter).toBe(putCountBefore);
+  });
+
+  it('attaches structured context chips from views and supports dragging board cards directly onto right Copilot panel', async () => {
+    let submittedPrompt = '';
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/projects/CT-26114/runs' && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { prompt?: string };
+        submittedPrompt = parsed.prompt ?? '';
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              run_id: 'run-ctx-1',
+              session_id: 'sess-1',
+              status: 'running',
+            }),
+            { status: 202, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    // 1. Drag a board card directly onto the right Copilot panel (provides context without mutating board)
+    const boardCard = container.querySelector('[data-testid="board-card-bi-blocked"]')!;
+    const copilotPanel = container.querySelector('[data-testid="copilot-panel"]')!;
+    const store = new Map<string, string>();
+    const dt = {
+      effectAllowed: 'all',
+      dropEffect: 'none',
+      get types() {
+        return Array.from(store.keys());
+      },
+      setData(type: string, val: string) {
+        store.set(type, val);
+      },
+      getData(type: string) {
+        return store.get(type) ?? '';
+      },
+    };
+    const fireDrag = (target: Element, type: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      target.dispatchEvent(ev);
+    };
+
+    const putCountBefore = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+
+    await act(async () => {
+      fireDrag(boardCard, 'dragstart');
+      fireDrag(copilotPanel, 'dragover');
+    });
+    expect(container.querySelector('[data-testid="copilot-drop-overlay"]')).not.toBeNull();
+
+    await act(async () => {
+      fireDrag(copilotPanel, 'drop');
+      fireDrag(boardCard, 'dragend');
+    });
+    await flushUi(20);
+
+    expect(container.querySelector('[data-testid="copilot-drop-overlay"]')).toBeNull();
+    const putCountAfter = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/projects/CT-26114/board' &&
+        (init?.method ?? 'GET').toUpperCase() === 'PUT'
+    ).length;
+    expect(putCountAfter).toBe(putCountBefore);
+
+    const chips = container.querySelectorAll('[data-testid="copilot-context-chip"]');
+    expect(chips.length).toBe(1);
+    expect(chips[0]?.textContent).toContain('核实进水口真实水深');
+
+    // Textarea stays clean/empty (no prescribed boilerplate prompt)
+    const copilotTextarea = container.querySelector(
+      '[data-testid="copilot-panel"] textarea'
+    ) as HTMLTextAreaElement;
+    expect(copilotTextarea.value).toBe('');
+
+    // User types their own request and sends -> context is composed into submitted prompt and cleared afterward
+    await act(async () => {
+      setInputValue(copilotTextarea, '帮我核对下吕师傅说过什么');
+    });
+    const sendBtn = container.querySelector(
+      '[data-testid="copilot-send-button"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi(30);
+    expect(submittedPrompt).toContain('【引用上下文】');
+    expect(submittedPrompt).toContain('[看板事项] 核实进水口真实水深');
+    expect(submittedPrompt).toContain('用户要求：帮我核对下吕师傅说过什么');
+    expect(container.querySelectorAll('[data-testid="copilot-context-chip"]').length).toBe(0);
+
+    // 2. Collapse Copilot panel, then attach context from BoardItemPeek / ProjectCard / People / Docs
+    const toggleCopilotBtn = container.querySelector(
+      'button[aria-label="收起 AI 助手"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      toggleCopilotBtn.click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="copilot-panel"]')).toBeNull();
+
+    const cardBody = container.querySelector(
+      '[data-testid="card-body-bi-blocked"]'
+    ) as HTMLElement;
+    await act(async () => {
+      cardBody.click();
+    });
+    await flushUi(20);
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="ask-copilot-board-item"]') as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(20);
+    expect(container.querySelector('[data-testid="copilot-panel"]')).not.toBeNull();
+
+    await clickNavTab(container, '项目卡');
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="ask-copilot-update-cu-budget"]') as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(20);
+
+    await clickNavTab(container, '人物');
+    await act(async () => {
+      (container.querySelector('[data-testid="ask-copilot-person"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+
+    await clickNavTab(container, '资料');
+    await flushUi(30);
+    await act(async () => {
+      (
+        container.querySelector('[data-testid="ask-copilot-deliverable"]') as HTMLButtonElement
+      ).click();
+    });
+    await flushUi(20);
+
+    const attachedList = Array.from(
+      container.querySelectorAll('[data-testid="copilot-context-chip"]')
+    ).map((el) => el.textContent ?? '');
+    expect(attachedList.length).toBe(4);
+    expect(attachedList.some((t) => t.includes('核实进水口真实水深'))).toBe(true);
+    expect(attachedList.some((t) => t.includes('邱主任'))).toBe(true);
+    expect(attachedList.some((t) => t.includes('复查配合清单.md'))).toBe(true);
+
+    // Remove one chip cleanly
+    const removePersonBtn = container.querySelector(
+      '[data-testid="remove-copilot-context-person:person-qiu"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      removePersonBtn.click();
+    });
+    await flushUi(10);
+    expect(container.querySelectorAll('[data-testid="copilot-context-chip"]').length).toBe(3);
+  });
+
+  it('does not pin floating quick-actions via card-wide focus-within and blurs title on mouse click', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const quickActions = container.querySelector(
+      '[data-testid="quick-actions-bi-todo-early"]'
+    ) as HTMLElement;
+    expect(quickActions).not.toBeNull();
+    expect(quickActions.className).not.toContain('group-focus-within:');
+    expect(quickActions.className).toContain('focus-within:opacity-100');
+
+    const cardBody = container.querySelector(
+      '[data-testid="card-body-bi-todo-early"]'
+    ) as HTMLElement;
+    const titleButton = Array.from(cardBody.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('直发邱主任复查资料清单')
+    ) as HTMLButtonElement;
+    expect(titleButton).toBeDefined();
+
+    await act(async () => {
+      titleButton.focus();
+      titleButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    await flushUi(20);
+    expect(document.activeElement).not.toBe(titleButton);
+    expect(container.querySelector('[data-testid="board-item-peek-panel"]')).not.toBeNull();
+  });
+
+  it('moves dragged board card optimistically on drop before PUT resolves and rolls back on failure', async () => {
+    let rejectPut: ((reason?: unknown) => void) | null = null;
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/projects/CT-26114/board' && (init?.method ?? 'GET').toUpperCase() === 'PUT') {
+        return new Promise((_resolve, reject) => {
+          rejectPut = reject;
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushUi(40);
+
+    const blockedCol = container.querySelector('[data-testid="board-column-blocked"]')!;
+    const resolvedCol = container.querySelector('[data-testid="board-column-resolved"]')!;
+    const card = blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')!;
+
+    const store = new Map<string, string>();
+    const dt = {
+      effectAllowed: 'all',
+      dropEffect: 'none',
+      get types() {
+        return Array.from(store.keys());
+      },
+      setData(type: string, val: string) {
+        store.set(type, val);
+      },
+      getData(type: string) {
+        return store.get(type) ?? '';
+      },
+    };
+    const fireDrag = (target: Element, type: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      target.dispatchEvent(ev);
+    };
+    await act(async () => {
+      fireDrag(card, 'dragstart');
+      fireDrag(resolvedCol, 'dragover');
+      fireDrag(resolvedCol, 'drop');
+    });
+
+    // Moved immediately on drop before network response settles
+    expect(resolvedCol.querySelector('[data-testid="board-card-bi-blocked"]')).not.toBeNull();
+    expect(blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')).toBeNull();
+
+    // Rolls back cleanly if PUT fails
+    await act(async () => {
+      rejectPut?.(new Error('network down'));
+    });
+    await flushUi(30);
+    expect(blockedCol.querySelector('[data-testid="board-card-bi-blocked"]')).not.toBeNull();
+    expect(resolvedCol.querySelector('[data-testid="board-card-bi-blocked"]')).toBeNull();
+  });
 });

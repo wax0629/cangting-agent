@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Eye, Loader2, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { apiClient } from '../../api/client';
-import { formatErrorMessage, useWorkbench } from '../../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../../store/WorkbenchContext';
 import { humanizeBusinessText } from '../../views/viewShared';
 import { Button } from '../ui/button';
 import { DialogDescription, DialogTitle } from '../ui/dialog';
@@ -38,7 +38,7 @@ export function MarkdownDocPeek({
     workspaceResetVersion,
     saveProjectDoc,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');

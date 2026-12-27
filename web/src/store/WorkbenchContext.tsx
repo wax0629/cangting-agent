@@ -34,6 +34,7 @@ import type {
   TransferBoardItemResponse,
 } from '../api/types';
 import type { FeedbackTone, ToastMessage } from '../components/ui/toast';
+import type { CopilotContextItem } from '../lib/copilotContext';
 
 export type WorkbenchView = 'board' | 'card' | 'people' | 'docs';
 
@@ -54,7 +55,19 @@ export interface LiveActionOverlay {
   data: ActionEventData;
 }
 
-export interface WorkbenchContextValue {
+export interface CopilotDraftPrefill {
+  projectId: string;
+  text: string;
+  seq: number;
+}
+
+export interface CopilotLiveContextValue {
+  sseStatus: SseConnectionStatus;
+  streamingDrafts: StreamDraft[];
+  mergedSessionActions: SessionActionView[];
+}
+
+export interface WorkbenchCoreContextValue {
   projects: ProjectSummary[];
   projectsLoading: boolean;
   projectsError: ApiError | Error | null;
@@ -74,6 +87,22 @@ export interface WorkbenchContextValue {
 
   activeView: WorkbenchView;
   setActiveView: (view: WorkbenchView) => void;
+  focusedPersonId: string | null;
+  focusedPersonSeq: number;
+  navigateToPerson: (personId: string) => void;
+  copilotDraftPrefill: CopilotDraftPrefill | null;
+  prefillCopilotPrompt: (prompt: string, options?: { projectId?: string }) => void;
+  consumeCopilotDraftPrefill: (seq: number) => void;
+  copilotContexts: CopilotContextItem[];
+  copilotFocusSeq: number;
+  attachCopilotContext: (
+    item: CopilotContextItem,
+    options?: { openPanel?: boolean }
+  ) => void;
+  removeCopilotContext: (key: string) => void;
+  clearCopilotContexts: (projectId?: string) => void;
+  activeDragBoardItemId: string | null;
+  setActiveDragBoardItemId: (itemId: string | null) => void;
   leftSidebarCollapsed: boolean;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
   toggleLeftSidebar: () => void;
@@ -103,9 +132,6 @@ export interface WorkbenchContextValue {
   firewallModel: string;
   modelsLoading: boolean;
   modelsError: ApiError | Error | null;
-  sseStatus: SseConnectionStatus;
-  streamingDrafts: StreamDraft[];
-  mergedSessionActions: SessionActionView[];
   setSessionModel: (modelRef: string) => Promise<SetSessionModelResponse>;
   submitPrompt: (
     prompt: string,
@@ -171,13 +197,16 @@ export interface WorkbenchContextValue {
   dismissToast: (id: string) => void;
 }
 
+export type WorkbenchContextValue = WorkbenchCoreContextValue & CopilotLiveContextValue;
+
 const DEFAULT_RIGHT_PANEL_WIDTH = 380;
 export const MIN_RIGHT_PANEL_WIDTH = 310;
 export const MAX_RIGHT_PANEL_WIDTH = 560;
 const SILENT_REFRESH_DEBOUNCE_MS = 160;
 const TOAST_AUTO_DISMISS_MS = 4500;
 
-const WorkbenchContext = React.createContext<WorkbenchContextValue | null>(null);
+const WorkbenchCoreContext = React.createContext<WorkbenchCoreContextValue | null>(null);
+const CopilotLiveContext = React.createContext<CopilotLiveContextValue | null>(null);
 
 function normalizeProjectDetail(raw: ProjectDetailResponse): ProjectDetailResponse {
   return {
@@ -236,9 +265,46 @@ function upsertProjectSummary(
   if (idx < 0) {
     return [...list, summary].sort(compareProjectIDDesc);
   }
+  const existing = list[idx];
+  if (
+    existing.name === summary.name &&
+    existing.client_org === summary.client_org &&
+    existing.partner_org === summary.partner_org &&
+    existing.status === summary.status &&
+    existing.stage === summary.stage &&
+    existing.summary === summary.summary
+  ) {
+    return list;
+  }
   const next = list.slice();
   next[idx] = summary;
   return next;
+}
+
+function reuseEqualSlice<T>(prev: T, next: T): T {
+  if (prev === next) return prev;
+  try {
+    return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+  } catch {
+    return next;
+  }
+}
+
+function preserveUnchangedDetailSlices(
+  prev: ProjectDetailResponse | null,
+  next: ProjectDetailResponse
+): ProjectDetailResponse {
+  if (!prev || prev.project.id !== next.project.id) return next;
+  return {
+    ...next,
+    project: reuseEqualSlice(prev.project, next.project),
+    people: reuseEqualSlice(prev.people, next.people),
+    board: reuseEqualSlice(prev.board, next.board),
+    audits: reuseEqualSlice(prev.audits, next.audits),
+    sources: reuseEqualSlice(prev.sources, next.sources),
+    deliverables: reuseEqualSlice(prev.deliverables, next.deliverables),
+    last_diff: reuseEqualSlice(prev.last_diff, next.last_diff),
+  };
 }
 
 function upsertSessionRun(
@@ -360,6 +426,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [explicitResetVersion, setExplicitResetVersion] = React.useState(0);
 
   const [activeView, setActiveView] = React.useState<WorkbenchView>('board');
+  const [focusedPersonId, setFocusedPersonId] = React.useState<string | null>(null);
+  const [focusedPersonSeq, setFocusedPersonSeq] = React.useState(0);
+  const [copilotDraftPrefill, setCopilotDraftPrefill] =
+    React.useState<CopilotDraftPrefill | null>(null);
+  const copilotPrefillSeqRef = React.useRef(0);
+  const [copilotContexts, setCopilotContexts] = React.useState<CopilotContextItem[]>([]);
+  const [copilotFocusSeq, setCopilotFocusSeq] = React.useState(0);
+  const [activeDragBoardItemId, setActiveDragBoardItemId] = React.useState<string | null>(null);
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = React.useState(false);
   const [rightPanelOpen, setRightPanelOpen] = React.useState(true);
   const [rightPanelWidth, setRightPanelWidthState] = React.useState(
@@ -608,6 +682,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
               ? lastSessionModelValueRef.current.get(projectId)
               : undefined;
 
+          let candidate = normalized;
           if (
             prev &&
             prev.project.id === projectId &&
@@ -644,23 +719,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
                 fetchStartSseSeq
               ),
             };
-            committed = { ...normalized, session: mergedSession };
-            projectDetailRef.current = committed;
-            return committed;
-          }
-          if (normalized.session && newerModel) {
-            committed = {
+            candidate = { ...normalized, session: mergedSession };
+          } else if (normalized.session && newerModel) {
+            candidate = {
               ...normalized,
               session: {
                 ...normalized.session,
                 active_model: newerModel,
               },
             };
-            projectDetailRef.current = committed;
-            return committed;
           }
-          projectDetailRef.current = normalized;
-          return normalized;
+          committed = preserveUnchangedDetailSlices(prev, candidate);
+          projectDetailRef.current = committed;
+          return committed;
         });
 
         if (!boardQueueRef.current.has(projectId)) {
@@ -680,8 +751,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           if (runSeq <= fetchStartSseSeq) sseRunSeqByIdRef.current.delete(id);
         }
 
+        const docsChanged =
+          !silent ||
+          !prevSnapshot ||
+          prevSnapshot.project.id !== projectId ||
+          committed.sources !== prevSnapshot.sources ||
+          committed.deliverables !== prevSnapshot.deliverables ||
+          committed.audits !== prevSnapshot.audits ||
+          Boolean(committed.last_diff?.agent_md_changed && committed.last_diff !== prevSnapshot.last_diff);
+
         setProjectError(null);
-        setRefreshVersion((v) => v + 1);
+        if (docsChanged) {
+          setRefreshVersion((v) => v + 1);
+        }
         setProjects((prev) =>
           upsertProjectSummary(prev, summarizeProject(normalized.project))
         );
@@ -1756,6 +1838,61 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     setSidePeekSeq((s) => s + 1);
   }, []);
 
+  const navigateToPerson = React.useCallback((personId: string) => {
+    setSidePeek(null);
+    setActiveView('people');
+    setFocusedPersonId(personId);
+    setFocusedPersonSeq((s) => s + 1);
+  }, []);
+
+  const prefillCopilotPrompt = React.useCallback(
+    (prompt: string, options?: { projectId?: string }) => {
+      const targetProjectId = options?.projectId ?? selectedProjectIdRef.current ?? '';
+      if (!targetProjectId) return;
+      copilotPrefillSeqRef.current += 1;
+      const nextSeq = copilotPrefillSeqRef.current;
+      setRightPanelOpen(true);
+      setCopilotDraftPrefill({
+        projectId: targetProjectId,
+        text: prompt,
+        seq: nextSeq,
+      });
+    },
+    []
+  );
+
+  const consumeCopilotDraftPrefill = React.useCallback((seq: number) => {
+    setCopilotDraftPrefill((prev) => (prev && prev.seq === seq ? null : prev));
+  }, []);
+
+  const attachCopilotContext = React.useCallback(
+    (item: CopilotContextItem, options?: { openPanel?: boolean }) => {
+      if (options?.openPanel !== false) {
+        setRightPanelOpen(true);
+      }
+      setCopilotContexts((prev) => {
+        const filtered = prev.filter(
+          (entry) => !(entry.projectId === item.projectId && entry.key === item.key)
+        );
+        return [...filtered, item];
+      });
+      setCopilotFocusSeq((s) => s + 1);
+    },
+    []
+  );
+
+  const removeCopilotContext = React.useCallback((key: string) => {
+    setCopilotContexts((prev) => prev.filter((entry) => entry.key !== key));
+  }, []);
+
+  const clearCopilotContexts = React.useCallback((projectId?: string) => {
+    setCopilotContexts((prev) => {
+      if (!projectId) return prev.length === 0 ? prev : [];
+      const next = prev.filter((entry) => entry.projectId !== projectId);
+      return next.length === prev.length ? prev : next;
+    });
+  }, []);
+
   const closeSidePeek = React.useCallback(() => {
     setSidePeek(null);
   }, []);
@@ -1768,7 +1905,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const value = React.useMemo<WorkbenchContextValue>(
+  const coreValue = React.useMemo<WorkbenchCoreContextValue>(
     () => ({
       projects,
       projectsLoading,
@@ -1789,6 +1926,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
       activeView,
       setActiveView,
+      focusedPersonId,
+      focusedPersonSeq,
+      navigateToPerson,
+      copilotDraftPrefill,
+      prefillCopilotPrompt,
+      consumeCopilotDraftPrefill,
+      copilotContexts,
+      copilotFocusSeq,
+      attachCopilotContext,
+      removeCopilotContext,
+      clearCopilotContexts,
+      activeDragBoardItemId,
+      setActiveDragBoardItemId,
       leftSidebarCollapsed,
       setLeftSidebarCollapsed,
       toggleLeftSidebar,
@@ -1815,9 +1965,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       firewallModel,
       modelsLoading,
       modelsError,
-      sseStatus,
-      streamingDrafts,
-      mergedSessionActions,
       setSessionModel,
       submitPrompt,
       abortRun,
@@ -1856,6 +2003,18 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       createProject,
       resetWorkspace,
       activeView,
+      focusedPersonId,
+      focusedPersonSeq,
+      navigateToPerson,
+      copilotDraftPrefill,
+      prefillCopilotPrompt,
+      consumeCopilotDraftPrefill,
+      copilotContexts,
+      copilotFocusSeq,
+      attachCopilotContext,
+      removeCopilotContext,
+      clearCopilotContexts,
+      activeDragBoardItemId,
       leftSidebarCollapsed,
       toggleLeftSidebar,
       rightPanelOpen,
@@ -1875,9 +2034,6 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       firewallModel,
       modelsLoading,
       modelsError,
-      sseStatus,
-      streamingDrafts,
-      mergedSessionActions,
       setSessionModel,
       submitPrompt,
       abortRun,
@@ -1898,17 +2054,46 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  const liveValue = React.useMemo<CopilotLiveContextValue>(
+    () => ({
+      sseStatus,
+      streamingDrafts,
+      mergedSessionActions,
+    }),
+    [sseStatus, streamingDrafts, mergedSessionActions]
+  );
+
   return (
-    <WorkbenchContext.Provider value={value}>{children}</WorkbenchContext.Provider>
+    <WorkbenchCoreContext.Provider value={coreValue}>
+      <CopilotLiveContext.Provider value={liveValue}>
+        {children}
+      </CopilotLiveContext.Provider>
+    </WorkbenchCoreContext.Provider>
   );
 }
 
-export function useWorkbench(): WorkbenchContextValue {
-  const ctx = React.useContext(WorkbenchContext);
+/** Core workbench state excluding high-frequency SSE token streams so views do not re-render while Copilot streams. */
+export function useWorkbenchCore(): WorkbenchCoreContextValue {
+  const ctx = React.useContext(WorkbenchCoreContext);
   if (!ctx) {
-    throw new Error('useWorkbench must be used inside <WorkbenchProvider>');
+    throw new Error('useWorkbenchCore must be used inside <WorkbenchProvider>');
   }
   return ctx;
+}
+
+/** High-frequency Copilot live SSE stream state. */
+export function useCopilotLive(): CopilotLiveContextValue {
+  const ctx = React.useContext(CopilotLiveContext);
+  if (!ctx) {
+    throw new Error('useCopilotLive must be used inside <WorkbenchProvider>');
+  }
+  return ctx;
+}
+
+export function useWorkbench(): WorkbenchContextValue {
+  const core = useWorkbenchCore();
+  const live = useCopilotLive();
+  return React.useMemo(() => ({ ...core, ...live }), [core, live]);
 }
 
 export function formatErrorMessage(err: unknown): string {

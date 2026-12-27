@@ -13,7 +13,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { cn, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { describeApiConflict } from './viewShared';
 
 function toSourceRelPath(rawName: string): string {
@@ -58,7 +58,7 @@ export function AddSourceModal() {
     saveProjectDoc,
     submitPrompt,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [filename, setFilename] = React.useState('');
   const [content, setContent] = React.useState('');

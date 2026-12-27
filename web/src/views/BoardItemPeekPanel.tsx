@@ -11,6 +11,7 @@ import {
   Quote,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   User,
   X,
@@ -26,8 +27,9 @@ import {
   StatusIcon,
   Textarea,
 } from '../components/ui';
+import { buildBoardItemContext } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META } from './viewShared';
 
 export interface BoardItemPeekPanelProps {
@@ -71,10 +73,11 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
     projectDetail,
     openSidePeek,
     closeSidePeekIf,
+    attachCopilotContext,
     mutateBoard,
     transferBoardItem,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const item = projectDetail?.board.items.find((entry) => entry.id === itemId);
 
@@ -424,6 +427,25 @@ export function BoardItemPeekPanel({ itemId }: BoardItemPeekPanelProps) {
                   移回待推进
                 </Button>
               )}
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="ask-copilot-board-item"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={saving}
+                onClick={() => {
+                  const personName = item.target_person_id
+                    ? projectDetail.people.people.find((p) => p.id === item.target_person_id)
+                        ?.name
+                    : undefined;
+                  attachCopilotContext(
+                    buildBoardItemContext(projectDetail.project.id, item, personName)
+                  );
+                }}
+              >
+                <Sparkles className="size-3.5" />
+                引用到助手
+              </Button>
               <Button
                 variant="outline"
                 size="xs"

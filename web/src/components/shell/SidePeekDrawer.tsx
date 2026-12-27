@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { BookOpen, Brain, CheckSquare, FileCheck2, Quote, X } from 'lucide-react';
 import { pathBasename } from '../../lib/utils';
-import { useWorkbench, type SidePeekTarget } from '../../store/WorkbenchContext';
+import { useWorkbenchCore, type SidePeekTarget } from '../../store/WorkbenchContext';
 import { BoardItemPeekPanel, DeliverablePeekPanel } from '../../views';
 import {
   Button,
@@ -70,7 +70,7 @@ export function SidePeekDrawer() {
     addSourceModalOpen,
     resetDialogOpen,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [docDirty, setDocDirty] = React.useState(false);
 

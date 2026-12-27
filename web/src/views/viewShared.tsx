@@ -15,6 +15,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -39,8 +40,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { buildDeliverableContext } from '../lib/copilotContext';
 import { cn, formatTimestamp, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 
 export const BOARD_COLUMN_META: Record<
   BoardColumn,
@@ -241,7 +243,7 @@ export function EvidenceTriggerList({
   compact?: boolean;
   className?: string;
 }) {
-  const { openSidePeek } = useWorkbench();
+  const { openSidePeek } = useWorkbenchCore();
   if (!evidence || evidence.length === 0) return null;
 
   return (
@@ -304,8 +306,9 @@ export function DeliverableAuditEditor({
     saveProjectDoc,
     deleteProjectDoc,
     reviewDeliverable,
+    attachCopilotContext,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [serverContent, setServerContent] = React.useState('');
   const [draft, setDraft] = React.useState('');
@@ -677,6 +680,22 @@ export function DeliverableAuditEditor({
                 <ShieldCheck className="size-3.5" />
               )}
               {reviewing ? '审校中…' : '重新过审'}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="ask-copilot-deliverable"
+              className="text-muted-foreground hover:text-foreground"
+              disabled={saving || reviewing || deleting}
+              onClick={() =>
+                attachCopilotContext(
+                  buildDeliverableContext(projectId, path, audit ?? undefined)
+                )
+              }
+            >
+              <Sparkles className="size-3.5" />
+              引用到助手
             </Button>
 
             {allowDelete && !confirmDelete && (

@@ -37,11 +37,18 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '../components/ui';
+import { BOARD_DRAG_MIME } from '../lib/copilotContext';
 import { cn, pathBasename } from '../lib/utils';
-import { formatErrorMessage, useWorkbench } from '../store/WorkbenchContext';
+import { formatErrorMessage, useWorkbenchCore } from '../store/WorkbenchContext';
 import { BOARD_COLUMN_META, createUniqueId } from './viewShared';
 
 const COLUMNS: BoardColumn[] = ['blocked', 'todo', 'resolved'];
+
+const COLUMN_DROP_HINT: Record<BoardColumn, string> = {
+  blocked: '松开移入「待核实卡点」',
+  todo: '松开移入「待推进」',
+  resolved: '松开标为已解决并锁定',
+};
 
 function extractOptionalTime(remainder: string): string {
   const timeMatch = remainder.match(
@@ -147,15 +154,24 @@ export function BoardView() {
     openSidePeek,
     mutateBoard,
     transferBoardItem,
+    setActiveDragBoardItemId,
     pushToast,
-  } = useWorkbench();
+  } = useWorkbenchCore();
 
   const [personFilter, setPersonFilter] = React.useState<string>('all');
   const [busyItemIds, setBusyItemIds] = React.useState<Set<string>>(() => new Set());
   const [transferringItemIds, setTransferringItemIds] = React.useState<Set<string>>(
     () => new Set()
   );
+  const [draggingItemId, setDraggingItemId] = React.useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = React.useState<BoardColumn | null>(null);
+  const dragSourceColumnRef = React.useRef<BoardColumn | null>(null);
+  const suppressClickRef = React.useRef(false);
+  const suppressClickTimerRef = React.useRef<number | null>(null);
   const [boardError, setBoardError] = React.useState<string | null>(null);
+  const [optimisticMoves, setOptimisticMoves] = React.useState<
+    Record<string, { column: BoardColumn; resolved_by_user: boolean }>
+  >({});
 
   const [addModalOpen, setAddModalOpen] = React.useState(false);
   const [newDraft, setNewDraft] = React.useState<NewBoardItemDraft>(() => emptyItemDraft('todo'));
@@ -166,8 +182,19 @@ export function BoardView() {
   const boardItems = projectDetail?.board.items;
   React.useEffect(() => {
     setPersonFilter('all');
+    setDraggingItemId(null);
+    setDragOverColumn(null);
+    dragSourceColumnRef.current = null;
     setBoardError(null);
   }, [projectId]);
+
+  React.useEffect(() => {
+    return () => {
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+      }
+    };
+  }, []);
 
   React.useEffect(() => {
     if (
@@ -202,7 +229,15 @@ export function BoardView() {
     resolved: [],
   };
   for (const item of filteredItems) {
-    itemsByCol[item.column]?.push(item);
+    const optimistic = optimisticMoves[`${projectDetail.project.id}:${item.id}`];
+    const displayItem = optimistic
+      ? {
+          ...item,
+          column: optimistic.column,
+          resolved_by_user: optimistic.resolved_by_user,
+        }
+      : item;
+    itemsByCol[displayItem.column]?.push(displayItem);
   }
   itemsByCol.todo = sortTodoByDeadline(itemsByCol.todo);
 
@@ -212,8 +247,103 @@ export function BoardView() {
     setAddModalOpen(true);
   };
 
+  const clearDragState = () => {
+    setDraggingItemId(null);
+    setDragOverColumn(null);
+    dragSourceColumnRef.current = null;
+    setActiveDragBoardItemId(null);
+  };
+
+  const releaseClickSuppressionSoon = () => {
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 80);
+  };
+
+  const handleCardDragStart = (e: React.DragEvent, item: BoardItem) => {
+    if (busyItemIds.has(item.id) || transferringItemIds.has(item.id)) {
+      e.preventDefault();
+      return;
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      e.currentTarget.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+    suppressClickRef.current = true;
+    dragSourceColumnRef.current = item.column;
+    setDraggingItemId(item.id);
+    setActiveDragBoardItemId(item.id);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData(BOARD_DRAG_MIME, item.id);
+      e.dataTransfer.setData('text/plain', item.id);
+    }
+  };
+
+  const handleCardDragEnd = () => {
+    clearDragState();
+    releaseClickSuppressionSoon();
+  };
+
+  const handleColumnDragOver = (e: React.DragEvent, colKey: BoardColumn) => {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    const hasBoardPayload =
+      Boolean(draggingItemId) ||
+      types.includes(BOARD_DRAG_MIME) ||
+      types.includes('text/plain');
+    if (!hasBoardPayload) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'move';
+    }
+    if (dragOverColumn !== colKey) {
+      setDragOverColumn(colKey);
+    }
+  };
+
+  const handleColumnDragLeave = (e: React.DragEvent<HTMLElement>, colKey: BoardColumn) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDragOverColumn((prev) => (prev === colKey ? null : prev));
+    }
+  };
+
+  const handleColumnDrop = (e: React.DragEvent, colKey: BoardColumn) => {
+    e.preventDefault();
+    const droppedId =
+      e.dataTransfer?.getData(BOARD_DRAG_MIME) ||
+      e.dataTransfer?.getData('text/plain') ||
+      draggingItemId;
+    clearDragState();
+    releaseClickSuppressionSoon();
+    if (!droppedId) return;
+    const droppedItem = projectDetail.board.items.find((entry) => entry.id === droppedId);
+    if (
+      !droppedItem ||
+      droppedItem.column === colKey ||
+      busyItemIds.has(droppedItem.id) ||
+      transferringItemIds.has(droppedItem.id)
+    ) {
+      return;
+    }
+    void handleQuickMove(droppedItem, colKey);
+  };
+
   const handleQuickMove = async (item: BoardItem, nextColumn: BoardColumn) => {
     const targetProjectId = projectDetail.project.id;
+    const optimisticKey = `${targetProjectId}:${item.id}`;
+    setOptimisticMoves((prev) => ({
+      ...prev,
+      [optimisticKey]: {
+        column: nextColumn,
+        resolved_by_user: nextColumn === 'resolved',
+      },
+    }));
     setBusyItemIds((prev) => new Set(prev).add(item.id));
     setBoardError(null);
     try {
@@ -241,6 +371,12 @@ export function BoardView() {
     } catch (err) {
       setBoardError(formatErrorMessage(err));
     } finally {
+      setOptimisticMoves((prev) => {
+        if (!(optimisticKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[optimisticKey];
+        return next;
+      });
       setBusyItemIds((prev) => {
         const next = new Set(prev);
         next.delete(item.id);
@@ -410,21 +546,42 @@ export function BoardView() {
         {COLUMNS.map((colKey) => {
           const meta = BOARD_COLUMN_META[colKey];
           const items = itemsByCol[colKey];
+          const isDropActive =
+            dragOverColumn === colKey &&
+            (dragSourceColumnRef.current === null || dragSourceColumnRef.current !== colKey);
           const headerTintClass =
             colKey === 'blocked'
               ? 'border-amber-500/15 bg-amber-500/[0.045]'
               : colKey === 'todo'
                 ? 'border-blue-500/12 bg-blue-500/[0.035]'
                 : 'border-border/45 bg-transparent';
+          const dropHighlightClass =
+            colKey === 'blocked'
+              ? 'border-amber-500/60 bg-amber-500/[0.04] ring-2 ring-amber-500/15'
+              : colKey === 'todo'
+                ? 'border-blue-500/55 bg-blue-500/[0.035] ring-2 ring-blue-500/15'
+                : 'border-emerald-500/55 bg-emerald-500/[0.035] ring-2 ring-emerald-500/15';
+          const dropHintToneClass =
+            colKey === 'blocked'
+              ? 'border-amber-500/45 bg-amber-50/95 text-amber-800'
+              : colKey === 'todo'
+                ? 'border-blue-500/45 bg-blue-50/95 text-blue-800'
+                : 'border-emerald-500/45 bg-emerald-50/95 text-emerald-800';
           return (
             <section
               key={colKey}
               data-testid={`board-column-${colKey}`}
+              data-drop-active={isDropActive ? 'true' : undefined}
+              onDragOver={(e) => handleColumnDragOver(e, colKey)}
+              onDragLeave={(e) => handleColumnDragLeave(e, colKey)}
+              onDrop={(e) => handleColumnDrop(e, colKey)}
               className={cn(
-                'flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden',
-                colKey === 'resolved'
-                  ? 'border-border/40 bg-muted/25'
-                  : 'border-border/55 bg-muted/50'
+                'relative flex min-h-0 min-w-0 flex-col rounded-xl border overflow-hidden transition-colors',
+                isDropActive
+                  ? dropHighlightClass
+                  : colKey === 'resolved'
+                    ? 'border-border/40 bg-muted/25'
+                    : 'border-border/55 bg-muted/50'
               )}
             >
               <header
@@ -467,9 +624,11 @@ export function BoardView() {
 
               <div className="flex-1 space-y-2 overflow-auto p-2.5 workbench-scroll">
                 {items.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
-                    暂无事项
-                  </div>
+                  !isDropActive && (
+                    <div className="rounded-lg border border-dashed border-border/80 py-8 text-center text-[11px] text-muted-foreground">
+                      暂无事项
+                    </div>
+                  )
                 ) : (
                   items.map((item) => {
                     const targetPerson = item.target_person_id
@@ -508,18 +667,27 @@ export function BoardView() {
                     const deliverableIconTone =
                       firewallState === 'block' ? 'text-red-600' : 'text-muted-foreground';
 
+                    const isDragging = draggingItemId === item.id;
+
                     return (
                       <Card
                         key={item.id}
                         data-testid={`board-card-${item.id}`}
+                        data-dragging={isDragging ? 'true' : undefined}
+                        draggable={!itemActionBusy}
+                        onDragStart={(e) => handleCardDragStart(e, item)}
+                        onDragEnd={handleCardDragEnd}
                         onClick={(e) => {
+                          if (suppressClickRef.current) return;
                           const target = e.target as HTMLElement | null;
                           if (target?.closest('button, a, input, select, textarea')) return;
                           if (window.getSelection()?.toString()) return;
                           openSidePeek({ kind: 'board_item', itemId: item.id });
                         }}
                         className={cn(
-                          'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg transition-all',
+                          'group relative min-w-0 overflow-hidden rounded-lg transition-[border-color,box-shadow,background-color,opacity]',
+                          itemActionBusy ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
+                          isDragging && 'opacity-45 ring-1 ring-foreground/15',
                           isPendingCrossProject
                             ? 'border-red-500/30 bg-card shadow-[0_1px_2px_rgba(220,38,38,0.06)] hover:border-red-500/50 hover:shadow-[0_3px_8px_rgba(220,38,38,0.1)]'
                             : isResolved
@@ -627,8 +795,13 @@ export function BoardView() {
                           className="relative min-w-0 space-y-2 p-3"
                         >
                           <div
+                            data-testid={`quick-actions-${item.id}`}
                             onClick={(e) => e.stopPropagation()}
-                            className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+                            className={cn(
+                              'pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/90 bg-card/95 p-0.5 shadow-sm backdrop-blur-xs opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100',
+                              !isDragging &&
+                                'group-hover:pointer-events-auto group-hover:opacity-100'
+                            )}
                           >
                             {item.column === 'blocked' && (
                               <button
@@ -691,6 +864,10 @@ export function BoardView() {
                             title={item.description || item.title}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (suppressClickRef.current) return;
+                              if (e.detail > 0) {
+                                e.currentTarget.blur();
+                              }
                               openSidePeek({ kind: 'board_item', itemId: item.id });
                             }}
                             className={cn(
@@ -816,6 +993,17 @@ export function BoardView() {
                   })
                 )}
               </div>
+              {isDropActive && (
+                <div
+                  data-testid={`board-drop-hint-${colKey}`}
+                  className={cn(
+                    'pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 rounded-lg border border-dashed px-3 py-1.5 text-center text-[11px] font-medium shadow-xs backdrop-blur-xs',
+                    dropHintToneClass
+                  )}
+                >
+                  {COLUMN_DROP_HINT[colKey]}
+                </div>
+              )}
             </section>
           );
         })}

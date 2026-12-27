@@ -1,6 +1,19 @@
-import { Loader2, Send, Sparkles, Square } from 'lucide-react';
+import * as React from 'react';
+import {
+  AlertTriangle,
+  CheckSquare,
+  ClipboardList,
+  FileCheck2,
+  Loader2,
+  Send,
+  Sparkles,
+  Square,
+  User,
+  X,
+} from 'lucide-react';
 import type { ModelInfo } from '../api/types';
 import { Button, Textarea } from '../components/ui';
+import type { CopilotContextItem, CopilotContextKind } from '../lib/copilotContext';
 import { cn } from '../lib/utils';
 
 export interface QuickPromptCapsule {
@@ -31,10 +44,31 @@ export const QUICK_PROMPT_CAPSULES: readonly QuickPromptCapsule[] = [
   },
 ];
 
+function renderContextIcon(kind: CopilotContextKind): React.ReactNode {
+  switch (kind) {
+    case 'board_item':
+      return <CheckSquare className="size-3 shrink-0 text-emerald-600" />;
+    case 'deliverable':
+      return <FileCheck2 className="size-3 shrink-0 text-muted-foreground" />;
+    case 'person':
+      return <User className="size-3 shrink-0 text-muted-foreground" />;
+    case 'card_update':
+      return <ClipboardList className="size-3 shrink-0 text-amber-600" />;
+    case 'conflict':
+      return <AlertTriangle className="size-3 shrink-0 text-amber-600" />;
+  }
+}
+
 export interface ComposerProps {
   input: string;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  attachedContexts?: readonly CopilotContextItem[];
+  onRemoveContext?: (key: string) => void;
   onInputChange: (value: string) => void;
-  onSend: (prompt: string, options?: { clearInput?: boolean }) => Promise<void>;
+  onSend: (
+    prompt: string,
+    options?: { clearInput?: boolean; attachContexts?: boolean }
+  ) => Promise<void>;
   onAbort: () => Promise<void>;
   models: ModelInfo[];
   modelsLoading: boolean;
@@ -48,6 +82,9 @@ export interface ComposerProps {
 
 export function Composer({
   input,
+  textareaRef,
+  attachedContexts = [],
+  onRemoveContext,
   onInputChange,
   onSend,
   onAbort,
@@ -87,7 +124,9 @@ export function Composer({
             type="button"
             data-testid={`quick-capsule-${capsule.id}`}
             disabled={!canUseCapsules}
-            onClick={() => void onSend(capsule.prompt, { clearInput: false })}
+            onClick={() =>
+              void onSend(capsule.prompt, { clearInput: false, attachContexts: false })
+            }
             className={cn(
               'inline-flex max-w-full items-center gap-1 rounded-full border border-border/90 bg-white px-2.5 py-1 text-[11px] font-medium text-foreground/80 transition-colors',
               canUseCapsules
@@ -102,7 +141,39 @@ export function Composer({
       </div>
 
       <div className="rounded-xl border border-border bg-white shadow-2xs focus-within:border-foreground/30">
+        {attachedContexts.length > 0 && (
+          <div
+            data-testid="copilot-attached-contexts"
+            className="flex flex-wrap items-center gap-1.5 border-b border-border/60 px-2.5 pt-2 pb-1.5"
+          >
+            {attachedContexts.map((ctx) => (
+              <span
+                key={ctx.key}
+                data-testid="copilot-context-chip"
+                data-context-key={ctx.key}
+                title={ctx.contextLine}
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/85 bg-muted/45 pl-2 pr-1 py-0.5 text-[11px] text-foreground"
+              >
+                {renderContextIcon(ctx.kind)}
+                <span className="max-w-[180px] truncate font-medium">{ctx.label}</span>
+                {onRemoveContext && (
+                  <button
+                    type="button"
+                    data-testid={`remove-copilot-context-${ctx.key}`}
+                    aria-label={`移除引用：${ctx.label}`}
+                    onClick={() => onRemoveContext(ctx.key)}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
         <Textarea
+          ref={textareaRef}
           value={input}
           onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={(e) => {
@@ -113,13 +184,17 @@ export function Composer({
             ) {
               e.preventDefault();
               if (canSendInput) {
-                void onSend(input, { clearInput: true });
+                void onSend(input, { clearInput: true, attachContexts: true });
               }
             }
           }}
           rows={2}
           disabled={disabled}
-          placeholder="输入业务问题、粘贴客户最新微信，或让助手起草话术…"
+          placeholder={
+            attachedContexts.length > 0
+              ? '已引用上下文，直接输入你想针对以上内容做的事情…'
+              : '输入问题、拖入左侧看板卡片作为上下文，或粘贴客户最新微信…'
+          }
           className="min-h-14 max-h-36 resize-none border-0 bg-transparent px-3 pt-2.5 text-xs shadow-none focus-visible:border-0 focus-visible:ring-0"
         />
 
@@ -149,7 +224,7 @@ export function Composer({
               size="xs"
               data-testid="copilot-send-button"
               disabled={!canSendInput}
-              onClick={() => void onSend(input, { clearInput: true })}
+              onClick={() => void onSend(input, { clearInput: true, attachContexts: true })}
             >
               {sending ? (
                 <Loader2 className="size-3 animate-spin" />
