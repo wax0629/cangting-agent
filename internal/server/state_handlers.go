@@ -17,6 +17,7 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -31,6 +32,11 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			if curVer := workspace.ProjectVersion(proj); !versionConditionMatches(expectedVersion, curVer, true) {
+				return versionConflictResult("项目卡", expectedVersion, curVer)
+			}
 		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
@@ -80,7 +86,14 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectResponse{
+				Project:            saved,
+				Version:            workspace.ProjectVersion(saved),
+				CardUpdateVersions: cardUpdateVersionsMap(saved.CardUpdates),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -98,6 +111,8 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, `status must be "confirmed" or "dismissed"`)
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
+	expectedItemVersion := strings.TrimSpace(req.ExpectedItemVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -112,6 +127,11 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			if curVer := workspace.ProjectVersion(proj); !versionConditionMatches(expectedVersion, curVer, true) {
+				return versionConflictResult("项目卡", expectedVersion, curVer)
+			}
 		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
@@ -136,6 +156,11 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 				errMsg:  fmt.Sprintf("card update %q not found in project %q", updateID, projectID),
 			}
 		}
+		if expectedItemVersion != "" {
+			if curItemVer := workspace.CardUpdateVersion(proj.CardUpdates[foundIdx]); curItemVer != expectedItemVersion {
+				return versionConflictResult("该条项目卡更新建议", expectedItemVersion, curItemVer)
+			}
+		}
 
 		proj.CardUpdates[foundIdx].Status = req.Status
 		if err := workspace.ValidateProject(proj, people, sources); err != nil {
@@ -149,7 +174,14 @@ func (s *Server) handleCardUpdateDecision(w http.ResponseWriter, r *http.Request
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: ProjectResponse{Project: saved}}
+		return apiResult{
+			status: http.StatusOK,
+			payload: ProjectResponse{
+				Project:            saved,
+				Version:            workspace.ProjectVersion(saved),
+				CardUpdateVersions: cardUpdateVersionsMap(saved.CardUpdates),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -165,6 +197,7 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "people list is required")
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	candidate := workspace.PeopleFile{People: slices.Clone(*req.People)}
 
@@ -177,6 +210,15 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 
 		if err := s.ensureExactProjectExistsLocked(projectID); err != nil {
 			return apiResult{err: err}
+		}
+		if expectedVersion != "" {
+			curPeople, perr := s.readPeopleOrEmptyLocked(projectID)
+			if perr != nil {
+				return apiResult{err: perr}
+			}
+			if curVer := workspace.PeopleVersion(curPeople); !versionConditionMatches(expectedVersion, curVer, true) {
+				return versionConflictResult("人物档案", expectedVersion, curVer)
+			}
 		}
 		proj, err := s.mgr.ReadProject(projectID)
 		if err != nil {
@@ -206,7 +248,13 @@ func (s *Server) handlePutPeople(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: saved}
+		return apiResult{
+			status: http.StatusOK,
+			payload: PutPeopleResponse{
+				People:  saved.People,
+				Version: workspace.PeopleVersion(saved),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -222,6 +270,7 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, "items list is required")
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -237,6 +286,11 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return apiResult{err: err}
 		}
+		if expectedVersion != "" {
+			if curVer := workspace.BoardVersion(oldBoard); !versionConditionMatches(expectedVersion, curVer, true) {
+				return versionConflictResult("推进看板", expectedVersion, curVer)
+			}
+		}
 		people, err := s.readPeopleOrEmptyLocked(projectID)
 		if err != nil {
 			return apiResult{err: err}
@@ -247,8 +301,36 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 		}
 
 		candidate := applyUserBoardResolutionLocks(oldBoard, workspace.BoardFile{Items: slices.Clone(*req.Items)})
+		if msg, err := s.checkTransferredBoardItemsLocked(projectID, oldBoard, candidate); err != nil {
+			return apiResult{err: err}
+		} else if msg != "" {
+			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: msg}
+		}
 		if err := workspace.ValidateBoardForProject(projectID, candidate, people, sources); err != nil {
 			return apiResult{status: http.StatusBadRequest, errCode: ErrCodeInvalidInput, errMsg: err.Error()}
+		}
+		for _, item := range candidate.Items {
+			if item.DeliverablePath == "" {
+				continue
+			}
+			exact, alias, cerr := s.findExactDocPathLocked(projectID, projectDocDeliverable, item.DeliverablePath)
+			if cerr != nil {
+				return apiResult{err: cerr}
+			}
+			if !exact {
+				if alias != "" {
+					return apiResult{
+						status:  http.StatusBadRequest,
+						errCode: ErrCodeInvalidInput,
+						errMsg:  fmt.Sprintf("board item %q deliverable_path %q conflicts with %q differing only by case", item.ID, item.DeliverablePath, alias),
+					}
+				}
+				return apiResult{
+					status:  http.StatusBadRequest,
+					errCode: ErrCodeInvalidInput,
+					errMsg:  fmt.Sprintf("board item %q deliverable_path %q does not exist in project %q", item.ID, item.DeliverablePath, projectID),
+				}
+			}
 		}
 		if err := s.mgr.SaveBoard(projectID, candidate); err != nil {
 			return apiResult{err: err}
@@ -258,7 +340,13 @@ func (s *Server) handlePutBoard(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: saved}
+		return apiResult{
+			status: http.StatusOK,
+			payload: PutBoardResponse{
+				Items:   saved.Items,
+				Version: workspace.BoardVersion(saved),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -331,15 +419,23 @@ func (s *Server) handleTransferBoardItem(w http.ResponseWriter, r *http.Request)
 		targetItem, err := s.mgr.TransferBoardItem(projectID, itemID, targetProjectID)
 		if err != nil {
 			if errors.Is(err, workspace.ErrAlreadyTransferred) {
+				repairedFromBoard, fromErr := s.mgr.ReadBoard(projectID)
+				if fromErr != nil {
+					return apiResult{err: fromErr}
+				}
+				repairedSrc, found := findBoardItemByID(repairedFromBoard.Items, itemID)
+				if !found {
+					repairedSrc = srcItem
+				}
 				toBoard, toErr := s.mgr.ReadBoard(targetProjectID)
 				if toErr != nil {
 					return apiResult{err: toErr}
 				}
-				existingTarget := findTransferredTargetItem(toBoard.Items, projectID, itemID)
+				existingTarget := workspace.FindTransferredTargetItem(toBoard.Items, projectID, itemID)
 				return apiResult{
 					status: http.StatusOK,
 					payload: TransferBoardItemResponse{
-						SourceItem:     srcItem,
+						SourceItem:     repairedSrc,
 						TargetItem:     existingTarget,
 						AlreadyApplied: true,
 					},
@@ -450,6 +546,41 @@ func (s *Server) checkPeopleReferencesLocked(projectID string, proj workspace.Pr
 	return "", nil
 }
 
+func (s *Server) checkTransferredBoardItemsLocked(projectID string, oldBoard, candidate workspace.BoardFile) (string, error) {
+	nextByID := make(map[string]workspace.BoardItem, len(candidate.Items))
+	for _, item := range candidate.Items {
+		nextByID[item.ID] = item
+	}
+	for _, old := range oldBoard.Items {
+		actualTarget := ""
+		transferred := false
+		if old.CrossProject != nil && old.CrossProject.Transferred {
+			transferred = true
+			actualTarget = old.CrossProject.TargetProjectID
+		}
+		if recordedTarget, ok, err := s.mgr.CompletedTransferTarget(projectID, old.ID); err != nil {
+			return "", err
+		} else if ok {
+			transferred = true
+			actualTarget = recordedTarget
+		}
+		if !transferred {
+			continue
+		}
+		next, exists := nextByID[old.ID]
+		if !exists {
+			continue
+		}
+		if next.CrossProject == nil || !next.CrossProject.Transferred || next.CrossProject.TargetProjectID != actualTarget {
+			return fmt.Sprintf(
+				"board item %q was already transferred to project %q and cannot be reassigned or unmarked",
+				old.ID, actualTarget,
+			), nil
+		}
+	}
+	return "", nil
+}
+
 func findBoardItemByID(items []workspace.BoardItem, itemID string) (workspace.BoardItem, bool) {
 	for _, item := range items {
 		if item.ID == itemID {
@@ -457,38 +588,6 @@ func findBoardItemByID(items []workspace.BoardItem, itemID string) (workspace.Bo
 		}
 	}
 	return workspace.BoardItem{}, false
-}
-
-func findTransferredTargetItem(items []workspace.BoardItem, fromProjectID, srcItemID string) *workspace.BoardItem {
-	exactID := fmt.Sprintf("transferred-%s-%s", fromProjectID, srcItemID)
-	marker := fmt.Sprintf("[转自项目 %s（原事项 %s）", fromProjectID, srcItemID)
-
-	for i := range items {
-		if items[i].ID == exactID && strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	prefix := exactID + "-"
-	for i := range items {
-		if strings.HasPrefix(items[i].ID, prefix) && strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	for i := range items {
-		if strings.Contains(items[i].Description, marker) {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	for i := range items {
-		if items[i].ID == exactID {
-			itemCopy := items[i]
-			return &itemCopy
-		}
-	}
-	return nil
 }
 
 func (s *Server) readPeopleOrEmptyLocked(projectID string) (workspace.PeopleFile, error) {

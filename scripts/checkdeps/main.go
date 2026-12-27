@@ -20,38 +20,52 @@ type pkgInfo struct {
 }
 
 func main() {
-	cmd := exec.Command("go", "list", "-json", "./...")
-	cmd.Stderr = os.Stderr
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		fatalf("pipe go list: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		fatalf("start go list: %v", err)
+	tagSets := [][]string{
+		nil,
+		{"-tags=eval"},
+		{"-tags=eval_agent"},
 	}
 
-	dec := json.NewDecoder(out)
+	seenViolations := make(map[string]struct{})
 	var violations []string
-	for {
-		var p pkgInfo
-		if err := dec.Decode(&p); err != nil {
-			if err == io.EOF {
-				break
-			}
-			fatalf("decode go list: %v", err)
+	for _, tags := range tagSets {
+		args := append([]string{"list"}, tags...)
+		args = append(args, "-json", "./...")
+		cmd := exec.Command("go", args...)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			fatalf("pipe go list (%v): %v", tags, err)
 		}
-		all := make([]string, 0, len(p.Imports)+len(p.TestImports)+len(p.XTestImports))
-		all = append(all, p.Imports...)
-		all = append(all, p.TestImports...)
-		all = append(all, p.XTestImports...)
-		for _, imp := range all {
-			if msg := checkEdge(p.ImportPath, imp); msg != "" {
-				violations = append(violations, msg)
+		if err := cmd.Start(); err != nil {
+			fatalf("start go list (%v): %v", tags, err)
+		}
+
+		dec := json.NewDecoder(out)
+		for {
+			var p pkgInfo
+			if err := dec.Decode(&p); err != nil {
+				if err == io.EOF {
+					break
+				}
+				fatalf("decode go list (%v): %v", tags, err)
+			}
+			all := make([]string, 0, len(p.Imports)+len(p.TestImports)+len(p.XTestImports))
+			all = append(all, p.Imports...)
+			all = append(all, p.TestImports...)
+			all = append(all, p.XTestImports...)
+			for _, imp := range all {
+				if msg := checkEdge(p.ImportPath, imp); msg != "" {
+					if _, dup := seenViolations[msg]; !dup {
+						seenViolations[msg] = struct{}{}
+						violations = append(violations, msg)
+					}
+				}
 			}
 		}
-	}
-	if err := cmd.Wait(); err != nil {
-		fatalf("go list failed: %v", err)
+		if err := cmd.Wait(); err != nil {
+			fatalf("go list (%v) failed: %v", tags, err)
+		}
 	}
 	if len(violations) > 0 {
 		for _, v := range violations {

@@ -44,22 +44,41 @@ func (s *Server) handlePutCompanyManual(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 		return
 	}
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
-	s.resetMu.RLock()
-	s.mu.Lock()
-	err := s.mgr.WriteCompanyManual(*req.Content)
-	s.mu.Unlock()
-	s.resetMu.RUnlock()
-	if err != nil {
-		writeMappedError(w, err)
-		return
-	}
+	res := func() apiResult {
+		s.resetMu.RLock()
+		defer s.resetMu.RUnlock()
 
-	writeJSON(w, http.StatusOK, CompanyManualResponse{
-		Path:    companyManualRel,
-		Content: *req.Content,
-		Version: computeContentVersion(*req.Content),
-	})
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if expectedVersion != "" {
+			cur, rerr := s.mgr.ReadCompanyManual()
+			if rerr != nil {
+				if errors.Is(rerr, workspace.ErrNotFound) {
+					return versionConflictResult("公司产品手册", expectedVersion, "")
+				}
+				return apiResult{err: rerr}
+			}
+			if curVer := computeContentVersion(cur); !versionConditionMatches(expectedVersion, curVer, true) {
+				return versionConflictResult("公司产品手册", expectedVersion, curVer)
+			}
+		}
+
+		if err := s.mgr.WriteCompanyManual(*req.Content); err != nil {
+			return apiResult{err: err}
+		}
+		return apiResult{
+			status: http.StatusOK,
+			payload: CompanyManualResponse{
+				Path:    companyManualRel,
+				Content: *req.Content,
+				Version: computeContentVersion(*req.Content),
+			},
+		}
+	}()
+	writeAPIResult(w, res)
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, _ *http.Request) {
@@ -126,7 +145,14 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return apiResult{err: err}
 		}
-		return apiResult{status: http.StatusCreated, payload: ProjectResponse{Project: proj}}
+		return apiResult{
+			status: http.StatusCreated,
+			payload: ProjectResponse{
+				Project:            proj,
+				Version:            workspace.ProjectVersion(proj),
+				CardUpdateVersions: cardUpdateVersionsMap(proj.CardUpdates),
+			},
+		}
 	}()
 	writeAPIResult(w, res)
 }
@@ -144,9 +170,14 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 			return apiResult{err: err}
 		}
 		bundle, err := s.mgr.GetProjectBundle(projectID)
-		s.mu.RUnlock()
 		if err != nil {
+			s.mu.RUnlock()
 			return apiResult{err: err}
+		}
+		evaluatedAudits, aerr := s.evaluateAuditsFileLocked(projectID, bundle.Project, bundle.People, bundle.AgentMD, bundle.Audits)
+		s.mu.RUnlock()
+		if aerr != nil {
+			return apiResult{err: aerr}
 		}
 
 		var session any
@@ -169,15 +200,20 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return apiResult{
 			status: http.StatusOK,
 			payload: ProjectDetailResponse{
-				Project:      bundle.Project,
-				People:       bundle.People,
-				Board:        bundle.Board,
-				Audits:       bundle.Audits,
-				LastDiff:     bundle.LastDiff,
-				AgentMD:      bundle.AgentMD,
-				Sources:      sources,
-				Deliverables: deliverables,
-				Session:      session,
+				Project:            bundle.Project,
+				People:             bundle.People,
+				Board:              bundle.Board,
+				Audits:             evaluatedAudits,
+				LastDiff:           bundle.LastDiff,
+				AgentMD:            bundle.AgentMD,
+				Sources:            sources,
+				Deliverables:       deliverables,
+				Session:            session,
+				ProjectVersion:     workspace.ProjectVersion(bundle.Project),
+				PeopleVersion:      workspace.PeopleVersion(bundle.People),
+				BoardVersion:       workspace.BoardVersion(bundle.Board),
+				AgentMDVersion:     computeContentVersion(bundle.AgentMD),
+				CardUpdateVersions: cardUpdateVersionsMap(bundle.Project.CardUpdates),
 			},
 		}
 	}()

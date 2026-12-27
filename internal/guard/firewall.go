@@ -2,11 +2,14 @@ package guard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/wax0629/cangting-agent/internal/workspace"
@@ -496,6 +499,223 @@ func firewallStripCodeFence(raw string) string {
 	return strings.TrimSpace(strings.TrimSuffix(body, "```"))
 }
 
+// ComputeFirewallInputDigest returns a deterministic SHA-256 digest covering the exact
+// deliverable body and recipient-scoped rule set evaluated by the outbound firewall.
+// Changes to unrelated recipients or non-rule project fields do not alter this digest.
+func ComputeFirewallInputDigest(in FirewallReviewInput, manualMissing bool) string {
+	type digestPayload struct {
+		ManualMissing     bool                 `json:"manual_missing"`
+		CompanyManual     string               `json:"company_manual"`
+		ProjectID         string               `json:"project_id"`
+		ProjectName       string               `json:"project_name"`
+		ClientOrg         string               `json:"client_org"`
+		PartnerOrg        string               `json:"partner_org"`
+		ProjectSummary    string               `json:"project_summary"`
+		AgentMD           string               `json:"agent_md"`
+		ProjectGuardrails []workspace.RuleItem `json:"project_guardrails"`
+		DeliverablePath   string               `json:"deliverable_path"`
+		Recipient         *workspace.Person    `json:"recipient"`
+		RoleTips          []string             `json:"role_tips"`
+		CandidateMarkdown string               `json:"candidate_markdown"`
+	}
+
+	var recipientCopy *workspace.Person
+	if in.Recipient != nil {
+		cloned := clonePerson(*in.Recipient)
+		recipientCopy = &cloned
+	}
+	roleTips := []string{}
+	if len(in.RoleTips) > 0 {
+		roleTips = slices.Clone(in.RoleTips)
+	}
+	payload := digestPayload{
+		ManualMissing:     manualMissing,
+		CompanyManual:     in.CompanyManual,
+		ProjectID:         in.ProjectID,
+		ProjectName:       in.ProjectName,
+		ClientOrg:         in.ClientOrg,
+		PartnerOrg:        in.PartnerOrg,
+		ProjectSummary:    in.ProjectSummary,
+		AgentMD:           in.AgentMD,
+		ProjectGuardrails: cloneRuleItems(in.ProjectGuardrails),
+		DeliverablePath:   in.DeliverablePath,
+		Recipient:         recipientCopy,
+		RoleTips:          roleTips,
+		CandidateMarkdown: in.CandidateMarkdown,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// EvaluateProjectAudits re-validates every deliverable audit record against the live workspace rules
+// and on-disk deliverable body, marking outdated records stale while preserving historical verdicts.
+func EvaluateProjectAudits(
+	mgr *workspace.Manager,
+	projectID string,
+	proj workspace.Project,
+	people workspace.PeopleFile,
+	agentMD string,
+	audits workspace.AuditsFile,
+) (workspace.AuditsFile, error) {
+	if len(audits.Records) == 0 {
+		return workspace.AuditsFile{Records: map[string]workspace.FirewallAuditRecord{}}, nil
+	}
+
+	manualMissing := false
+	companyManual, err := mgr.ReadCompanyManual()
+	if err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			return workspace.AuditsFile{}, err
+		}
+		manualMissing = true
+	}
+
+	out := make(map[string]workspace.FirewallAuditRecord, len(audits.Records))
+	for relPath, rec := range audits.Records {
+		content, rerr := mgr.ReadProjectMarkdown(projectID, relPath)
+		if rerr != nil {
+			if errors.Is(rerr, workspace.ErrNotFound) {
+				out[relPath] = markFirewallAuditStale(rec, "交付草稿文件缺失或已被替换，需重新审校")
+				continue
+			}
+			return workspace.AuditsFile{}, rerr
+		}
+		out[relPath] = evaluateFirewallAuditWithContext(proj, people, agentMD, companyManual, manualMissing, relPath, content, rec)
+	}
+	return workspace.AuditsFile{Records: out}, nil
+}
+
+// EvaluateDeliverableAudit re-validates a single deliverable audit record against the live workspace rules
+// and provided deliverable body.
+func EvaluateDeliverableAudit(
+	mgr *workspace.Manager,
+	proj workspace.Project,
+	people workspace.PeopleFile,
+	agentMD string,
+	relPath string,
+	content string,
+	rec workspace.FirewallAuditRecord,
+) (workspace.FirewallAuditRecord, error) {
+	manualMissing := false
+	companyManual, err := mgr.ReadCompanyManual()
+	if err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			return workspace.FirewallAuditRecord{}, err
+		}
+		manualMissing = true
+	}
+	return evaluateFirewallAuditWithContext(proj, people, agentMD, companyManual, manualMissing, relPath, content, rec), nil
+}
+
+func evaluateFirewallAuditWithContext(
+	proj workspace.Project,
+	people workspace.PeopleFile,
+	agentMD string,
+	companyManual string,
+	manualMissing bool,
+	relPath string,
+	content string,
+	rec workspace.FirewallAuditRecord,
+) workspace.FirewallAuditRecord {
+	recCopy := rec
+	recCopy.Checks = slices.Clone(rec.Checks)
+	if recCopy.Checks == nil {
+		recCopy.Checks = []workspace.FirewallRuleCheck{}
+	}
+
+	recipientID, err := workspace.ValidateDeliverableRelPath(relPath, people)
+	if err != nil {
+		return markFirewallAuditStale(recCopy, "草稿接收人档案或路径已变更，需重新审校")
+	}
+
+	in := FirewallReviewInput{
+		CompanyManual:     companyManual,
+		ProjectID:         proj.ID,
+		ProjectName:       proj.Name,
+		ClientOrg:         proj.ClientOrg,
+		PartnerOrg:        proj.PartnerOrg,
+		ProjectSummary:    proj.Summary,
+		AgentMD:           agentMD,
+		ProjectGuardrails: cloneRuleItems(proj.Guardrails),
+		DeliverablePath:   relPath,
+		CandidateMarkdown: content,
+	}
+	if recipientID != "" {
+		person, ok := findPersonByID(people, recipientID)
+		if !ok {
+			return markFirewallAuditStale(recCopy, "草稿对应接收人档案已变更，需重新审校")
+		}
+		cloned := clonePerson(person)
+		in.Recipient = &cloned
+		in.RoleTips = workspace.DefaultRoleTips(cloned.Role)
+	}
+
+	liveDigest := ComputeFirewallInputDigest(in, manualMissing)
+	if recCopy.InputDigest == "" || recCopy.InputDigest != liveDigest {
+		return markFirewallAuditStale(recCopy, "草稿正文或适用审校规则已变更，需重新审校")
+	}
+	recCopy.Stale = false
+	recCopy.StaleReason = ""
+	return recCopy
+}
+
+func markFirewallAuditStale(rec workspace.FirewallAuditRecord, reason string) workspace.FirewallAuditRecord {
+	rec.Checks = slices.Clone(rec.Checks)
+	if rec.Checks == nil {
+		rec.Checks = []workspace.FirewallRuleCheck{}
+	}
+	rec.Stale = true
+	rec.StaleReason = reason
+	return rec
+}
+
+func validateExactVerdictFieldCasing(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	topAllowed := map[string]struct{}{"passed": {}, "checks": {}, "violations": {}}
+	for key := range top {
+		for canonical := range topAllowed {
+			if key != canonical && strings.EqualFold(key, canonical) {
+				return fmt.Errorf("unexpected field casing %q (expected %q)", key, canonical)
+			}
+		}
+	}
+	if checksRaw, ok := top["checks"]; ok {
+		var checks []map[string]json.RawMessage
+		if err := json.Unmarshal(checksRaw, &checks); err == nil {
+			checkAllowed := map[string]struct{}{"rule_id": {}, "rule_summary": {}, "passed": {}, "note": {}}
+			for i, chk := range checks {
+				for key := range chk {
+					for canonical := range checkAllowed {
+						if key != canonical && strings.EqualFold(key, canonical) {
+							return fmt.Errorf("checks[%d] has unexpected field casing %q (expected %q)", i, key, canonical)
+						}
+					}
+				}
+			}
+		}
+	}
+	if violsRaw, ok := top["violations"]; ok {
+		var viols []map[string]json.RawMessage
+		if err := json.Unmarshal(violsRaw, &viols); err == nil {
+			violAllowed := map[string]struct{}{"rule_id": {}, "level": {}, "excerpt": {}, "reason": {}, "suggestion": {}}
+			for i, v := range viols {
+				for key := range v {
+					for canonical := range violAllowed {
+						if key != canonical && strings.EqualFold(key, canonical) {
+							return fmt.Errorf("violations[%d] has unexpected field casing %q (expected %q)", i, key, canonical)
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func firewallParseRawVerdict(raw string) (reviewRawVerdict, error) {
 	cleaned := firewallStripCodeFence(raw)
 	if cleaned == "" {
@@ -503,6 +723,12 @@ func firewallParseRawVerdict(raw string) (reviewRawVerdict, error) {
 	}
 	if !strings.HasPrefix(cleaned, "{") || !strings.HasSuffix(cleaned, "}") {
 		return reviewRawVerdict{}, errors.New("guard: firewall reviewer output is not a JSON object")
+	}
+	if err := validateNoDuplicateJSONKeys([]byte(cleaned)); err != nil {
+		return reviewRawVerdict{}, fmt.Errorf("guard: ambiguous firewall verdict JSON: %w", err)
+	}
+	if err := validateExactVerdictFieldCasing([]byte(cleaned)); err != nil {
+		return reviewRawVerdict{}, fmt.Errorf("guard: invalid firewall verdict JSON fields: %w", err)
 	}
 
 	dec := json.NewDecoder(strings.NewReader(cleaned))

@@ -19,6 +19,7 @@ const (
 	ErrCodeNotFound              = "not_found"
 	ErrCodeInvalidInput          = "invalid_input"
 	ErrCodeConflict              = "conflict"
+	ErrCodeVersionConflict       = "version_conflict"
 	ErrCodeEvidenceBroken        = "evidence_broken"
 	ErrCodeDeliverableReferenced = "deliverable_referenced"
 	ErrCodeAgentBusy             = "agent_busy"
@@ -132,7 +133,8 @@ type CompanyManualResponse struct {
 
 // PutCompanyManualRequest is accepted by PUT /api/company/manual.
 type PutCompanyManualRequest struct {
-	Content *string `json:"content"`
+	Content         *string `json:"content"`
+	ExpectedVersion string  `json:"expected_version,omitempty"`
 }
 
 // ProjectListResponse is returned by GET /api/projects.
@@ -142,48 +144,72 @@ type ProjectListResponse struct {
 
 // ProjectResponse wraps a single Project for create/patch/decision endpoints.
 type ProjectResponse struct {
-	Project workspace.Project `json:"project"`
+	Project            workspace.Project `json:"project"`
+	Version            string            `json:"version,omitempty"`
+	CardUpdateVersions map[string]string `json:"card_update_versions,omitempty"`
 }
 
 // ProjectDetailResponse is the aggregated single-fetch payload for GET /api/projects/{id}.
 type ProjectDetailResponse struct {
-	Project      workspace.Project      `json:"project"`
-	People       workspace.PeopleFile   `json:"people"`
-	Board        workspace.BoardFile    `json:"board"`
-	Audits       workspace.AuditsFile   `json:"audits"`
-	LastDiff     *workspace.ProjectDiff `json:"last_diff"`
-	AgentMD      string                 `json:"agent_md"`
-	Sources      []workspace.FileEntry  `json:"sources"`
-	Deliverables []workspace.FileEntry  `json:"deliverables"`
-	Session      any                    `json:"session"`
+	Project            workspace.Project      `json:"project"`
+	People             workspace.PeopleFile   `json:"people"`
+	Board              workspace.BoardFile    `json:"board"`
+	Audits             workspace.AuditsFile   `json:"audits"`
+	LastDiff           *workspace.ProjectDiff `json:"last_diff"`
+	AgentMD            string                 `json:"agent_md"`
+	Sources            []workspace.FileEntry  `json:"sources"`
+	Deliverables       []workspace.FileEntry  `json:"deliverables"`
+	Session            any                    `json:"session"`
+	ProjectVersion     string                 `json:"project_version,omitempty"`
+	PeopleVersion      string                 `json:"people_version,omitempty"`
+	BoardVersion       string                 `json:"board_version,omitempty"`
+	AgentMDVersion     string                 `json:"agent_md_version,omitempty"`
+	CardUpdateVersions map[string]string      `json:"card_update_versions,omitempty"`
 }
 
 // PatchProjectRequest supports partial updates to project header fields and top-level lists.
 type PatchProjectRequest struct {
-	Name        *string                  `json:"name,omitempty"`
-	ClientOrg   *string                  `json:"client_org,omitempty"`
-	PartnerOrg  *string                  `json:"partner_org,omitempty"`
-	Status      *workspace.ProjectStatus `json:"status,omitempty"`
-	Stage       *string                  `json:"stage,omitempty"`
-	Summary     *string                  `json:"summary,omitempty"`
-	Workstreams *[]workspace.Workstream  `json:"workstreams,omitempty"`
-	Conflicts   *[]workspace.Conflict    `json:"conflicts,omitempty"`
-	Guardrails  *[]workspace.RuleItem    `json:"guardrails,omitempty"`
+	Name            *string                  `json:"name,omitempty"`
+	ClientOrg       *string                  `json:"client_org,omitempty"`
+	PartnerOrg      *string                  `json:"partner_org,omitempty"`
+	Status          *workspace.ProjectStatus `json:"status,omitempty"`
+	Stage           *string                  `json:"stage,omitempty"`
+	Summary         *string                  `json:"summary,omitempty"`
+	Workstreams     *[]workspace.Workstream  `json:"workstreams,omitempty"`
+	Conflicts       *[]workspace.Conflict    `json:"conflicts,omitempty"`
+	Guardrails      *[]workspace.RuleItem    `json:"guardrails,omitempty"`
+	ExpectedVersion string                   `json:"expected_version,omitempty"`
 }
 
 // CardUpdateDecisionRequest records a salesperson's final decision on a card update.
 type CardUpdateDecisionRequest struct {
-	Status workspace.CardUpdateStatus `json:"status"`
+	Status              workspace.CardUpdateStatus `json:"status"`
+	ExpectedVersion     string                     `json:"expected_version,omitempty"`
+	ExpectedItemVersion string                     `json:"expected_item_version,omitempty"`
 }
 
 // PutPeopleRequest replaces a project's people.json list.
 type PutPeopleRequest struct {
-	People *[]workspace.Person `json:"people"`
+	People          *[]workspace.Person `json:"people"`
+	ExpectedVersion string              `json:"expected_version,omitempty"`
+}
+
+// PutPeopleResponse returns the saved people list and its canonical content version.
+type PutPeopleResponse struct {
+	People  []workspace.Person `json:"people"`
+	Version string             `json:"version,omitempty"`
 }
 
 // PutBoardRequest replaces a project's board.json item list.
 type PutBoardRequest struct {
-	Items *[]workspace.BoardItem `json:"items"`
+	Items           *[]workspace.BoardItem `json:"items"`
+	ExpectedVersion string                 `json:"expected_version,omitempty"`
+}
+
+// PutBoardResponse returns the saved board items and canonical content version.
+type PutBoardResponse struct {
+	Items   []workspace.BoardItem `json:"items"`
+	Version string                `json:"version,omitempty"`
 }
 
 // TransferBoardItemRequest optionally specifies the target project for a cross-project board transfer.
@@ -208,8 +234,9 @@ type ProjectDocResponse struct {
 
 // PutProjectDocRequest is accepted by PUT /api/projects/{id}/docs.
 type PutProjectDocRequest struct {
-	Path    string  `json:"path"`
-	Content *string `json:"content"`
+	Path            string  `json:"path"`
+	Content         *string `json:"content"`
+	ExpectedVersion string  `json:"expected_version,omitempty"`
 }
 
 // DeleteProjectDocResponse is returned by DELETE /api/projects/{id}/docs.
@@ -225,7 +252,8 @@ type ReviewDeliverableRequest struct {
 
 // ReviewDeliverableResponse is returned by POST /api/projects/{id}/deliverables/review.
 type ReviewDeliverableResponse struct {
-	Audit workspace.FirewallAuditRecord `json:"audit"`
+	Audit          workspace.FirewallAuditRecord `json:"audit"`
+	ContentVersion string                        `json:"content_version,omitempty"`
 }
 
 // ModelsResponse is returned by GET /api/models with non-sensitive model metadata only.

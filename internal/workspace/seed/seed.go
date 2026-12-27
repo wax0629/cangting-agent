@@ -33,13 +33,184 @@ func EnsureInitialized(dataDir string) (bool, error) {
 	return ensureInitializedFromFS(dataDir, sub)
 }
 
-// Reset removes company/ and projects/ under dataDir and re-materializes the factory seed assets.
-func Reset(dataDir string) error {
+type movedResetDir struct {
+	name      string
+	target    string
+	backup    string
+	hadBackup bool
+}
+
+// StagedReset holds a pre-materialized seed snapshot ready to swap into dataDir
+// with rollback support across both directory activation and external store clearing.
+type StagedReset struct {
+	realRoot  string
+	stageDir  string
+	backupDir string
+	moved     []movedResetDir
+	activated bool
+	finalized bool
+}
+
+// StageReset materializes the embedded factory seed into a hidden temporary directory under dataDir
+// without modifying the live company/ or projects/ directories yet.
+func StageReset(dataDir string) (*StagedReset, error) {
 	sub, err := fs.Sub(assetsFS, assetsRoot)
 	if err != nil {
-		return fmt.Errorf("open embedded assets: %w", err)
+		return nil, fmt.Errorf("open embedded assets: %w", err)
 	}
-	return resetFromFS(dataDir, sub)
+	return stageResetFromFS(dataDir, sub)
+}
+
+// Activate swaps the staged company/ and projects/ trees into dataDir while retaining
+// the pre-reset backup so Abort can restore live files if a later step (such as DB clearing) fails.
+func (s *StagedReset) Activate() error {
+	if s == nil || s.stageDir == "" || s.activated || s.finalized {
+		return errors.New("seed: staged reset is nil or already consumed")
+	}
+
+	backupDir, err := os.MkdirTemp(s.realRoot, ".seed-backup-*")
+	if err != nil {
+		return fmt.Errorf("create seed backup dir: %w", err)
+	}
+
+	moved := make([]movedResetDir, 0, 2)
+	rollback := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			mp := moved[i]
+			_ = os.RemoveAll(mp.target)
+			if mp.hadBackup {
+				_ = os.Rename(mp.backup, mp.target)
+			}
+		}
+		_ = os.RemoveAll(backupDir)
+	}
+
+	for _, name := range []string{companyDirName, projectsDirName} {
+		target, err := verifySafeRelPath(s.realRoot, name)
+		if err != nil {
+			rollback()
+			return fmt.Errorf("validate %s: %w", name, err)
+		}
+		stagedSrc := filepath.Join(s.stageDir, name)
+		backupDst := filepath.Join(backupDir, name)
+
+		hadBackup := false
+		if _, statErr := os.Lstat(target); statErr == nil {
+			if err := os.Rename(target, backupDst); err != nil {
+				rollback()
+				return fmt.Errorf("backup %s: %w", name, err)
+			}
+			hadBackup = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			rollback()
+			return fmt.Errorf("stat %s: %w", name, statErr)
+		}
+
+		if err := os.Rename(stagedSrc, target); err != nil {
+			if hadBackup {
+				_ = os.Rename(backupDst, target)
+			}
+			rollback()
+			return fmt.Errorf("activate staged %s: %w", name, err)
+		}
+		moved = append(moved, movedResetDir{
+			name:      name,
+			target:    target,
+			backup:    backupDst,
+			hadBackup: hadBackup,
+		})
+	}
+
+	s.backupDir = backupDir
+	s.moved = moved
+	s.activated = true
+	return nil
+}
+
+// Finalize deletes the retained pre-reset backup and staging directories once all reset steps succeed.
+func (s *StagedReset) Finalize() {
+	if s == nil || s.finalized {
+		return
+	}
+	s.finalized = true
+	if s.backupDir != "" {
+		_ = os.RemoveAll(s.backupDir)
+		s.backupDir = ""
+	}
+	if s.stageDir != "" {
+		_ = os.RemoveAll(s.stageDir)
+		s.stageDir = ""
+	}
+	s.moved = nil
+}
+
+// Abort restores the pre-reset company/ and projects/ directories if Activate has run without Finalize,
+// and cleans up all temporary directories.
+func (s *StagedReset) Abort() {
+	if s == nil || s.finalized {
+		return
+	}
+	if s.activated {
+		for i := len(s.moved) - 1; i >= 0; i-- {
+			mp := s.moved[i]
+			_ = os.RemoveAll(mp.target)
+			if mp.hadBackup {
+				_ = os.Rename(mp.backup, mp.target)
+			}
+		}
+		s.activated = false
+		s.moved = nil
+	}
+	if s.backupDir != "" {
+		_ = os.RemoveAll(s.backupDir)
+		s.backupDir = ""
+	}
+	if s.stageDir != "" {
+		_ = os.RemoveAll(s.stageDir)
+		s.stageDir = ""
+	}
+}
+
+// Commit atomically swaps the staged company/ and projects/ trees into dataDir and removes the backup.
+func (s *StagedReset) Commit() error {
+	if err := s.Activate(); err != nil {
+		s.Abort()
+		return err
+	}
+	s.Finalize()
+	return nil
+}
+
+func stageResetFromFS(dataDir string, srcFS fs.FS) (*StagedReset, error) {
+	root, err := cleanDataDir(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := ensureRootDir(root)
+	if err != nil {
+		return nil, err
+	}
+	stageDir, err := os.MkdirTemp(realRoot, ".seed-stage-*")
+	if err != nil {
+		return nil, fmt.Errorf("create seed stage dir: %w", err)
+	}
+	if err := materializeFromFS(stageDir, srcFS); err != nil {
+		_ = os.RemoveAll(stageDir)
+		return nil, err
+	}
+	return &StagedReset{
+		realRoot: realRoot,
+		stageDir: stageDir,
+	}, nil
+}
+
+// Reset removes company/ and projects/ under dataDir and re-materializes the factory seed assets.
+func Reset(dataDir string) error {
+	staged, err := StageReset(dataDir)
+	if err != nil {
+		return err
+	}
+	return staged.Commit()
 }
 
 func ensureInitializedFromFS(dataDir string, srcFS fs.FS) (bool, error) {
@@ -63,27 +234,11 @@ func ensureInitializedFromFS(dataDir string, srcFS fs.FS) (bool, error) {
 }
 
 func resetFromFS(dataDir string, srcFS fs.FS) error {
-	root, err := cleanDataDir(dataDir)
+	staged, err := stageResetFromFS(dataDir, srcFS)
 	if err != nil {
 		return err
 	}
-
-	realRoot, err := ensureRootDir(root)
-	if err != nil {
-		return err
-	}
-
-	for _, name := range []string{companyDirName, projectsDirName} {
-		target, err := verifySafeRelPath(realRoot, name)
-		if err != nil {
-			return fmt.Errorf("validate %s: %w", name, err)
-		}
-		if err := os.RemoveAll(target); err != nil {
-			return fmt.Errorf("remove %s: %w", name, err)
-		}
-	}
-
-	return materializeFromFS(root, srcFS)
+	return staged.Commit()
 }
 
 func cleanDataDir(dataDir string) (string, error) {

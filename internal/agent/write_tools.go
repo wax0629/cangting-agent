@@ -56,32 +56,32 @@ type classifierTool interface {
 	ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error)
 }
 
-type failedStepRules struct {
-	stepNo    int
-	byProject map[string]string
+type plannedRuleCall struct {
+	toolUseID string
+	relPath   string
+}
+
+type stepRuleState struct {
+	stepNo     int
+	failedByP  map[string]string
+	pendingByP map[string][]plannedRuleCall
 }
 
 const maxTrackedRunStepBarriers = 64
 
 type stepRuleBarrier struct {
 	mu    sync.Mutex
-	byRun map[string]failedStepRules
+	byRun map[string]stepRuleState
 	order []string
 }
 
 func newStepRuleBarrier() *stepRuleBarrier {
 	return &stepRuleBarrier{
-		byRun: make(map[string]failedStepRules),
+		byRun: make(map[string]stepRuleState),
 	}
 }
 
-func (b *stepRuleBarrier) recordFailure(runID string, stepNo int, projectID, relPath string) {
-	if runID == "" || stepNo <= 0 || projectID == "" || relPath == "" {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
+func (b *stepRuleBarrier) ensureRunStepLocked(runID string, stepNo int) stepRuleState {
 	entry, exists := b.byRun[runID]
 	if !exists {
 		if len(b.order) >= maxTrackedRunStepBarriers {
@@ -92,15 +92,82 @@ func (b *stepRuleBarrier) recordFailure(runID string, stepNo int, projectID, rel
 		b.order = append(b.order, runID)
 	}
 	if !exists || entry.stepNo != stepNo {
-		entry = failedStepRules{
-			stepNo:    stepNo,
-			byProject: make(map[string]string),
+		entry = stepRuleState{
+			stepNo:     stepNo,
+			failedByP:  make(map[string]string),
+			pendingByP: make(map[string][]plannedRuleCall),
 		}
 	}
-	if _, already := entry.byProject[projectID]; !already {
-		entry.byProject[projectID] = relPath
+	return entry
+}
+
+func (b *stepRuleBarrier) recordPlannedRule(runID string, stepNo int, projectID, toolUseID, relPath string) {
+	if runID == "" || stepNo <= 0 || projectID == "" || relPath == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry := b.ensureRunStepLocked(runID, stepNo)
+	existing := entry.pendingByP[projectID]
+	for _, p := range existing {
+		if toolUseID != "" && p.toolUseID == toolUseID {
+			b.byRun[runID] = entry
+			return
+		}
+	}
+	entry.pendingByP[projectID] = append(existing, plannedRuleCall{
+		toolUseID: toolUseID,
+		relPath:   relPath,
+	})
+	b.byRun[runID] = entry
+}
+
+func (b *stepRuleBarrier) markRuleCommitted(runID string, stepNo int, projectID, toolUseID, relPath string) {
+	if runID == "" || stepNo <= 0 || projectID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry, ok := b.byRun[runID]
+	if !ok || entry.stepNo != stepNo {
+		return
+	}
+	list := entry.pendingByP[projectID]
+	if len(list) == 0 {
+		return
+	}
+	remaining := make([]plannedRuleCall, 0, len(list))
+	removed := false
+	for _, p := range list {
+		if !removed && ((toolUseID != "" && p.toolUseID == toolUseID) || (toolUseID == "" && p.relPath == relPath)) {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, p)
+	}
+	if len(remaining) == 0 {
+		delete(entry.pendingByP, projectID)
+	} else {
+		entry.pendingByP[projectID] = remaining
 	}
 	b.byRun[runID] = entry
+}
+
+func (b *stepRuleBarrier) recordFailure(runID string, stepNo int, projectID, toolUseID, relPath string) {
+	if runID == "" || stepNo <= 0 || projectID == "" || relPath == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry := b.ensureRunStepLocked(runID, stepNo)
+	if _, already := entry.failedByP[projectID]; !already {
+		entry.failedByP[projectID] = relPath
+	}
+	b.byRun[runID] = entry
+	_ = toolUseID
 }
 
 func (b *stepRuleBarrier) failedRule(runID string, stepNo int, projectID string) string {
@@ -114,7 +181,25 @@ func (b *stepRuleBarrier) failedRule(runID string, stepNo int, projectID string)
 	if !ok || entry.stepNo != stepNo {
 		return ""
 	}
-	return entry.byProject[projectID]
+	return entry.failedByP[projectID]
+}
+
+func (b *stepRuleBarrier) pendingRule(runID string, stepNo int, projectID string) string {
+	if runID == "" || stepNo <= 0 || projectID == "" {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	entry, ok := b.byRun[runID]
+	if !ok || entry.stepNo != stepNo {
+		return ""
+	}
+	list := entry.pendingByP[projectID]
+	if len(list) == 0 {
+		return ""
+	}
+	return list[0].relPath
 }
 
 type stepRuleBarrierTool struct {
@@ -128,7 +213,14 @@ func (t *stepRuleBarrierTool) Schema() json.RawMessage     { return t.inner.Sche
 func (t *stepRuleBarrierTool) SideEffect() core.SideEffect { return t.inner.SideEffect() }
 
 func (t *stepRuleBarrierTool) ClassifyCall(ctx context.Context, call core.Call) (core.CallMetadata, error) {
-	return t.inner.ClassifyCall(ctx, call)
+	meta, err := t.inner.ClassifyCall(ctx, call)
+	if err == nil {
+		relPath, projectID, isRule, _ := extractProjectMutationRole(call.Input)
+		if isRule && call.RunID != "" && call.StepNo > 0 && projectID != "" {
+			t.barrier.recordPlannedRule(call.RunID, call.StepNo, projectID, call.ToolUseID, relPath)
+		}
+	}
+	return meta, err
 }
 
 func (t *stepRuleBarrierTool) Execute(ctx context.Context, call core.Call) (core.Result, error) {
@@ -145,11 +237,26 @@ func (t *stepRuleBarrierTool) Execute(ctx context.Context, call core.Call) (core
 			)
 			return rmErrorResult("validation_failed", resolvedTarget, relPath, msg), nil
 		}
+		if pendingPath := t.barrier.pendingRule(call.RunID, call.StepNo, projectID); pendingPath != "" {
+			resolvedTarget := tools.TargetPrefixWorkspace + relPath
+			msg := fmt.Sprintf(
+				"%v: deliverable %s deferred because rule/ledger update %s is also scheduled later in the same step; commit %s first, then submit the deliverable draft in the next step so firewall audits against the latest rules",
+				guard.ErrValidationFailed,
+				relPath,
+				pendingPath,
+				pendingPath,
+			)
+			return rmErrorResult("validation_failed", resolvedTarget, relPath, msg), nil
+		}
 	}
 
 	res, err := t.inner.Execute(ctx, call)
-	if (err != nil || res.IsError) && isRule && call.RunID != "" && call.StepNo > 0 {
-		t.barrier.recordFailure(call.RunID, call.StepNo, projectID, relPath)
+	if isRule && call.RunID != "" && call.StepNo > 0 {
+		if err != nil || res.IsError {
+			t.barrier.recordFailure(call.RunID, call.StepNo, projectID, call.ToolUseID, relPath)
+		} else {
+			t.barrier.markRuleCommitted(call.RunID, call.StepNo, projectID, call.ToolUseID, relPath)
+		}
 	}
 	return res, err
 }
@@ -181,9 +288,18 @@ func extractProjectMutationRole(rawInput json.RawMessage) (relPath, projectID st
 	return norm, pid, false, false
 }
 
+// SessionProjectResolver maps an Eri session ID to its owning workspace project ID.
+type SessionProjectResolver func(ctx context.Context, sessionID string) (string, bool)
+
 // NewGuardPolicyHook constructs a pre-execution PolicyHook that blocks unauthorized tools,
 // out-of-scope targets, read-only mutations, raw source overwrites, and non-deliverable deletes.
 func NewGuardPolicyHook(g MutationGuard) core.PolicyHook {
+	return NewScopedGuardPolicyHook(g, nil)
+}
+
+// NewScopedGuardPolicyHook constructs a PolicyHook that additionally restricts mutating tools
+// (write, edit, rm) to the active session's own project directory while keeping read tools cross-project.
+func NewScopedGuardPolicyHook(g MutationGuard, resolveProject SessionProjectResolver) core.PolicyHook {
 	return core.PolicyHookFunc(func(ctx context.Context, req core.PolicyRequest) (core.PolicyDecision, error) {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -205,16 +321,59 @@ func NewGuardPolicyHook(g MutationGuard) core.PolicyHook {
 		switch toolName {
 		case ToolNameLS, ToolNameGrep, tools.ToolNameRead:
 			return policyAllow(), nil
-		case tools.ToolNameWrite:
-			return policyEvaluateMutatingTarget(g, relPath, false, false)
-		case tools.ToolNameEdit:
-			return policyEvaluateMutatingTarget(g, relPath, true, false)
-		case ToolNameRM:
-			return policyEvaluateMutatingTarget(g, relPath, false, true)
+		case tools.ToolNameWrite, tools.ToolNameEdit, ToolNameRM:
+			if deny := policyCheckSessionProjectScope(ctx, resolveProject, req.Call.SessionID, relPath); deny != "" {
+				return policyDeny(deny), nil
+			}
+			switch toolName {
+			case tools.ToolNameWrite:
+				return policyEvaluateMutatingTarget(g, relPath, false, false)
+			case tools.ToolNameEdit:
+				return policyEvaluateMutatingTarget(g, relPath, true, false)
+			default:
+				return policyEvaluateMutatingTarget(g, relPath, false, true)
+			}
 		default:
 			return policyDeny(fmt.Sprintf("tool %q is not permitted in this workspace", toolName)), nil
 		}
 	})
+}
+
+func policyCheckSessionProjectScope(
+	ctx context.Context,
+	resolveProject SessionProjectResolver,
+	sessionID string,
+	relPath string,
+) string {
+	if resolveProject == nil {
+		return ""
+	}
+	parts := strings.Split(relPath, "/")
+	if len(parts) < 2 || parts[0] != "projects" || parts[1] == "" {
+		return ""
+	}
+	trimmedSessionID := strings.TrimSpace(sessionID)
+	if trimmedSessionID == "" {
+		return fmt.Sprintf(
+			"project scope check failed: missing session_id while attempting to mutate %q",
+			relPath,
+		)
+	}
+	sessionProjID, ok := resolveProject(ctx, trimmedSessionID)
+	sessionProjID = strings.TrimSpace(sessionProjID)
+	if !ok || sessionProjID == "" {
+		return fmt.Sprintf(
+			"project scope check failed: unable to resolve bound project for session %q while attempting to mutate %q",
+			trimmedSessionID, relPath,
+		)
+	}
+	if parts[1] != sessionProjID {
+		return fmt.Sprintf(
+			"cross-project write is forbidden: this session belongs to project %q and cannot modify %q (read other projects freely and record a cross_project board item in %q for salesperson transfer)",
+			sessionProjID, relPath, sessionProjID,
+		)
+	}
+	return ""
 }
 
 type writeGuardAdapter struct {
@@ -260,14 +419,12 @@ func (a *writeGuardAdapter) WriteFile(ctx context.Context, req tools.WriteFileRe
 	if err := a.guard.CheckTargetAllowed(relPath, false); err != nil {
 		return tools.WriteFileResult{}, writeMapGuardError(relPath, err, false)
 	}
-	if err := writeCheckExpectedVersion(a.mgr, relPath, req.ExpectedVersion); err != nil {
-		return tools.WriteFileResult{}, err
-	}
 
 	res, err := a.guard.Write(ctx, guard.WriteRequest{
-		RelPath:    relPath,
-		Content:    req.Content,
-		CreateOnly: req.CreateOnly,
+		RelPath:         relPath,
+		Content:         req.Content,
+		CreateOnly:      req.CreateOnly,
+		ExpectedVersion: req.ExpectedVersion,
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -277,19 +434,23 @@ func (a *writeGuardAdapter) WriteFile(ctx context.Context, req tools.WriteFileRe
 	}
 
 	canonicalPath := cmp.Or(res.RelPath, relPath)
-	// Read back committed bytes so JSON pretty-printing yields the exact version fingerprint read will compute.
-	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
-	if err != nil {
-		return tools.WriteFileResult{}, err
-	}
-
-	version := ComputeContentVersion(req.Content)
+	version := res.Version
 	bytesWritten := cmp.Or(res.BytesWritten, len(req.Content))
 	totalLines := cmp.Or(res.TotalLines, writeCountLines(req.Content))
-	if exists {
-		version = ComputeContentVersion(diskContent)
-		bytesWritten = len(diskContent)
-		totalLines = writeCountLines(diskContent)
+	// Prefer the version computed inside Guard's lock so concurrent human writes immediately after unlock
+	// can never leak their newer version back to this agent call. Fall back to reading disk only for test stubs.
+	if version == "" {
+		diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+		if err != nil {
+			return tools.WriteFileResult{}, err
+		}
+		if exists {
+			version = ComputeContentVersion(diskContent)
+			bytesWritten = len(diskContent)
+			totalLines = writeCountLines(diskContent)
+		} else {
+			version = ComputeContentVersion(req.Content)
+		}
 	}
 
 	return tools.WriteFileResult{
@@ -326,15 +487,13 @@ func (a *writeGuardAdapter) EditFile(ctx context.Context, req tools.EditFileRequ
 	if err := a.guard.CheckTargetAllowed(relPath, true); err != nil {
 		return tools.EditFileResult{}, writeMapGuardError(relPath, err, true)
 	}
-	if err := writeCheckExpectedVersion(a.mgr, relPath, req.ExpectedVersion); err != nil {
-		return tools.EditFileResult{}, err
-	}
 
 	res, err := a.guard.Edit(ctx, guard.EditRequest{
-		RelPath:    relPath,
-		OldText:    req.OldText,
-		NewText:    req.NewText,
-		ReplaceAll: req.ReplaceAll,
+		RelPath:         relPath,
+		OldText:         req.OldText,
+		NewText:         req.NewText,
+		ReplaceAll:      req.ReplaceAll,
+		ExpectedVersion: req.ExpectedVersion,
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -344,14 +503,15 @@ func (a *writeGuardAdapter) EditFile(ctx context.Context, req tools.EditFileRequ
 	}
 
 	canonicalPath := cmp.Or(res.RelPath, relPath)
-	diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
-	if err != nil {
-		return tools.EditFileResult{}, err
-	}
-
-	version := ""
-	if exists {
-		version = ComputeContentVersion(diskContent)
+	version := res.Version
+	if version == "" {
+		diskContent, exists, err := writeReadVisibleFile(a.mgr, canonicalPath)
+		if err != nil {
+			return tools.EditFileResult{}, err
+		}
+		if exists {
+			version = ComputeContentVersion(diskContent)
+		}
 	}
 
 	return tools.EditFileResult{
@@ -401,35 +561,18 @@ func writeReadVisibleFile(mgr *workspace.Manager, relPath string) (string, bool,
 	return string(data), true, nil
 }
 
-func writeCheckExpectedVersion(mgr *workspace.Manager, relPath, expectedVersion string) error {
-	if expectedVersion == "" {
-		return nil
-	}
-	content, exists, err := writeReadVisibleFile(mgr, relPath)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return &tools.VersionConflictError{
-			Path:            relPath,
-			ExpectedVersion: expectedVersion,
-			Missing:         true,
-		}
-	}
-	currentVersion := ComputeContentVersion(content)
-	if currentVersion != expectedVersion {
-		return &tools.VersionConflictError{
-			Path:            relPath,
-			ExpectedVersion: expectedVersion,
-			CurrentVersion:  currentVersion,
-		}
-	}
-	return nil
-}
-
 func writeMapGuardError(relPath string, err error, isEdit bool) error {
 	if err == nil {
 		return nil
+	}
+	var guardVC *guard.VersionConflictError
+	if errors.As(err, &guardVC) {
+		return &tools.VersionConflictError{
+			Path:            cmp.Or(guardVC.RelPath, relPath),
+			ExpectedVersion: guardVC.ExpectedVersion,
+			CurrentVersion:  guardVC.CurrentVersion,
+			Missing:         guardVC.Missing,
+		}
 	}
 	if errors.Is(err, tools.ErrVersionConflict) ||
 		errors.Is(err, tools.ErrAlreadyExists) ||

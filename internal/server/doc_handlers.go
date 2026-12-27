@@ -86,12 +86,11 @@ func (s *Server) handleGetProjectDoc(w http.ResponseWriter, r *http.Request) {
 			}
 			if aerr == nil {
 				if rec, ok := audits.Records[relPath]; ok {
-					recCopy := rec
-					recCopy.Checks = slices.Clone(rec.Checks)
-					if recCopy.Checks == nil {
-						recCopy.Checks = []workspace.FirewallRuleCheck{}
+					evaluated, evalErr := s.evaluateSingleDeliverableAuditLocked(projectID, relPath, content, rec)
+					if evalErr != nil {
+						return apiResult{err: evalErr}
 					}
-					latestAudit = &recCopy
+					latestAudit = &evaluated
 				}
 			}
 		}
@@ -131,6 +130,7 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := *req.Content
+	expectedVersion := extractExpectedVersion(r, req.ExpectedVersion)
 
 	res := func() apiResult {
 		s.resetMu.RLock()
@@ -149,6 +149,24 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 
 		switch kind {
 		case projectDocAgentMD:
+			if expectedVersion != "" {
+				cur, rerr := s.mgr.ReadAgentMD(projectID)
+				exists := true
+				if rerr != nil {
+					if errors.Is(rerr, workspace.ErrNotFound) {
+						exists = false
+					} else {
+						return apiResult{err: rerr}
+					}
+				}
+				curVer := ""
+				if exists {
+					curVer = computeContentVersion(cur)
+				}
+				if !versionConditionMatches(expectedVersion, curVer, exists) {
+					return versionConflictResult("项目记忆 AGENT.md", expectedVersion, curVer)
+				}
+			}
 			if err := s.mgr.WriteAgentMD(projectID, content); err != nil {
 				return apiResult{err: err}
 			}
@@ -163,15 +181,27 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case projectDocSource:
-			_, alias, cerr := s.findExactDocPathLocked(projectID, projectDocSource, req.Path)
+			exact, alias, cerr := s.findExactDocPathLocked(projectID, projectDocSource, req.Path)
 			if cerr != nil {
 				return apiResult{err: cerr}
 			}
-			if alias != "" {
+			if !exact && alias != "" {
 				return apiResult{
 					status:  http.StatusBadRequest,
 					errCode: ErrCodeInvalidInput,
 					errMsg:  fmt.Sprintf("source path %q conflicts with existing %q differing only by case", req.Path, alias),
+				}
+			}
+			if expectedVersion != "" {
+				if !exact {
+					return versionConflictResult(req.Path, expectedVersion, "")
+				}
+				cur, rerr := s.mgr.ReadProjectMarkdown(projectID, req.Path)
+				if rerr != nil {
+					return apiResult{err: rerr}
+				}
+				if curVer := computeContentVersion(cur); !versionConditionMatches(expectedVersion, curVer, true) {
+					return versionConflictResult(req.Path, expectedVersion, curVer)
 				}
 			}
 
@@ -240,6 +270,14 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 					return apiResult{err: err}
 				}
 			}
+			if expectedVersion != "" {
+				if !exact {
+					return versionConflictResult(req.Path, expectedVersion, "")
+				}
+				if curVer := computeContentVersion(existingContent); !versionConditionMatches(expectedVersion, curVer, true) {
+					return versionConflictResult(req.Path, expectedVersion, curVer)
+				}
+			}
 
 			audits, aerr := s.mgr.ReadAudits(projectID)
 			if aerr != nil && !errors.Is(aerr, workspace.ErrNotFound) {
@@ -266,12 +304,11 @@ func (s *Server) handlePutProjectDoc(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				} else if rec, ok := audits.Records[req.Path]; ok {
-					recCopy := rec
-					recCopy.Checks = slices.Clone(rec.Checks)
-					if recCopy.Checks == nil {
-						recCopy.Checks = []workspace.FirewallRuleCheck{}
+					evaluated, evalErr := s.evaluateSingleDeliverableAuditLocked(projectID, req.Path, content, rec)
+					if evalErr != nil {
+						return apiResult{err: evalErr}
 					}
-					latestAudit = &recCopy
+					latestAudit = &evaluated
 				}
 			}
 
@@ -520,9 +557,44 @@ func (s *Server) handleReviewDeliverable(w http.ResponseWriter, r *http.Request)
 			return apiResult{err: err}
 		}
 
-		return apiResult{status: http.StatusOK, payload: ReviewDeliverableResponse{Audit: record}}
+		return apiResult{
+			status: http.StatusOK,
+			payload: ReviewDeliverableResponse{
+				Audit:          record,
+				ContentVersion: record.ContentVersion,
+			},
+		}
 	}()
 	writeAPIResult(w, res)
+}
+
+func (s *Server) evaluateAuditsFileLocked(
+	projectID string,
+	proj workspace.Project,
+	people workspace.PeopleFile,
+	agentMD string,
+	audits workspace.AuditsFile,
+) (workspace.AuditsFile, error) {
+	return guard.EvaluateProjectAudits(s.mgr, projectID, proj, people, agentMD, audits)
+}
+
+func (s *Server) evaluateSingleDeliverableAuditLocked(
+	projectID, relPath, content string,
+	rec workspace.FirewallAuditRecord,
+) (workspace.FirewallAuditRecord, error) {
+	proj, err := s.mgr.ReadProject(projectID)
+	if err != nil {
+		return workspace.FirewallAuditRecord{}, err
+	}
+	people, err := s.readPeopleOrEmptyLocked(projectID)
+	if err != nil {
+		return workspace.FirewallAuditRecord{}, err
+	}
+	agentMD, err := s.mgr.ReadAgentMD(projectID)
+	if err != nil && !errors.Is(err, workspace.ErrNotFound) {
+		return workspace.FirewallAuditRecord{}, err
+	}
+	return guard.EvaluateDeliverableAudit(s.mgr, proj, people, agentMD, relPath, content, rec)
 }
 
 type manualReviewSnapshot struct {
@@ -733,10 +805,12 @@ func buildManualAuditRecord(
 	}
 
 	return workspace.FirewallAuditRecord{
-		CheckedAt:   now.UTC().Format(time.RFC3339),
-		RecipientID: recipientID,
-		Passed:      passed,
-		Checks:      checks,
+		CheckedAt:      now.UTC().Format(time.RFC3339),
+		RecipientID:    recipientID,
+		InputDigest:    guard.ComputeFirewallInputDigest(in, manualMissing),
+		ContentVersion: computeContentVersion(in.CandidateMarkdown),
+		Passed:         passed,
+		Checks:         checks,
 	}
 }
 
@@ -826,20 +900,43 @@ func (s *Server) pruneEmptyDeliverableBucketLocked(projectID, bucket string) {
 }
 
 func validateAllEvidenceLocked(
-	projectID string,
+	_ string,
 	proj workspace.Project,
 	people workspace.PeopleFile,
 	board workspace.BoardFile,
 	sources map[string]string,
 ) error {
-	if err := workspace.ValidateProject(proj, people, sources); err != nil {
-		return err
+	for i, cu := range proj.CardUpdates {
+		if err := workspace.ValidateEvidenceRefs(cu.Evidence, sources); err != nil {
+			return fmt.Errorf("project.card_updates[%d] (%s).evidence: %w", i, cu.ID, err)
+		}
 	}
-	if err := workspace.ValidatePeople(people, sources); err != nil {
-		return err
+	for i, conflict := range proj.Conflicts {
+		for j, side := range conflict.Sides {
+			if err := workspace.ValidateEvidenceRefs(side.Evidence, sources); err != nil {
+				return fmt.Errorf("project.conflicts[%d] (%s).sides[%d].evidence: %w", i, conflict.ID, j, err)
+			}
+		}
 	}
-	if err := workspace.ValidateBoardForProject(projectID, board, people, sources); err != nil {
-		return err
+	for i, gr := range proj.Guardrails {
+		if err := workspace.ValidateEvidenceRefs(gr.Evidence, sources); err != nil {
+			return fmt.Errorf("project.guardrails[%d] (%s).evidence: %w", i, gr.ID, err)
+		}
+	}
+	for i, person := range people.People {
+		for j, bd := range person.Boundaries {
+			if err := workspace.ValidateEvidenceRefs(bd.Evidence, sources); err != nil {
+				return fmt.Errorf("people[%d] (%s).boundaries[%d] (%s).evidence: %w", i, person.ID, j, bd.ID, err)
+			}
+		}
+	}
+	for i, item := range board.Items {
+		if err := workspace.ValidateEvidenceRefs(item.RaisedEvidence, sources); err != nil {
+			return fmt.Errorf("board.items[%d] (%s).raised_evidence: %w", i, item.ID, err)
+		}
+		if err := workspace.ValidateEvidenceRefs(item.ResolvedEvidence, sources); err != nil {
+			return fmt.Errorf("board.items[%d] (%s).resolved_evidence: %w", i, item.ID, err)
+		}
 	}
 	return nil
 }

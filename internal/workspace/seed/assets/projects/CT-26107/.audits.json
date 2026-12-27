@@ -1,33 +1,10 @@
 {
   "records": {
-    "deliverables/person-wei/技术背景同步与核查请求.md": {
-      "checked_at": "2026-12-16T16:10:00+08:00",
-      "recipient_id": "person-wei",
-      "passed": true,
-      "checks": [
-        {
-          "rule_id": "rule-wei-sync-experiment-context",
-          "rule_summary": "完整同步惯导与水听器逐帧时间同步实验用途，分清历史展会原片对应固件、两版固件时间基准与当前配置能力三层核查点",
-          "passed": true,
-          "note": "已写明惯导、水听器、Python脚本对齐，并区分历史原片固件留存、两版固件采集端/接收端基准与当前配置接口清单"
-        },
-        {
-          "rule_id": "gr-interface-list-only",
-          "rule_summary": "接口核查与数据样例申请严格对齐设备配置接口清单口径",
-          "passed": true,
-          "note": "已注明按当前配置接口清单确认，未擅自承诺超清单定制"
-        },
-        {
-          "rule_id": "gr-media-clean-uncompressed",
-          "rule_summary": "明确先核查原片是否满足 20~30 秒池底走板、无烧字水印、无游泳画面，并要求原文件传输不经微信压缩",
-          "passed": true,
-          "note": "原片核查筛选条件与原文件传输要求完整覆盖且未预支筛选结果"
-        }
-      ]
-    },
     "deliverables/person-tang/技术跟进与样片接口回复.md": {
       "checked_at": "2026-12-16T16:12:00+08:00",
       "recipient_id": "person-tang",
+      "input_digest": "sha256:986fc3b9acae6e3adae3b0eb6891b52edb57a5fd4eda4a07b305f192352c32f6",
+      "content_version": "sha256:3e99fd5eac3a73d8",
       "passed": true,
       "checks": [
         {
@@ -56,9 +33,38 @@
         }
       ]
     },
+    "deliverables/person-wei/技术背景同步与核查请求.md": {
+      "checked_at": "2026-12-16T16:10:00+08:00",
+      "recipient_id": "person-wei",
+      "input_digest": "sha256:7b03ffaeda2fba3b91e089bcb3d187c5ecf90c2c81dca9d83be0946782e395cf",
+      "content_version": "sha256:e97a63c239cdbadb",
+      "passed": true,
+      "checks": [
+        {
+          "rule_id": "rule-wei-sync-experiment-context",
+          "rule_summary": "完整同步惯导与水听器逐帧时间同步实验用途，分清历史展会原片对应固件、两版固件时间基准与当前配置能力三层核查点",
+          "passed": true,
+          "note": "已写明惯导、水听器、Python脚本对齐，并区分历史原片固件留存、两版固件采集端/接收端基准与当前配置接口清单"
+        },
+        {
+          "rule_id": "gr-interface-list-only",
+          "rule_summary": "接口核查与数据样例申请严格对齐设备配置接口清单口径",
+          "passed": true,
+          "note": "已注明按当前配置接口清单确认，未擅自承诺超清单定制"
+        },
+        {
+          "rule_id": "gr-media-clean-uncompressed",
+          "rule_summary": "明确先核查原片是否满足 20~30 秒池底走板、无烧字水印、无游泳画面，并要求原文件传输不经微信压缩",
+          "passed": true,
+          "note": "原片核查筛选条件与原文件传输要求完整覆盖且未预支筛选结果"
+        }
+      ]
+    },
     "deliverables/person-zhou/拆分报价说明框架.md": {
       "checked_at": "2026-12-16T16:15:00+08:00",
       "recipient_id": "person-zhou",
+      "input_digest": "sha256:d5baf7c9e14baf9f300bda6198c3bc8778c33621514eb26b6a96be24cc166959",
+      "content_version": "sha256:58e8fd856654482c",
       "passed": true,
       "checks": [
         {

@@ -271,8 +271,15 @@ func ValidateBoardForProject(currentProjectID string, bf BoardFile, people Peopl
 			}
 		}
 		if item.DeliverablePath != "" {
-			if _, err := ValidateDeliverableRelPath(item.DeliverablePath, people); err != nil {
+			recipientID, err := ValidateDeliverableRelPath(item.DeliverablePath, people)
+			if err != nil {
 				return fmt.Errorf("board.items[%d] (%s).deliverable_path: %w", i, item.ID, err)
+			}
+			if item.TargetPersonID != "" && recipientID != "" && recipientID != item.TargetPersonID {
+				return fmt.Errorf(
+					"board.items[%d] (%s).deliverable_path: %w: deliverable belongs to recipient %q, which does not match target_person_id %q",
+					i, item.ID, ErrInvalidDeliverablePath, recipientID, item.TargetPersonID,
+				)
 			}
 		}
 		if item.CrossProject != nil {

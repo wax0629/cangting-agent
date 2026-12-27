@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/wax0629/cangting-agent/internal/guard"
 	"github.com/wax0629/cangting-agent/internal/workspace"
 	"github.com/wax0629/eri/pkg/core"
 	"github.com/wax0629/eri/pkg/core/store"
@@ -96,6 +97,13 @@ func (h *ctxWorkspaceHook) BuildContext(ctx context.Context, in core.ContextHook
 			missingProjectID = activeProjectID
 			activeProjectID = ""
 		} else {
+			evaluatedAudits, aerr := guard.EvaluateProjectAudits(
+				h.mgr, activeProjectID, bundle.Project, bundle.People, bundle.AgentMD, bundle.Audits,
+			)
+			if aerr != nil {
+				return core.ContextContribution{}, aerr
+			}
+			bundle.Audits = evaluatedAudits
 			activeBundle = bundle
 			hasActiveBundle = true
 		}
@@ -522,9 +530,12 @@ func ctxRenderFiles(
 		for _, fe := range sortedDeliverables {
 			auditTag := ""
 			if rec, ok := audits.Records[fe.RelPath]; ok {
-				if rec.Passed {
+				switch {
+				case rec.Stale:
+					auditTag = " [audit: stale · 规则或正文已变更，需重审]"
+				case rec.Passed:
 					auditTag = " [audit: pass]"
-				} else {
+				default:
 					auditTag = " [audit: block]"
 				}
 			}

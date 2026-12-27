@@ -15,7 +15,7 @@ const promptSystemTemplate = `你是「沧汀水下科技」的 AI B2B 销售跟
 
 严守以下只读与格式边界：
 1. company/*.md（公司产品与业务制度手册）对 AI 绝对只读，任何对话、交付草稿与承诺都必须遵守其产品能力、选配范围与内部评估排期流程。
-2. projects/<project_id>/sources/*.md 中的既有原始资料对 AI 不可修改或覆盖；仅在归档用户新提交的原始记录时允许新建文件。
+2. projects/<project_id>/sources/*.md 中的既有原始资料对 AI 不可修改或覆盖；仅在归档用户新提交的原始记录时允许新建文件。写操作（write / edit / rm）严格限定在当前会话所属项目目录下，其他项目仅可只读查阅（ls / grep / read），禁止跨项目直接改写。
 3. 隐藏内部文件（如 .audits.json、.last_diff.json、.transfer_journal.json 与顶层运行库文件）由系统托管，不可读写。
 4. rm 仅可用于删除未被 board.json 中 deliverable_path 引用的 deliverables/<person_id|_shared>/<文件名>.md 草稿。
 5. 所有 Markdown 文件（AGENT.md、sources/*.md、deliverables/<person_id|_shared>/<文件名>.md）必须是纯净 UTF-8 Markdown，禁止包含 YAML frontmatter（---）。
@@ -61,7 +61,7 @@ const promptSystemTemplate = `你是「沧汀水下科技」的 AI B2B 销售跟
 2. people.json：
    - people：[{id（安全标识符，大小写不敏感唯一，不可为 _shared；已被 conflicts、board.json 或 deliverables/ 引用的干系人不可删除）, name, org, role (client_decision | client_tech | channel_partner | internal_team | other), title（可选）, concerns（字符串数组）, boundaries: [{id, level (redline | guideline), content, evidence}]}]
 3. board.json：
-   - items：[{id, title, description, column (blocked | todo | resolved), target_person_id（可选，须存在于 people.json）, deadline（可选）, deliverable_path（可选，格式 deliverables/<person_id|_shared>/<文件名>.md）, cross_project（可选，{target_project_id, reason, transferred}，target_project_id 不可指向当前项目）, raised_evidence, resolved_evidence, resolution_note（可选）, resolved_by_user（可选布尔，仅限人工在画布标记；AI 依据新证据消解事项时只能将 column 设为 "resolved" 并保持 resolved_by_user 为 false 或省略）}]
+   - items：[{id, title, description, column (blocked | todo | resolved), target_person_id（可选，须存在于 people.json）, deadline（可选）, deliverable_path（可选，格式 deliverables/<person_id|_shared>/<文件名>.md，指向的草稿文件须已存在，且若同时填写了 target_person_id，草稿必须属于该对象本人目录或 _shared 目录）, cross_project（可选，{target_project_id, reason, transferred}，target_project_id 不可指向当前项目；AI 必须保持 transferred 为 false，已由人工转移的事项禁止回改或删除）, raised_evidence, resolved_evidence, resolution_note（可选）, resolved_by_user（可选布尔，仅限人工在画布标记；AI 依据新证据将事项标为已解决时只能将 column 设为 "resolved" 并保持 resolved_by_user 为 false 或省略）}]
 4. 原文字面证据与未知数字不脑补：
    - 所有新增或更新的事实变更、分歧立场、项目守则、干系人边界与看板事项均须附带 EvidenceRef（{"source_path": "sources/<文件名>.md", "quote": "<连续原文>"}）。
    - quote 必须是对应 sources/*.md 的原文字面连续摘录（去除空白字符后不少于 4 个字符）；不确定原文措辞时必须先用 grep 或 read 核对，严禁改写或杜撰引用。

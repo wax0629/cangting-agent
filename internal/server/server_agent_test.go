@@ -383,14 +383,14 @@ func TestAgentEndToEndSSEToolLoopAndBundleConsistency(t *testing.T) {
 
 	mainReplay := model.NewReplayProvider([]model.ReplayTurn{
 		toolUseReplayTurn("tc_read_1", "read", map[string]any{"path": "projects/CT-26114/board.json"}),
+		toolUseReplayTurn("tc_write_1", "write", map[string]any{
+			"path":    deliverableRel,
+			"content": deliverableBody,
+		}),
 		toolUseReplayTurn("tc_edit_1", "edit", map[string]any{
 			"path":     "projects/CT-26114/board.json",
 			"old_text": oldTail,
 			"new_text": newTail,
-		}),
-		toolUseReplayTurn("tc_write_1", "write", map[string]any{
-			"path":    deliverableRel,
-			"content": deliverableBody,
 		}),
 		textReplayTurn("已同步看板并起草给邱主任的节后复查到场确认草稿。"),
 	}, model.WithReplayName("gemini"))

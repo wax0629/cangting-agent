@@ -1407,6 +1407,12 @@ func TestPeopleAndBoardIndependentEvidenceAndReferenceProtection(t *testing.T) {
 	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/people", people)
 	decodeBody[workspace.PeopleFile](t, res, http.StatusOK)
 
+	res = env.doJSON(http.MethodPut, "/api/projects/CT-90001/docs", map[string]string{
+		"path":    "deliverables/p-deliv/方案.md",
+		"content": "# 方案草稿\n\n仅供引用保护测试。\n",
+	})
+	decodeBody[server.ProjectDocResponse](t, res, http.StatusOK)
+
 	board := workspace.BoardFile{
 		Items: []workspace.BoardItem{
 			{
