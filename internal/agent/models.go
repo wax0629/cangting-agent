@@ -141,6 +141,9 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 		IdleTimeout:           mdlStreamIdleTimeout,
 	}
 
+	hasDualBuiltIn := geminiKey != "" && deepSeekKey != "" &&
+		providers[ProviderIDGemini] == nil && providers[ProviderIDDeepSeek] == nil
+
 	effectiveGeminiBase := cmp.Or(geminiBaseURL, mdlFileProviderBaseURL(fileCfg, ProviderIDGemini), model.DefaultGeminiBaseURL)
 	if geminiKey != "" && providers[ProviderIDGemini] == nil {
 		base := model.NewGeminiProvider(
@@ -149,7 +152,16 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 			model.WithGeminiAuth(model.NewAPIKeyAuthProvider(mdlHeaderGoogAPIKey, geminiKey)),
 			model.WithGeminiStreamClient(streamCfg),
 		)
-		providers[ProviderIDGemini] = model.NewRetryProvider(base)
+		if hasDualBuiltIn {
+			providers[ProviderIDGemini] = model.NewRetryProvider(
+				base,
+				model.WithMaxRetries(mdlFallbackPrimaryMaxRetries),
+				model.WithRetryBaseDelay(mdlFallbackPrimaryBaseDelay),
+				model.WithMaxRetryDelay(mdlFallbackPrimaryMaxDelay),
+			)
+		} else {
+			providers[ProviderIDGemini] = model.NewRetryProvider(base)
+		}
 	}
 
 	effectiveDeepSeekBase := cmp.Or(deepSeekBaseURL, mdlFileProviderBaseURL(fileCfg, ProviderIDDeepSeek), DefaultDeepSeekBaseURL)
@@ -186,6 +198,16 @@ func mdlAssembleModels(cfg Config, dataDir string) (*mdlAssembly, error) {
 	}
 	if err := assembled.Validate(); err != nil {
 		return nil, fmt.Errorf("agent: invalid assembled models config: %w", err)
+	}
+
+	if hasDualBuiltIn {
+		if fallbackSpec, ok := mdlLookupSpec(assembled, DefaultDeepSeekModelRef); ok {
+			providers[ProviderIDGemini] = mdlNewFallbackProvider(
+				providers[ProviderIDGemini],
+				providers[ProviderIDDeepSeek],
+				fallbackSpec,
+			)
+		}
 	}
 
 	defaultModel, err := mdlSelectDefaultModel(assembled, explicitDefault, cfg.Models)
